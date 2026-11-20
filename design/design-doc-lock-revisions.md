@@ -1,0 +1,665 @@
+# Lock Revisions
+
+* Owner: Nic Cope (@negz)
+* Reviewers: Crossplane Maintainers
+* Status: Draft
+
+## Summary
+
+Crossplane's package manager changes a control plane one package at a time.
+When you upgrade a provider it deactivates the running version before it knows
+whether the new version can install. It discovers missing dependencies one per
+reconcile, and it can lose track of which dependencies are already installed.
+Many open bug reports about the package manager trace back to these choices. A
+provider stops running partway through an upgrade, or two copies of a provider
+fight over the same CRDs. One unresolvable dependency can block every other
+package in the cluster.
+
+I propose the package manager compute the complete set of packages a control
+plane should run, pinned to digests, and validate the whole set before changing
+anything. It records each set as an immutable LockRevision, then activates it
+in phases, updating schemas before the controllers that serve them. A provider
+that supports handoff starts its new controller before the old one stops. If a
+new controller never becomes ready, the package manager restores the old one and
+holds back the change that introduced it, while other changes proceed.
+
+Users keep installing Providers, Configurations, and Functions the way they do
+today, and package metadata doesn't change. The package manager gains one type,
+LockRevision. The existing Lock becomes a read-only view of the active
+LockRevision.
+
+```console
+$ kubectl get lockrevisions
+NAME          REVISION   ACTIVE   STATE        AGE
+lock-5d8f2c   7          False    Superseded   3d
+lock-7c2e91   8          True     Committed    2m
+```
+
+LockRevision 8 upgraded a Configuration and the provider it depends on in one
+step. LockRevision 7 contains the set from before the upgrade. Reverting the
+Configuration reuses it, provider included.
+
+## Background
+
+### The Package Manager Today
+
+A user installs a package by creating a Provider, Configuration, or Function.
+The package manager's controllers then cooperate through the API server:
+
+* The package controller fetches the package and creates a PackageRevision for
+  its current digest. It marks the new revision active and every other revision
+  of the package inactive.
+* The revision controller fetches the package again and appends the revision to
+  the Lock, one cluster-scoped object listing every active revision and the
+  dependencies it declares. Once the revision's dependencies are in the Lock, it
+  installs the package's CRDs, XRDs, and Compositions and takes control of them.
+* The runtime controller runs a Deployment for each active provider or function
+  revision, and deletes the Deployment of each inactive one.
+* The Lock controller builds a dependency graph from the Lock. When a dependency
+  is missing it creates a package for it, named after its OCI repository. A
+  dependency on `xpkg.crossplane.io/crossplane-contrib/provider-family-aws`
+  becomes a Provider named `crossplane-contrib-provider-family-aws`. It creates
+  one missing dependency per reconcile.
+
+This design handles installing a Configuration and getting the providers it
+needs. It struggles as control planes grow, upgrade more often, and pull
+packages from more places.
+
+### What Goes Wrong
+
+Upgrades break before they make. The package controller deactivates the old
+revision in the same reconcile that creates the new one, and the runtime
+controller deletes the old revision's Deployment. The new revision checks its
+dependencies before installing anything. If a provider's new version needs a
+newer dependency, nothing reconciles its managed resources until that
+dependency catches up, and nothing rolls the provider back.
+
+Every package shares one failure domain. The Lock controller reconciles one
+object, the Lock, and acts on the first missing dependency it finds. A
+dependency that fails to download blocks every other missing dependency in the
+cluster. Any error building the graph stops resolution for every package.
+
+Package identity depends on names and timing. By default the Lock controller
+looks for each dependency in the Lock by its full source, registry included. A
+revision leaves the Lock while it's inactive, which happens during its own
+upgrade. If the Lock controller runs then, it creates the dependency under a
+derived name and treats "already exists" as success. When the user installed
+that provider under another name, the cluster ends up with two copies. A
+provider installed from another registry or mirror never matches at all. Only
+one package can control a CRD. The second copy never finishes installing.
+Moving from Upbound's provider packages to Crossplane Contrib's hits the same
+problem. The package manager installs a second family provider, which can't take
+control of the CRDs until a user deactivates and deletes the old one by hand.
+
+The package manager doesn't plan changes across packages, or record enough to
+undo them. Each revision validates its own objects, but a user can't preview
+what a package change will do, and conflicts appear after some packages have
+already changed. The Lock records each package's source, version, and
+dependencies, but not its pull secrets or runtime configuration, so it doesn't
+contain enough to restore the previous state.
+
+Dependencies don't move unless someone moves them. When a Configuration's new
+version needs a newer provider than the one installed, the package manager
+reports the dependency as unsatisfied. Upgrading the provider automatically
+requires an alpha feature flag.
+
+### Prior Art
+
+The [Operator Lifecycle Manager (OLM)][olm-design] removed in-cluster dependency
+resolution in its second version, citing confusing choices among competing
+dependencies and dependencies that were never uninstalled. OLM v0 resolved the
+subscriptions in a namespace [as one set][olm-v0], so one unresolvable
+subscription failed them all. OLM v1's [experimental runtime][olm-cos] applies
+each version as an immutable revision in phases, and keeps the old revision
+active until the new one finishes rolling out.
+
+This design takes the generation from [NixOS], which builds each system
+configuration as an immutable whole and rolls back by activating the previous
+one. It takes from Kubernetes Deployments the reuse of an existing ReplicaSet
+when a rollout returns to an earlier pod template. From [Gateway API][gw-crds]
+it takes the rule that CRDs only move forward.
+
+## Goals
+
+* Change nothing until the whole change validates.
+* Keep running controllers in place until their replacements are ready, for
+  providers that support it.
+* Let users preview and approve a change.
+* Contain a broken package's failure to the change that introduced it.
+* Install each provider once, whatever name or registry a user installs it with.
+* Upgrade a dependency when a package that depends on it needs a newer version,
+  and roll it back with that package.
+* Keep today's Provider, Configuration, and Function APIs and package metadata
+  working.
+
+It's not a goal to remove packages nothing depends on.
+
+## Proposal
+
+### Lock Revisions
+
+I propose the package manager treat each Provider, Configuration, and Function a
+user creates as a root. From the roots it computes the complete set of packages
+the control plane should run: every root and every direct or transitive
+dependency, each pinned to a digest. It records that set as a LockRevision.
+
+In this LockRevision the user installed two roots, an example Configuration
+named `platform-storage` and the `provider-family-aws` provider. The package
+manager installed `provider-aws-s3` because the Configuration depends on it.
+
+```yaml
+apiVersion: pkg.crossplane.io/v1alpha1
+kind: LockRevision
+metadata:
+  name: lock-7c2e91
+spec:
+  revision: 8
+  desiredState: Active
+  packages:
+  - apiVersion: pkg.crossplane.io/v1
+    kind: Configuration
+    name: platform-storage
+    installedBy: User
+    # An example package. The others are real.
+    source: xpkg.example.org/acme/platform-storage
+    version: v1.1.0
+    digest: sha256:0e3b52a2d0c7f1e4c8a6b9d1f2e3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1
+    revision: platform-storage-2b7d0c41a9e3
+    dependencies:
+    - package: xpkg.crossplane.io/crossplane-contrib/provider-aws-s3
+      constraints: ">=v2.9.0"
+      satisfiedBy: crossplane-contrib-provider-aws-s3
+      matchedBy: Repository
+  - apiVersion: pkg.crossplane.io/v1
+    kind: Provider
+    name: crossplane-contrib-provider-aws-s3
+    installedBy: PackageManager
+    source: xpkg.crossplane.io/crossplane-contrib/provider-aws-s3
+    version: v2.9.0
+    digest: sha256:6440c4f796517174438ac55a693e244936c4d24c41e38cbad98365e7ff6b893c
+    revision: crossplane-contrib-provider-aws-s3-1e0d6f3b8c52
+    dependencies:
+    - package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws
+      constraints: ">= 0.0.0"
+      satisfiedBy: provider-family-aws
+      matchedBy: Repository
+  - apiVersion: pkg.crossplane.io/v1
+    kind: Provider
+    name: provider-family-aws
+    installedBy: User
+    source: xpkg.crossplane.io/crossplane-contrib/provider-family-aws
+    version: v2.9.0
+    digest: sha256:4b426b75d6c2b5cbc3270b4c2423c81cfd0ce7e7a7f5f02d2af305ba76944505
+    revision: provider-family-aws-8a3f1c09d2e7
+status:
+  changes:
+  - kind: Configuration
+    name: platform-storage
+    from: v1.0.0
+    to: v1.1.0
+    schema: Compatible
+  - kind: Provider
+    name: crossplane-contrib-provider-aws-s3
+    from: v2.8.1
+    to: v2.9.0
+    schema: Unchanged
+  conditions:
+  - type: Active
+    status: "True"
+    reason: Committed
+```
+
+Each entry under `spec.packages` names a package, who installed it, the digest
+the package manager pinned it to, and the PackageRevision that installs it.
+Each dependency records which package satisfies it, and whether that package
+matched by repository or by API. `status.changes` is the plan: what this
+LockRevision changes relative to the previous active one, including changes to
+CRD, MRD, and XRD schemas. A change that replaces one package with another
+lists the other under `replaces` or `replacedBy`. The reason on the `Active`
+condition shows where a LockRevision is: `AwaitingApproval`, `Activating`,
+`Committed`, `Degraded`, `Failed`, or `Superseded`.
+
+The package manager writes the spec when it creates a LockRevision, and only
+`spec.revision` and `spec.desiredState` change afterwards. A LockRevision pins
+each package's digest, plus the settings its PackageRevision records, such as
+pull secrets and the runtime configuration reference. It doesn't pin the
+DeploymentRuntimeConfigs, ImageConfigs, or Secrets those settings refer to, so
+restoring a LockRevision doesn't undo an edit to one of them.
+
+A LockRevision references one PackageRevision for each package. The package
+manager keeps the ten most recent LockRevisions, plus any that failed and wait
+for a retry. It never garbage collects a PackageRevision that a retained
+LockRevision references.
+
+```mermaid
+flowchart TD
+  C[Roots change] --> PL[Plan each changed root]
+  PL -->|fails| HB[Hold the root back, report why]
+  PL --> LR[Create or reuse a LockRevision]
+  LR -->|needs approval| AP[Await approval]
+  AP --> SC
+  LR --> SC[Apply schemas]
+  SC --> RT[Hand off runtimes]
+  RT -->|a changed package isn't ready| AB[Abort: restore runtimes]
+  AB -->|hold back the roots that caused it| PL
+  RT --> CF[Apply compositions]
+  CF --> OK[Commit]
+```
+
+### Package Identity
+
+I propose the package manager identify a package by its repository path without
+its registry. `xpkg.crossplane.io/crossplane-contrib/provider-family-aws` and
+`xpkg.upbound.io/crossplane-contrib/provider-family-aws` are the same package.
+Identity ignores the name of the Provider or Configuration object.
+
+A package also defines APIs: the CRDs and MRDs a provider installs, or the XRDs
+a configuration installs. Crossplane lets only one package control each of these
+objects, so at most one installed package defines any API. To learn which APIs a
+dependency defines, the package manager fetches the version it would install,
+which it must do anyway.
+
+Dependencies on providers and configurations resolve this way:
+
+| Installed | Result |
+|---|---|
+| A package with the dependency's repository | It satisfies the dependency if its version meets the constraint. If the package manager installed it, the package manager upgrades it when needed. |
+| A package from another repository that defines every API the dependency defines | It satisfies the dependency, whatever its version. |
+| A package from another repository that defines some of the APIs the dependency defines | Conflict. |
+| Two user-installed packages that define the same API | Conflict. |
+| None of these | The package manager installs the dependency. |
+
+The Upbound and Crossplane Contrib family providers come from different
+repositories, but both define the same five CRDs: ProviderConfigs,
+ClusterProviderConfigs, and ProviderConfigUsages, cluster scoped and namespaced.
+Either satisfies a dependency on the other. A package matched by API has its own
+version history, so the package manager can't check the dependency's version
+constraint against it.
+
+The package manager replaces a package it installed, rather than reporting a
+conflict or matching by API, when two things hold: the dependency defines every
+API the installed package defines, and the installed package's repository has
+no remaining dependents. Replacement moves control of the installed package's
+CRDs to the dependency in one LockRevision, and the CRDs and the objects stored
+in them stay in place. The replacement inherits the replaced package's settings,
+such as its `runtimeConfigRef` and pull secrets.
+
+When the package manager installs a provider or configuration whose derived name
+belongs to a package from another repository, it adds a short hash to the name.
+Functions are different. They define no APIs, and Compositions refer to them by
+name. Only a Function with the dependency's repository and the derived name
+satisfies a dependency on a function. The package manager reports a conflict
+when another repository's Function has the derived name. A Function with the
+derived name and no `spec.package` gets adopted, as it does today. Compositions
+that refer to a function by OCI reference avoid all of this, because they don't
+need a dependency on it.
+
+Packages the package manager installs have the label
+`pkg.crossplane.io/installed-by: PackageManager`, and each LockRevision records
+it. When it upgrades one of these packages it keeps the package's registry, so a
+dependency can't redirect a shared provider to another registry. Editing such a
+package's `spec.package` makes it user-installed, and the package manager
+removes the label.
+
+### Choosing Versions
+
+Versions follow these rules:
+
+* A new dependency gets the newest version that satisfies every constraint on
+  it.
+* An installed dependency keeps its version for as long as the constraints
+  allow. When a constraint excludes it, it moves to the lowest newer version
+  that satisfies every constraint.
+* The package manager never downgrades a dependency except during a rollback.
+  A root that needs an older version of an installed dependency waits until a
+  user changes that dependency.
+* The package manager never changes the version of a user-installed package. If
+  a dependent needs a version the user-installed package doesn't satisfy, that's
+  a conflict.
+* Only the pinned digest satisfies a dependency pinned to a digest. A root
+  installed as `repo:tag@digest` uses its tag for version constraints. A root
+  installed by digest alone has no version to check against.
+
+### Planning a Change
+
+The package manager plans each changed root before it creates a LockRevision. To
+plan a root it resolves the root's dependencies against the other roots, then:
+
+1. Fetches every new package, applying ImageConfigs and verifying signatures.
+2. Checks each package's Crossplane version constraint.
+3. Dry-runs a server-side apply of every object the new packages install,
+   including the CRDs that MRDs and XRDs generate. This catches anything the API
+   server would reject, such as removing a CRD version that objects are still
+   stored at.
+4. Compares each changed CRD, MRD, and XRD schema with the installed one, using
+   checks like those [crdify] runs.
+
+Planning treats these schema changes as breaking:
+
+* Removing a field.
+* Changing a field's type.
+* Removing a version.
+* Changing the storage version.
+
+Other changes, such as new fields or tightened validation, appear in the plan
+without blocking it.
+
+Unchanged roots keep their versions. The package manager first tries to accept
+every changed root together. When that fails it accepts changed roots one at a
+time, in name order, and holds back each root that fails to plan alongside the
+roots it already accepted. A held back root keeps its previous version, or
+doesn't install if it's new, and every other root proceeds. Planning retries
+held back roots with backoff.
+
+A package's `Installed` condition is `False` while planning holds its change
+back or the change awaits approval, with a reason and message saying why. That
+matches what `Installed` reports today for a revision awaiting manual
+activation.
+
+```yaml
+apiVersion: pkg.crossplane.io/v1
+kind: Configuration
+metadata:
+  name: platform-storage
+spec:
+  package: xpkg.example.org/acme/platform-storage:v1.1.0
+status:
+  conditions:
+  - type: Installed
+    status: "False"
+    reason: Conflict
+    message: >-
+      Dependency xpkg.crossplane.io/crossplane-contrib/provider-aws-s3
+      (>=v2.9.0) conflicts with user-installed Provider provider-aws-s3 at
+      v2.8.1. Upgrade Provider provider-aws-s3. platform-storage v1.0.0 is still
+      running.
+```
+
+### Activating a Lock Revision
+
+The LockRevision controller activates a LockRevision. It, rather than the
+revision controller, applies each package's objects and moves controller
+references from old revisions to new ones. The revision controller fetches and
+validates its package and reports its health. Because no revision controller
+applies objects, an older revision can't write an older schema over a newer one.
+
+Activation runs in phases, and each phase waits for the one before it:
+
+1. **Schemas.** The controller applies the CRDs, MRDs, and XRDs of new and
+   upgraded packages.
+2. **Runtimes.** The controller hands each new provider and function revision's
+   runtime over from the old revision, up to five at a time. A runtime is ready
+   once its Deployment has been available for a minute.
+3. **Compositions.** Once every changed runtime is ready, the controller applies
+   the Compositions and other objects of new and upgraded configurations.
+4. **Commit.** Once every package the LockRevision changes reports `Healthy`,
+   the LockRevision supersedes the previous one. A failing package that the
+   LockRevision didn't change doesn't block the commit.
+
+Between the schema and runtime phases, old controllers run against new schemas.
+An old controller drops fields it doesn't know when it updates an object, and
+tightened validation can reject its writes. Nor can it convert a version it
+doesn't serve. The plan flags each of these risks.
+
+A provider that declares the new `SafeHandoff` capability uses leader election
+by default, with a lease name that's the same across versions. It stops writing
+before it releases its lease, and reports ready only while it holds the lease.
+The controller starts its new revision's Deployment beside the old one, waits
+for the new pod to start, then stops the old Deployment and points the
+provider's Service and webhook configurations at the new revision. The new pod
+takes the lease as soon as the old one releases it, so the gap is about as long
+as a pod takes to shut down.
+
+```mermaid
+sequenceDiagram
+  participant LR as LockRevision controller
+  participant Old as Old revision's pod
+  participant New as New revision's pod
+  LR->>New: Start Deployment
+  Note over Old: Holds lease, reconciling
+  Note over New: Started, waiting for lease
+  LR->>Old: Stop Deployment
+  Old->>Old: Stop writing, release lease
+  New->>New: Take lease, start reconciling
+  LR->>LR: Ready for a minute, continue
+```
+
+No provider declares `SafeHandoff` today. Upjet providers already use a lease
+name per provider that doesn't change between versions, but they'd also need
+leader election on by default and to stop their asynchronous operations before
+releasing the lease. When either revision lacks the capability, the controller
+stops the old Deployment before starting the new one. Reconciliation pauses
+briefly, but only after the whole change validates.
+
+Each function revision has its own Deployment and Service. The controller starts
+the new revision's Deployment, and composite resources call the newest active
+function revision that reports `Healthy`. The old revision stops after the
+LockRevision commits.
+
+If a changed runtime isn't ready within ten minutes, the controller aborts the
+LockRevision. It restores the old runtimes and their controller references, but
+leaves schemas where they are. It then holds back the roots whose changes
+introduced the failing packages, and plans the rest again. Planning retries
+those roots once their specs change, or once a user deletes the failed
+LockRevision. Deleting a LockRevision that's activating aborts it, and so does
+deleting a root it changes.
+
+A LockRevision with approved breaking schema changes, or one that has started
+applying compositions, only rolls forward. Restoring the old runtimes or
+compositions could do more harm than the failure. If it fails, it becomes active
+with the reason `Degraded`, and later changes build on it.
+
+### Approval and Rollback
+
+A LockRevision waits for approval when it changes a package whose
+`revisionActivationPolicy` is `Manual`, or when it contains a breaking schema
+change. Changes that need approval go into their own LockRevision, planned after
+the changes that don't, so the others don't wait. The package manager creates it
+with `spec.desiredState: Inactive`, and a user approves it by setting
+`spec.desiredState: Active`. If a newer change supersedes it before activation,
+the new LockRevision keeps the approval as long as its changes that need
+approval are the same.
+
+A user can approve breaking changes in advance, such as from Git, by annotating
+a root with `pkg.crossplane.io/approve-breaking-changes`, set to the version or
+digest they approve. The annotation approves breaking changes caused by moving
+that root to that version.
+
+Users roll back by reverting the roots, usually by reverting a Git commit. When
+the reverted roots match the roots of a retained LockRevision that committed, at
+the same digests with the same settings, the package manager reuses that
+LockRevision, dependencies included. It plans the reused LockRevision again
+without resolving it, so validation still runs. Schemas stay at the newer
+version. Planning fails if an older package doesn't serve a version the API
+server stores objects at, and an older provider drops fields it doesn't know
+from the managed resources it updates. Rolling back past an approved breaking
+change needs approval again.
+
+### Other Package Features
+
+A package with `skipDependencyResolution: true` is a root whose dependencies the
+package manager neither installs nor checks. A Function without `spec.package`
+isn't a root, and the revisions a Composition creates for it aren't part of any
+LockRevision. With `packagePullPolicy: Always` the package manager checks the
+package's tag for a new digest, and plans a new LockRevision when the tag moves.
+
+Deleting a root removes it from the next LockRevision, and Kubernetes garbage
+collects its revisions and objects as it does today. Dependencies remain
+installed after the roots that needed them go away, until a user deletes them.
+
+The LockRevision controller derives activation progress from the revisions and
+Deployments it observes. A restarted Crossplane resumes where it left off.
+
+### API Changes
+
+This table lists every API change:
+
+| API | Change |
+|---|---|
+| Provider, Configuration, and Function | No schema change. `Installed` is `False`, with a reason, while planning holds a change back or the change awaits approval. The `pkg.crossplane.io/installed-by` label and `pkg.crossplane.io/approve-breaking-changes` annotation are new. |
+| ProviderRevision, ConfigurationRevision, and FunctionRevision | No schema change. Only the package manager sets `spec.desiredState`. A package has two active revisions during a handoff. `revisionHistoryLimit` doesn't remove revisions a retained LockRevision references. |
+| Lock | No schema change. A read-only mirror of the active LockRevision, in today's format. Deprecated. |
+| LockRevision | New, `pkg.crossplane.io/v1alpha1`, cluster scoped. |
+| Package metadata | No schema change. New provider capability, `SafeHandoff`. |
+| Composite resources | Call the newest active function revision that reports `Healthy`. |
+| Feature flags | New alpha flag, `--enable-lock-revisions`. The dependency upgrade and downgrade flags keep working until LockRevisions become the default, then become deprecated no-ops. |
+
+Some of these changes break existing workflows. Users who activate revisions by
+hand approve LockRevisions instead, and approve several manual packages that
+change together in one step. Dependency upgrades, alpha today, become the
+default, and the package manager no longer downgrades dependencies on its own.
+Only one LockRevision activates at a time. A slow activation delays other
+changes by up to its deadline.
+
+### Moving From Upbound to Crossplane Contrib
+
+This example shows replacement. A user installed
+`xpkg.upbound.io/upbound/provider-aws-s3:v2.9.4` as a Provider named
+`provider-aws-s3`. It depends on `xpkg.upbound.io/upbound/provider-family-aws`
+at `v2.9.4`, so the package manager installed `upbound-provider-family-aws`.
+The user set a `runtimeConfigRef` on the family provider to configure its
+credentials. Later the user changes `provider-aws-s3`'s package to
+`xpkg.crossplane.io/crossplane-contrib/provider-aws-s3:v2.9.0`.
+
+The new version depends on `crossplane-contrib/provider-family-aws`. No
+installed package has that repository, but `upbound-provider-family-aws` defines
+the same five CRDs. The package manager installed it, nothing else depends on
+its repository, and the new family provider defines every API it defines. The
+package manager replaces it, with this plan:
+
+```yaml
+status:
+  changes:
+  - kind: Provider
+    name: provider-aws-s3
+    from: xpkg.upbound.io/upbound/provider-aws-s3:v2.9.4
+    to: xpkg.crossplane.io/crossplane-contrib/provider-aws-s3:v2.9.0
+    schema: Unchanged
+  - kind: Provider
+    name: crossplane-contrib-provider-family-aws
+    to: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+    replaces: upbound-provider-family-aws
+    schema: Unchanged
+  - kind: Provider
+    name: upbound-provider-family-aws
+    from: xpkg.upbound.io/upbound/provider-family-aws:v2.9.4
+    replacedBy: crossplane-contrib-provider-family-aws
+```
+
+The new family provider inherits the `runtimeConfigRef`. Activation moves
+control of the five family CRDs to it and hands both runtimes over, stopping
+each old Deployment before starting the new one, since neither revision declares
+`SafeHandoff`. The package manager deletes `upbound-provider-family-aws` once
+the LockRevision commits.
+
+### Migration
+
+The `--enable-lock-revisions` flag enables this design while it's alpha. When a
+user turns it on, the package manager creates the first LockRevision from the
+active PackageRevisions and the Lock. It labels a package as installed by the
+package manager if its name matches the name the package manager would derive
+for it, and another active package depends on it. Users can remove the label
+from any package it gets wrong. Where the cluster already has two copies of a
+provider, dependencies resolve to the copy that controls the CRDs, while the
+other copy reports a conflict. Until a root changes, the package manager leaves
+the cluster as it is. Turning the flag off returns control to the existing
+controllers, which find the Lock and the Deployments they expect.
+
+## Future Improvements
+
+The package manager could resolve dependencies when someone builds a package
+rather than when a control plane installs it. `crossplane project build` could
+write the resolved, digest-pinned dependency set into a Configuration package,
+the way `Chart.lock` pins a Helm chart's dependencies. CI could validate a
+control plane's whole package set against a scratch cluster before merge, and
+two control planes would install the same versions.
+
+Once schemas move independently of controllers, two revisions of a provider
+could each reconcile a subset of managed resources at once. This would let users
+canary a provider upgrade.
+
+## Alternatives Considered
+
+### Improve the Existing Controllers
+
+Many bugs in the package manager have local fixes. The Lock controller could
+report "already exists" as a conflict, and match dependencies against installed
+packages by repository rather than against the Lock by full source. It could try
+every missing dependency rather than only the first. The package controller
+could keep the old revision active until the new one is ready.
+
+These fixes don't add a plan, a way to roll back, or a point where the package
+manager can validate a change before making it. Each controller would still see
+one package, so an upgrade that spans a configuration and its providers would
+still happen piecemeal. I'd make some of these fixes now, since they help users
+before this design is ready, but they don't replace it.
+
+### Transactions
+
+Each package change could create a Transaction. The Transaction would take
+exclusive access to the Lock, then resolve and validate the change before
+applying it. This gives the package manager a plan and up-front validation.
+
+A Transaction describes a change to the installed set, where a LockRevision
+describes the whole set. Comparing two LockRevisions shows what changed, and
+reusing an earlier one is a rollback. To undo a Transaction the package manager
+must record everything it replaced. Transactions also apply package changes one
+at a time, where a LockRevision plans every change that arrives together.
+
+### No Dependency Resolution in the Cluster
+
+The package manager could check dependencies without installing them, as OLM v1
+does. A Configuration would wait until a user installs the providers it needs.
+
+Every AWS service provider depends on the AWS family provider, and many users
+rely on the package manager to install it. Removing dependency installation
+would break their control planes. The failures that motivate this design come
+from how the package manager resolves dependencies, not from resolving them at
+all.
+
+### Dependencies on APIs Alone
+
+Package metadata could declare the APIs a package requires, and the package
+manager could satisfy each requirement with whichever package defines the API.
+A package reference would only say what to install when nothing does.
+
+API versions change less often than the packages that serve them. An Upjet
+provider adds fields to a `v1beta1` API across many releases, so a configuration
+that uses a new field needs a minimum provider version, which an API requirement
+can't express. It would also need new package metadata that every author adopts.
+Matching by repository first keeps version constraints for the common case, and
+matching by API catches the mirrors and forks that cause duplicates.
+
+### Minimal Version Selection
+
+Go modules select the highest of the minimum versions that dependents require.
+The result depends only on the declared constraints, never on which versions
+exist when the package manager resolves them.
+
+Crossplane packages write loose constraints. `provider-aws-s3` depends on
+`provider-family-aws` at `>= 0.0.0`, so minimal version selection would install
+v1.20.1, the oldest family provider on `xpkg.crossplane.io`. Installing the
+newest matching version, then keeping it until a constraint requires a change,
+fits how packages declare dependencies today.
+
+### Blue/Green Control Planes
+
+Users could upgrade by creating a new control plane with the new package set and
+migrating their resources to it, never upgrading in place. A failed upgrade
+would leave the old control plane untouched.
+
+A control plane holds state that neither its packages nor a user's GitOps
+repository can recreate, such as external names the cloud provider assigned and
+secrets generated once at creation. Moving it safely means stopping the old
+control plane writing to external systems while the new one takes over.
+Crossplane can pause or observe one managed resource at a time, but has no way
+to put a whole provider in a read-only standby. I think blue/green belongs
+alongside in-place upgrades, for changes that aren't safe to make in place,
+rather than instead of them. A provider standby mode would be the first step.
+
+[olm-design]: https://operator-framework.github.io/operator-controller/project/olmv1_design_decisions/
+[olm-v0]: https://olm.operatorframework.io/docs/troubleshooting/subscription/
+[olm-cos]: https://operator-framework.github.io/operator-controller/draft/concepts/clusterobjectsets/
+[NixOS]: https://nixos.org/manual/nixos/stable/
+[gw-crds]: https://gateway-api.sigs.k8s.io/guides/crd-management/
+[crdify]: https://github.com/kubernetes-sigs/crdify
