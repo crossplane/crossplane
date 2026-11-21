@@ -1,0 +1,457 @@
+/*
+Copyright 2026 The Crossplane Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package packagemanager
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	kyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
+
+	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
+)
+
+// A Classification says what a scenario expects of each controller set.
+type Classification string
+
+// Classifications.
+const (
+	// Keep means both controller sets must behave as the scenario wants.
+	Keep Classification = "Keep"
+
+	// DeliberateChange means the LockRevision package manager behaves as the
+	// scenario wants, and the current package manager behaves differently on
+	// purpose. Its divergence says how.
+	DeliberateChange Classification = "DeliberateChange"
+
+	// CurrentBug means the scenario wants the correct behaviour, and the
+	// current package manager doesn't do it. Its divergence is known.
+	CurrentBug Classification = "CurrentBug"
+)
+
+// A Scenario is a sequence of changes to a control plane, and the state the
+// package manager should leave it in.
+type Scenario struct {
+	// Reason the scenario matters, in a sentence.
+	Reason string
+
+	// Classification of the behaviour the scenario covers.
+	Classification Classification
+
+	// Evidence for the classification, such as a section of the design or
+	// an issue.
+	Evidence string
+
+	// Question that needs answering before anyone can say what the scenario
+	// should want. A scenario with a question runs its steps, logs the state
+	// it reaches, and skips.
+	Question string
+
+	// Registry maps references to the fixture images they start out pointing
+	// at.
+	Registry map[string]string
+
+	// Features to enable in addition to Crossplane's defaults.
+	Features []feature.Flag
+
+	// Version of Crossplane the package manager reports. Defaults to
+	// DefaultVersion.
+	Version string
+
+	// Steps to run, in order.
+	Steps []Step
+
+	// Want is the state the package manager should reach.
+	Want State
+
+	// Undecided parts of the state, which the scenario doesn't compare.
+	Undecided []Undecided
+
+	// Divergences are known differences from Want, by controller set.
+	Divergences map[string]Divergence
+}
+
+// Undecided is part of a scenario's state whose behaviour nobody has decided.
+type Undecided struct {
+	// Question that needs answering.
+	Question string
+
+	// Redact removes the undecided part from a state.
+	Redact func(State) State
+}
+
+// A Divergence is a controller set's known difference from what a scenario
+// wants.
+type Divergence struct {
+	// Reason the controller set diverges.
+	Reason string
+
+	// Differs lists the fields of State, like Lock or Revisions, that a
+	// current bug makes differ from what the scenario wants. Every other field
+	// must match, which catches a mistake in the rest of the scenario's Want
+	// even before anyone fixes the bug.
+	Differs []string
+
+	// Want is the state the controller set reaches instead, for a
+	// deliberate change. It's nil for a current bug. The controller set must
+	// still fail to reach the scenario's state, so fixing the bug fails the
+	// scenario until someone removes the divergence.
+	Want *State
+}
+
+// DefaultVersion of Crossplane the package manager reports.
+const DefaultVersion = "v2.5.0"
+
+// Run the scenario against the supplied controller set.
+func (sc Scenario) Run(t *testing.T, f *Fixtures, set ControllerSet, log bool) {
+	t.Helper()
+
+	if err := sc.validate(set); err != nil {
+		t.Fatal(err)
+	}
+
+	v := sc.Version
+	if v == "" {
+		v = DefaultVersion
+	}
+
+	h := Start(t, f, Config{Set: set, Features: sc.Features, Version: v, Log: log})
+	ctx := t.Context()
+
+	for ref, img := range sc.Registry {
+		if err := h.Registry.Push(ctx, ref, img); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for i, s := range sc.Steps {
+		if err := s.Run(ctx, t, h); err != nil {
+			got, _ := h.Observe(ctx)
+			t.Fatalf("step %d (%T): %v\n\nState:\n%s\n\nConditions:\n%s", i, s, err, toYAML(got), h.Explain(ctx))
+		}
+	}
+
+	got, err := h.Observe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if sc.Question != "" {
+		t.Logf("State:\n%s\n\nConditions:\n%s", toYAML(got), h.Explain(ctx))
+		t.Skipf("Undecided: %s", sc.Question)
+	}
+
+	// Report the whole state, but compare only what's decided.
+	raw := got
+	want := sc.Want
+	for _, u := range sc.Undecided {
+		t.Logf("Not compared, because it's undecided: %s", u.Question)
+		want, got = u.Redact(want), u.Redact(got)
+	}
+
+	d, diverges := sc.Divergences[set.Name]
+	switch {
+	case !diverges:
+		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("\n%s\n%s package manager: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, diff, toYAML(raw), h.Explain(ctx))
+		}
+	case d.Want != nil:
+		dw := *d.Want
+		for _, u := range sc.Undecided {
+			dw = u.Redact(dw)
+		}
+		if diff := cmp.Diff(dw, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("\n%s\n%s package manager (deliberate change: %s): -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx))
+		}
+	default:
+		diff := cmp.Diff(want, got, cmpopts.EquateEmpty())
+		if diff == "" {
+			t.Errorf("\n%s\n%s package manager no longer diverges (%s). Remove the known divergence.", sc.Reason, set.Name, d.Reason)
+			return
+		}
+		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty(), ignoreFields(d.Differs)); diff != "" {
+			t.Errorf("\n%s\n%s package manager diverges in fields the known divergence (%s) doesn't list: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx))
+			return
+		}
+		t.Logf("Known divergence (%s): -want, +got:\n%s\n\nConditions:\n%s", d.Reason, diff, h.Explain(ctx))
+	}
+}
+
+func (sc Scenario) validate(set ControllerSet) error {
+	if sc.Evidence == "" {
+		return errors.New("a scenario must cite evidence for its classification")
+	}
+
+	// A scenario with an open question doesn't compare state, so it needs no
+	// divergences.
+	if sc.Question != "" {
+		return nil
+	}
+
+	d, diverges := sc.Divergences[set.Name]
+
+	switch sc.Classification {
+	case Keep:
+		if len(sc.Divergences) > 0 {
+			return errors.New("a scenario the package managers must both keep can't have divergences")
+		}
+	case DeliberateChange:
+		if set.Name == CurrentPackageManager && (!diverges || d.Want == nil) {
+			return errors.New("a deliberate change needs a divergence for the current package manager that says what it wants")
+		}
+	case CurrentBug:
+		if set.Name == CurrentPackageManager && (!diverges || d.Want != nil || len(d.Differs) == 0) {
+			return errors.New("a current bug needs a divergence for the current package manager that lists the fields it differs in, without a Want")
+		}
+		for _, f := range d.Differs {
+			if _, ok := reflect.TypeFor[State]().FieldByName(f); !ok {
+				return errors.Errorf("a divergence lists %q, which isn't a field of State", f)
+			}
+		}
+	default:
+		return errors.Errorf("unknown classification %q", sc.Classification)
+	}
+
+	return nil
+}
+
+func toYAML(s State) string {
+	b, err := yaml.Marshal(s)
+	if err != nil {
+		return err.Error()
+	}
+	return string(b)
+}
+
+// A Step changes the control plane, or waits for it to change.
+type Step interface {
+	Run(ctx context.Context, t *testing.T, h *Harness) error
+}
+
+// Apply server-side applies YAML manifests, separated by ---.
+type Apply string
+
+// Run the step.
+func (s Apply) Run(ctx context.Context, _ *testing.T, h *Harness) error {
+	d := kyaml.NewYAMLOrJSONDecoder(strings.NewReader(string(s)), 4096)
+	for {
+		u := &unstructured.Unstructured{}
+		if err := d.Decode(&u.Object); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return errors.Wrap(err, "cannot decode manifest")
+		}
+		if len(u.Object) == 0 {
+			continue
+		}
+		if err := h.client.Patch(ctx, u, client.Apply, client.FieldOwner("harness"), client.ForceOwnership); err != nil { //nolint:staticcheck // We want to apply unstructured YAML.
+			return errors.Wrapf(err, "cannot apply %s %s", u.GetKind(), u.GetName())
+		}
+	}
+}
+
+// Push points a reference at a fixture image. Pushing to an existing tag moves
+// it.
+type Push struct {
+	Ref   string
+	Image string
+}
+
+// Run the step.
+func (s Push) Run(ctx context.Context, _ *testing.T, h *Harness) error {
+	return h.Registry.Push(ctx, s.Ref, s.Image)
+}
+
+// PushVariant points a reference at a variant of a fixture image: its
+// linux/amd64 manifest with annotations added, which gives it a digest of its
+// own.
+type PushVariant struct {
+	Ref         string
+	Image       string
+	Annotations map[string]string
+}
+
+// Run the step.
+func (s PushVariant) Run(ctx context.Context, _ *testing.T, h *Harness) error {
+	return h.Registry.PushVariant(ctx, s.Ref, s.Image, s.Annotations)
+}
+
+// PushAfter points a reference at a fixture image once the registry has served
+// the reference's manifest Pulls times.
+type PushAfter struct {
+	Ref   string
+	Image string
+	Pulls int
+}
+
+// Run the step.
+func (s PushAfter) Run(_ context.Context, _ *testing.T, h *Harness) error {
+	return h.Registry.PushAfter(s.Ref, s.Image, s.Pulls)
+}
+
+// Fail requests for a repository's manifests and tags with an HTTP status,
+// after letting the first After through. If Reference is set, only requests
+// for that tag or digest count and fail.
+type Fail struct {
+	Repository string
+	Reference  string
+	Status     int
+	After      int
+}
+
+// Run the step.
+func (s Fail) Run(_ context.Context, _ *testing.T, h *Harness) error {
+	h.Registry.Fail(s.Repository, s.Reference, s.Status, s.After)
+	return nil
+}
+
+// Restore requests for a repository.
+type Restore struct {
+	Repository string
+}
+
+// Run the step.
+func (s Restore) Run(_ context.Context, _ *testing.T, h *Harness) error {
+	h.Registry.Restore(s.Repository)
+	return nil
+}
+
+// RequireAuth makes the registry require basic auth credentials for a
+// repository.
+type RequireAuth struct {
+	Repository string
+	Username   string
+	Password   string
+}
+
+// Run the step.
+func (s RequireAuth) Run(_ context.Context, _ *testing.T, h *Harness) error {
+	h.Registry.RequireAuth(s.Repository, s.Username, s.Password)
+	return nil
+}
+
+// Roll sets how rollouts of Deployments running an image go.
+type Roll struct {
+	Image   string
+	Rollout Rollout
+}
+
+// Run the step.
+func (s Roll) Run(_ context.Context, _ *testing.T, h *Harness) error {
+	h.Kubelet.Roll(s.Image, s.Rollout)
+	return nil
+}
+
+// Record starts recording the registry requests the package manager makes.
+type Record struct{}
+
+// Run the step.
+func (s Record) Run(_ context.Context, _ *testing.T, h *Harness) error {
+	h.Registry.Record()
+	return nil
+}
+
+// Restart the package manager, as if Crossplane's pod restarted.
+type Restart struct{}
+
+// Run the step.
+func (s Restart) Run(ctx context.Context, t *testing.T, h *Harness) error {
+	t.Helper()
+	return h.Restart(ctx, t)
+}
+
+// DefaultQuiet is how long the control plane must go unchanged to settle. It's
+// twice the harness's resync period, so every controller reconciles every
+// object it watches at least once while the control plane is quiet.
+const DefaultQuiet = 10 * time.Second
+
+// Settle waits until the package manager's state, as Observe reports it, stops
+// changing.
+type Settle struct {
+	// Quiet is how long the package manager's state must go unchanged.
+	// Defaults to the controller set's quiet period.
+	Quiet time.Duration
+}
+
+// Run the step.
+func (s Settle) Run(ctx context.Context, _ *testing.T, h *Harness) error {
+	quiet := s.Quiet
+	if quiet == 0 {
+		quiet = h.cfg.Set.Quiet
+	}
+	if quiet == 0 {
+		quiet = DefaultQuiet
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, quiet+3*time.Minute)
+	defer cancel()
+
+	var last State
+	var diff string
+	since := time.Now()
+
+	for {
+		s, err := h.Observe(ctx)
+		if err != nil {
+			return err
+		}
+
+		if d := cmp.Diff(last, s); d != "" {
+			diff = d
+			last = s
+			since = time.Now()
+		}
+
+		if time.Since(since) >= quiet {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return errors.Errorf("control plane didn't settle. It last changed like this: -before, +after:\n%s", diff)
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+// MustParseState parses a State from YAML, rejecting unknown fields. It panics
+// if it can't, so a malformed scenario fails the whole test binary at once.
+func MustParseState(s string) State {
+	st := State{}
+	if err := yaml.UnmarshalStrict([]byte(s), &st); err != nil {
+		panic(fmt.Sprintf("cannot parse State: %v\n%s", err, s))
+	}
+	sortState(&st)
+	return st
+}
+
+// ignoreFields ignores the named fields of State.
+func ignoreFields(fields []string) cmp.Option {
+	return cmpopts.IgnoreFields(State{}, fields...)
+}

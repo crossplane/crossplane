@@ -1,0 +1,484 @@
+/*
+Copyright 2026 The Crossplane Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package packagemanager
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/google/go-containerregistry/pkg/name"
+	admv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+
+	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
+
+	apiextensionsv1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
+	apiextensionsv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
+	apiextensionsv2 "github.com/crossplane/crossplane/apis/v2/apiextensions/v2"
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
+	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
+)
+
+// State is the part of a control plane's state the package manager is
+// responsible for, normalised so it compares equal between runs.
+//
+// Revision names end in a hash. Normalisation replaces each with a stable name
+// derived from what the revision installs, like provider-nop@v0.4.0. See
+// revisionNames. It replaces the name wherever it appears, including in
+// Deployment, Service and Secret names. State omits UIDs, timestamps,
+// resourceVersions and condition messages.
+type State struct {
+	// Lock is the Lock's packages, sorted by name. It uses the Lock's own
+	// types, so it covers every field the Lock has.
+	Lock []v1beta1.LockPackage `json:"lock,omitempty"`
+
+	// LockConditions are the Lock's conditions.
+	LockConditions []Condition `json:"lockConditions,omitempty"`
+
+	// Packages are the Providers, Configurations, and Functions.
+	Packages []Package `json:"packages,omitempty"`
+
+	// Revisions are the ProviderRevisions, ConfigurationRevisions, and
+	// FunctionRevisions.
+	Revisions []Revision `json:"revisions,omitempty"`
+
+	// Controllers are the controller references of the objects packages
+	// install: CRDs, MRDs, XRDs, Compositions, and webhook configurations.
+	Controllers []Controlled `json:"controllers,omitempty"`
+
+	// Deployments in Crossplane's namespace.
+	Deployments []Deployment `json:"deployments,omitempty"`
+
+	// Services in Crossplane's namespace.
+	Services []Service `json:"services,omitempty"`
+
+	// Secrets in Crossplane's namespace that hold TLS certificates for a
+	// package's runtime.
+	Secrets []Secret `json:"secrets,omitempty"`
+
+	// Requests are the distinct manifest and tag requests the registry served
+	// since a scenario started recording them. Nil if it never did.
+	Requests []string `json:"requests,omitempty"`
+}
+
+// A Condition of an object.
+type Condition struct {
+	Type   string `json:"type"`
+	Status string `json:"status"`
+}
+
+// A Package is a Provider, Configuration, or Function.
+type Package struct {
+	Kind            string      `json:"kind"`
+	Name            string      `json:"name"`
+	Package         string      `json:"package,omitempty"`
+	CurrentRevision string      `json:"currentRevision,omitempty"`
+	Conditions      []Condition `json:"conditions,omitempty"`
+}
+
+// A Revision is a ProviderRevision, ConfigurationRevision, or
+// FunctionRevision. It records the conditions of active revisions only.
+// Nothing reads an inactive revision's conditions.
+type Revision struct {
+	Kind         string      `json:"kind"`
+	Name         string      `json:"name"`
+	Package      string      `json:"package"`
+	DesiredState string      `json:"desiredState"`
+	Conditions   []Condition `json:"conditions,omitempty"`
+}
+
+// Controlled is an object and its controller.
+type Controlled struct {
+	// Object is the controlled object's kind and name.
+	Object string `json:"object"`
+
+	// Controller is the controller's kind and name, or empty if the object has
+	// no controller.
+	Controller string `json:"controller,omitempty"`
+}
+
+// A Deployment that runs a package.
+type Deployment struct {
+	Name        string   `json:"name"`
+	Image       string   `json:"image"`
+	Replicas    int32    `json:"replicas"`
+	PullSecrets []string `json:"pullSecrets,omitempty"`
+	Controller  string   `json:"controller,omitempty"`
+}
+
+// A Service that fronts a package's runtime.
+type Service struct {
+	Name string `json:"name"`
+
+	// Selects is the revision the Service's selector picks.
+	Selects    string `json:"selects,omitempty"`
+	Controller string `json:"controller,omitempty"`
+}
+
+// A Secret that holds a TLS certificate for a package's runtime.
+type Secret struct {
+	Name       string `json:"name"`
+	Controller string `json:"controller,omitempty"`
+}
+
+// Packages and revisions report these conditions. Others are internal to a
+// controller.
+var (
+	packageConditions  = []xpv2.ConditionType{pkgv1.TypeInstalled, pkgv1.TypeHealthy, xpv2.TypeSynced}              //nolint:gochecknoglobals // Treated as a constant.
+	revisionConditions = []xpv2.ConditionType{pkgv1.TypeRevisionHealthy, pkgv1.TypeRuntimeHealthy, xpv2.TypeSynced} //nolint:gochecknoglobals // Treated as a constant.
+)
+
+// Observe the package manager's state.
+func (h *Harness) Observe(ctx context.Context) (State, error) { //nolint:gocognit // Long, but flat.
+	c := h.client
+	s := State{Requests: h.Registry.Requests()}
+
+	revs := []pkgv1.PackageRevision{}
+	for _, l := range []pkgv1.PackageRevisionList{&pkgv1.ProviderRevisionList{}, &pkgv1.ConfigurationRevisionList{}, &pkgv1.FunctionRevisionList{}} {
+		if err := c.List(ctx, l); err != nil {
+			return State{}, errors.Wrap(err, "cannot list package revisions")
+		}
+		revs = append(revs, l.GetRevisions()...)
+	}
+
+	names := revisionNames(revs)
+	norm := func(s string) string { return names.normalise(s) }
+
+	for _, r := range revs {
+		rev := Revision{
+			Kind:         h.kind(r),
+			Name:         norm(r.GetName()),
+			Package:      r.GetSource(),
+			DesiredState: string(r.GetDesiredState()),
+		}
+		if r.GetDesiredState() == pkgv1.PackageRevisionActive {
+			rev.Conditions = conditions(r, revisionConditions)
+		}
+		s.Revisions = append(s.Revisions, rev)
+	}
+
+	for _, l := range []pkgv1.PackageList{&pkgv1.ProviderList{}, &pkgv1.ConfigurationList{}, &pkgv1.FunctionList{}} {
+		if err := c.List(ctx, l); err != nil {
+			return State{}, errors.Wrap(err, "cannot list packages")
+		}
+		for _, p := range l.GetPackages() {
+			s.Packages = append(s.Packages, Package{
+				Kind:            h.kind(p),
+				Name:            p.GetName(),
+				Package:         p.GetSource(),
+				CurrentRevision: norm(p.GetCurrentRevision()),
+				Conditions:      conditions(p, packageConditions),
+			})
+		}
+	}
+
+	lock := &v1beta1.Lock{}
+	if err := c.Get(ctx, client.ObjectKey{Name: "lock"}, lock); err != nil {
+		return State{}, errors.Wrap(err, "cannot get Lock")
+	}
+	for _, p := range lock.Packages {
+		p.Name = norm(p.Name)
+		s.Lock = append(s.Lock, p)
+	}
+	for _, cd := range lock.Status.Conditions {
+		s.LockConditions = append(s.LockConditions, Condition{Type: string(cd.Type), Status: string(cd.Status)})
+	}
+
+	controller := func(o metav1.Object) string {
+		ref := metav1.GetControllerOf(o)
+		if ref == nil {
+			return ""
+		}
+		return ref.Kind + "/" + norm(ref.Name)
+	}
+
+	installed := []client.ObjectList{
+		&extv1.CustomResourceDefinitionList{},
+		&apiextensionsv1alpha1.ManagedResourceDefinitionList{},
+		&apiextensionsv2.CompositeResourceDefinitionList{},
+		&apiextensionsv1.CompositionList{},
+		&admv1.ValidatingWebhookConfigurationList{},
+		&admv1.MutatingWebhookConfigurationList{},
+	}
+	for _, l := range installed {
+		if err := c.List(ctx, l); err != nil {
+			return State{}, errors.Wrap(err, "cannot list objects packages install")
+		}
+		objs, err := metaObjects(l)
+		if err != nil {
+			return State{}, err
+		}
+		for _, o := range objs {
+			kind := h.kind(o)
+			if kind == "CustomResourceDefinition" && h.coreCRDs[o.GetName()] {
+				continue
+			}
+			s.Controllers = append(s.Controllers, Controlled{Object: kind + "/" + o.GetName(), Controller: controller(o)})
+		}
+	}
+
+	ds := &appsv1.DeploymentList{}
+	if err := c.List(ctx, ds, client.InNamespace(namespace)); err != nil {
+		return State{}, errors.Wrap(err, "cannot list Deployments")
+	}
+	for _, d := range ds.Items {
+		dep := Deployment{Name: norm(d.GetName()), Replicas: 1, Controller: controller(&d)}
+		if d.Spec.Replicas != nil {
+			dep.Replicas = *d.Spec.Replicas
+		}
+		if len(d.Spec.Template.Spec.Containers) > 0 {
+			dep.Image = d.Spec.Template.Spec.Containers[0].Image
+		}
+		for _, ps := range d.Spec.Template.Spec.ImagePullSecrets {
+			dep.PullSecrets = append(dep.PullSecrets, ps.Name)
+		}
+		s.Deployments = append(s.Deployments, dep)
+	}
+
+	svcs := &corev1.ServiceList{}
+	if err := c.List(ctx, svcs, client.InNamespace(namespace)); err != nil {
+		return State{}, errors.Wrap(err, "cannot list Services")
+	}
+	for _, svc := range svcs.Items {
+		s.Services = append(s.Services, Service{
+			Name:       norm(svc.GetName()),
+			Selects:    norm(svc.Spec.Selector[pkgv1.LabelRevision]),
+			Controller: controller(&svc),
+		})
+	}
+
+	secrets := &corev1.SecretList{}
+	if err := c.List(ctx, secrets, client.InNamespace(namespace)); err != nil {
+		return State{}, errors.Wrap(err, "cannot list Secrets")
+	}
+	for _, sec := range secrets.Items {
+		if !strings.HasSuffix(sec.GetName(), pkgv1.TLSServerSecretNameSuffix) && !strings.HasSuffix(sec.GetName(), pkgv1.TLSClientSecretNameSuffix) {
+			continue
+		}
+		// Crossplane's own client certificate, which no package controls.
+		if sec.GetName() == coreTLSClientSecret {
+			continue
+		}
+		s.Secrets = append(s.Secrets, Secret{Name: norm(sec.GetName()), Controller: controller(&sec)})
+	}
+
+	sortState(&s)
+
+	return s, nil
+}
+
+func sortState(s *State) {
+	byType := func(a, b Condition) int { return cmp.Compare(a.Type, b.Type) }
+	for i := range s.Packages {
+		slices.SortFunc(s.Packages[i].Conditions, byType)
+	}
+	for i := range s.Revisions {
+		slices.SortFunc(s.Revisions[i].Conditions, byType)
+	}
+	slices.SortFunc(s.Lock, func(a, b v1beta1.LockPackage) int { return cmp.Compare(a.Name, b.Name) })
+	slices.SortFunc(s.LockConditions, byType)
+	slices.SortFunc(s.Packages, func(a, b Package) int { return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name)) })
+	slices.SortFunc(s.Revisions, func(a, b Revision) int { return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name)) })
+	slices.SortFunc(s.Controllers, func(a, b Controlled) int { return cmp.Compare(a.Object, b.Object) })
+	slices.SortFunc(s.Deployments, func(a, b Deployment) int { return cmp.Compare(a.Name, b.Name) })
+	slices.SortFunc(s.Services, func(a, b Service) int { return cmp.Compare(a.Name, b.Name) })
+	slices.SortFunc(s.Secrets, func(a, b Secret) int { return cmp.Compare(a.Name, b.Name) })
+}
+
+type conditioned interface {
+	GetCondition(ct xpv2.ConditionType) xpv2.Condition
+}
+
+func conditions(o conditioned, types []xpv2.ConditionType) []Condition {
+	out := []Condition{}
+	for _, t := range types {
+		c := o.GetCondition(t)
+		if c.Reason == "" && c.LastTransitionTime.IsZero() {
+			continue
+		}
+		out = append(out, Condition{Type: string(c.Type), Status: string(c.Status)})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func metaObjects(l client.ObjectList) ([]client.Object, error) {
+	var out []client.Object
+	switch l := l.(type) {
+	case *extv1.CustomResourceDefinitionList:
+		for i := range l.Items {
+			out = append(out, &l.Items[i])
+		}
+	case *apiextensionsv1alpha1.ManagedResourceDefinitionList:
+		for i := range l.Items {
+			out = append(out, &l.Items[i])
+		}
+	case *apiextensionsv2.CompositeResourceDefinitionList:
+		for i := range l.Items {
+			out = append(out, &l.Items[i])
+		}
+	case *apiextensionsv1.CompositionList:
+		for i := range l.Items {
+			out = append(out, &l.Items[i])
+		}
+	case *admv1.ValidatingWebhookConfigurationList:
+		for i := range l.Items {
+			out = append(out, &l.Items[i])
+		}
+	case *admv1.MutatingWebhookConfigurationList:
+		for i := range l.Items {
+			out = append(out, &l.Items[i])
+		}
+	default:
+		return nil, errors.Errorf("unsupported list %T", l)
+	}
+	return out, nil
+}
+
+// revisionNames maps each revision's name to its normalised name.
+type revisionNameMap map[string]string
+
+// revisionNames derives a stable name for each revision from what it
+// installs: its package's name, the identifier (tag or digest) of its source,
+// and its runtime config if that isn't the default. For example
+// provider-nop@v0.4.0, or provider-nop@v0.4.0+custom. When several revisions
+// of a package share a name, the second and later in spec.revision order get
+// a suffix like #2.
+func revisionNames(revs []pkgv1.PackageRevision) revisionNameMap {
+	sorted := slices.Clone(revs)
+	slices.SortFunc(sorted, func(a, b pkgv1.PackageRevision) int {
+		return cmp.Or(cmp.Compare(a.GetRevision(), b.GetRevision()), cmp.Compare(a.GetName(), b.GetName()))
+	})
+
+	m := revisionNameMap{}
+	seen := map[string]int{}
+
+	for _, r := range sorted {
+		id := r.GetSource()
+		if ref, err := name.ParseReference(r.GetSource()); err == nil {
+			id = ref.Identifier()
+		}
+
+		// Twelve hex digits are plenty to tell digests apart, and easier to read.
+		if d, ok := strings.CutPrefix(id, "sha256:"); ok && len(d) > 12 {
+			id = "sha256:" + d[:12]
+		}
+
+		n := r.GetLabels()[pkgv1.LabelParentPackage] + "@" + id
+
+		if rr, ok := r.(pkgv1.PackageRevisionWithRuntime); ok {
+			if rc := rr.GetRuntimeConfigRef(); rc != nil && rc.Name != "" && rc.Name != "default" {
+				n += "+" + rc.Name
+			}
+		}
+
+		seen[n]++
+		if seen[n] > 1 {
+			n = fmt.Sprintf("%s#%d", n, seen[n])
+		}
+
+		m[r.GetName()] = n
+	}
+
+	return m
+}
+
+// normalise replaces a revision name, or a revision name followed by a
+// suffix like -tls-server, with its normalised name.
+func (m revisionNameMap) normalise(s string) string {
+	if n, ok := m[s]; ok {
+		return n
+	}
+	// Prefer the longest matching name, in case one revision's name is a
+	// prefix of another's.
+	best := ""
+	for name := range m {
+		if strings.HasPrefix(s, name+"-") && len(name) > len(best) {
+			best = name
+		}
+	}
+	if best == "" {
+		return s
+	}
+	return m[best] + strings.TrimPrefix(s, best)
+}
+
+func (h *Harness) kind(o runtime.Object) string {
+	gvk, err := apiutil.GVKForObject(o, h.scheme)
+	if err != nil {
+		return fmt.Sprintf("%T", o)
+	}
+	return gvk.Kind
+}
+
+// Explain returns the message of every package and revision condition that
+// isn't True. State omits messages, which differ between implementations, but
+// they explain a failing scenario.
+func (h *Harness) Explain(ctx context.Context) string {
+	var out []string
+
+	explain := func(kind, name string, c xpv2.Condition) {
+		if c.Status != corev1.ConditionTrue && c.Message != "" {
+			out = append(out, fmt.Sprintf("%s/%s %s=%s %s: %s", kind, name, c.Type, c.Status, c.Reason, c.Message))
+		}
+	}
+
+	for _, l := range []pkgv1.PackageList{&pkgv1.ProviderList{}, &pkgv1.ConfigurationList{}, &pkgv1.FunctionList{}} {
+		if err := h.client.List(ctx, l); err != nil {
+			return err.Error()
+		}
+		for _, p := range l.GetPackages() {
+			for _, t := range packageConditions {
+				explain(h.kind(p), p.GetName(), p.GetCondition(t))
+			}
+		}
+	}
+
+	for _, l := range []pkgv1.PackageRevisionList{&pkgv1.ProviderRevisionList{}, &pkgv1.ConfigurationRevisionList{}, &pkgv1.FunctionRevisionList{}} {
+		if err := h.client.List(ctx, l); err != nil {
+			return err.Error()
+		}
+		for _, r := range l.GetRevisions() {
+			for _, t := range revisionConditions {
+				explain(h.kind(r), r.GetName(), r.GetCondition(t))
+			}
+		}
+	}
+
+	lock := &v1beta1.Lock{}
+	if err := h.client.Get(ctx, client.ObjectKey{Name: "lock"}, lock); err == nil {
+		for _, c := range lock.Status.Conditions {
+			explain("Lock", "lock", c)
+		}
+	}
+
+	slices.Sort(out)
+
+	return strings.Join(out, "\n")
+}
