@@ -58,6 +58,10 @@ func TestProviderDeletionProtection(t *testing.T) {
 			WithLabel(LabelStage, LabelStageAlpha).
 			WithLabel(LabelSize, LabelSizeLarge).
 			WithLabel(config.LabelTestSuite, SuiteProviderDeletionProtection).
+			// Deliberate change: the LockRevision package manager makes
+			// deleting a package wait until its APIs hold no objects, which
+			// replaces this alpha feature.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
 
 			// Setup: Install the provider and wait for it to be healthy.
 			WithSetup("InstallProvider", funcs.AllOf(

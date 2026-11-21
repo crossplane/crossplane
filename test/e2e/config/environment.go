@@ -39,6 +39,25 @@ const TestSuiteDefault = "base"
 
 const testSuiteFlag = "test-suite"
 
+// LabelPackageManager marks a feature that only one of Crossplane's two
+// package managers should pass. Features without the label should pass against
+// both. Each feature with the label says why in a comment: either the
+// LockRevision package manager deliberately behaves differently, or the
+// feature asserts the correct behaviour and the current package manager is a
+// known divergence because of a bug.
+const LabelPackageManager = "package-manager"
+
+const (
+	// PackageManagerCurrent is the value of LabelPackageManager for features
+	// only the current package manager should pass.
+	PackageManagerCurrent = "current"
+
+	// PackageManagerLockRevisions is the value of LabelPackageManager for
+	// features only the LockRevision package manager, enabled by
+	// --enable-lock-revisions, should pass.
+	PackageManagerLockRevisions = "lock-revisions"
+)
+
 // Environment is these e2e test configuration, wraps the e2e-framework
 // environment.
 type Environment struct {
@@ -411,6 +430,23 @@ func (e *Environment) EnrichLabels(labels features.Labels) features.Labels {
 		}
 
 		labels[k] = v
+	}
+
+	return labels
+}
+
+// EnrichSkipLabels returns the provided skip labels enriched to skip features
+// that only the LockRevision package manager should pass. No suite installs
+// the LockRevision package manager yet. A user who sets their own
+// LabelPackageManager skip label, for example -skip-labels
+// package-manager=none, overrides this to run those features anyway.
+func (e *Environment) EnrichSkipLabels(labels features.Labels) features.Labels {
+	if labels == nil {
+		labels = make(features.Labels)
+	}
+
+	if _, ok := labels[LabelPackageManager]; !ok {
+		labels[LabelPackageManager] = []string{PackageManagerLockRevisions}
 	}
 
 	return labels

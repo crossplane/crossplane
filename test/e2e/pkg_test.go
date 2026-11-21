@@ -236,6 +236,11 @@ func TestProviderUpgradeInactiveRevisionHoldsControl(t *testing.T) {
 			WithLabel(LabelArea, LabelAreaPkg).
 			WithLabel(LabelSize, LabelSizeSmall).
 			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Deliberate change: the LockRevision package manager moves
+			// controller references itself, rather than each revision
+			// establishing control of its objects. Pausing the outgoing
+			// revision isn't a lever there.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
 			WithSetup("ApplyInitialProvider", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "provider-initial.yaml"),
 				funcs.ResourcesCreatedWithin(1*time.Minute, manifests, "provider-initial.yaml"),
@@ -846,6 +851,13 @@ func TestUpgradeDependencyVersion(t *testing.T) {
 // upgraded correctly when multiple packages share a transitive dependency,
 // which temporarily has conflicting constraints while the parent packages are
 // upgraded in sequence.
+//
+// NOTE(negz): Unclassified. The DependencyResolutionConflict assessment
+// expects the Lock to report ResolutionFailed while configuration A's upgrade
+// conflicts with configuration B. The LockRevision package manager holds A's
+// change back instead, and the Lock mirrors the active LockRevision. Should
+// that mirror report ResolutionFailed while planning holds a root back? Until
+// someone decides, this test isn't tagged for either package manager.
 func TestUpgradeDependencyVersionSharedTransitive(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/dependency-upgrade/transitive"
 
@@ -904,6 +916,9 @@ func TestUpgradeDependencyVersionSharedTransitive(t *testing.T) {
 // upgraded in sequence, and the new version of the transitive dependency is
 // identical to the old version (i.e., they have the same digest but different
 // semvers).
+//
+// NOTE(negz): Unclassified, for the same reason as
+// TestUpgradeDependencyVersionSharedTransitive.
 func TestUpgradeDependencyVersionSharedTransitiveNoop(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/dependency-upgrade/transitive-noop"
 
@@ -1035,6 +1050,11 @@ func TestUpgradeAlreadyExistsDependency(t *testing.T) {
 			WithLabel(LabelArea, LabelAreaPkg).
 			WithLabel(LabelSize, LabelSizeSmall).
 			WithLabel(config.LabelTestSuite, SuitePackageDependencyUpdates).
+			// Deliberate change: cool-provider is user-installed. The
+			// LockRevision package manager never changes the version of a
+			// user-installed package. A dependent that needs another version
+			// is a conflict.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
 			WithSetup("ApplyDependency", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "provider.yaml"),
 				funcs.ResourcesCreatedWithin(1*time.Minute, manifests, "provider.yaml"),
@@ -1088,6 +1108,11 @@ func TestNoValidVersion(t *testing.T) {
 			WithLabel(LabelArea, LabelAreaPkg).
 			WithLabel(LabelSize, LabelSizeSmall).
 			WithLabel(config.LabelTestSuite, SuitePackageDependencyUpdates).
+			// Deliberate change: the LockRevision package manager changes
+			// nothing until the whole change validates. It holds back a root
+			// whose dependencies can't be satisfied, so it never installs the
+			// dependencies this test expects to find.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
 			WithSetup("ApplyConfiguration", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "configuration.yaml"),
 				funcs.ResourcesCreatedWithin(1*time.Minute, manifests, "configuration.yaml"),
@@ -1129,6 +1154,9 @@ func TestDowngrade(t *testing.T) {
 			WithLabel(LabelArea, LabelAreaPkg).
 			WithLabel(LabelSize, LabelSizeSmall).
 			WithLabel(config.LabelTestSuite, SuitePackageDependencyUpdates).
+			// Deliberate change: the LockRevision package manager never
+			// downgrades a dependency except during a rollback.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
 			WithSetup("ApplyConfiguration", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "configuration.yaml"),
 				funcs.ResourcesCreatedWithin(1*time.Minute, manifests, "configuration.yaml"),
@@ -1209,6 +1237,14 @@ func TestImageConfigAuth(t *testing.T) {
 // TestImageConfigVerificationWithKey tests that we can verify signature on a configuration when signed with a key.
 // The providers used in this test are built and pushed manually with the necessary signatures and attestations, they
 // are just a copy of the provider-nop package.
+//
+// NOTE(negz): Unclassified. The SignatureVerificationFailed assessment expects
+// Installed to be False with reason UnpackingPackage. The LockRevision package
+// manager verifies signatures while planning, and holds back a root that
+// fails. Should a held back root keep today's reasons, such as
+// UnpackingPackage, or report new ones? Until someone decides, this test and
+// the other signature verification tests that assert a failure aren't tagged
+// for either package manager.
 func TestImageConfigVerificationWithKey(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/image-config/signature-verification/with-key"
 
@@ -1247,6 +1283,9 @@ func TestImageConfigVerificationWithKey(t *testing.T) {
 // TestImageConfigVerificationKeyless tests that we can verify signature on a provider when signed keyless.
 // The providers used in this test are built and pushed manually with the necessary signatures and attestations, they
 // are just a copy of the provider-nop package.
+//
+// NOTE(negz): Unclassified, for the same reason as
+// TestImageConfigVerificationWithKey.
 func TestImageConfigVerificationKeyless(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/image-config/signature-verification/keyless"
 
@@ -1290,6 +1329,9 @@ func TestImageConfigVerificationKeyless(t *testing.T) {
 // provider when signed keyless using cosign v2.
 // The providers used in this test are built and pushed manually with the necessary signatures and attestations, they
 // are just a copy of the provider-nop package.
+//
+// NOTE(negz): Unclassified, for the same reason as
+// TestImageConfigVerificationWithKey.
 func TestImageConfigAttestationVerificationPrivateKeylessCosignV2(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/image-config/signature-verification/keyless-private-with-attestation"
 
@@ -1516,6 +1558,11 @@ func TestActivationPolicyAutomatic(t *testing.T) {
 			WithLabel(LabelArea, LabelAreaPkg).
 			WithLabel(LabelSize, LabelSizeSmall).
 			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Deliberate change: this test asserts revision names, which the
+			// current package manager derives from the package's digest and
+			// generation. The LockRevision package manager derives them from
+			// the digest and the package spec.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
 			Assess("InstallConfiguration", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "configuration-1.yaml"),
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "configuration-1.yaml", pkgv1.Healthy(), pkgv1.Active()),

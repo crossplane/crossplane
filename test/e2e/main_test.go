@@ -105,6 +105,7 @@ func TestMain(m *testing.M) {
 	// Enrich the selected labels with the ones from the suite.
 	// Not replacing the user provided ones if any.
 	cfg.WithLabels(environment.EnrichLabels(cfg.Labels()))
+	cfg.WithSkipLabels(environment.EnrichSkipLabels(cfg.SkipLabels()))
 
 	environment.SetEnvironment(env.NewWithConfig(cfg))
 
