@@ -18,6 +18,9 @@ package e2e
 
 import (
 	"context"
+	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -2055,6 +2058,193 @@ func TestPackageConditionsDuringUpgrade(t *testing.T) {
 				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "provider-upgrade.yaml"),
 				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, providerName),
 			)).
+			Feature(),
+	)
+}
+
+// TestPackageDeletionRemovesObjects tests that deleting packages whose APIs
+// hold no objects removes their revisions, and everything those revisions
+// installed or ran.
+func TestPackageDeletionRemovesObjects(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/package-deletion"
+
+	const (
+		providerName      = "e2e-package-deletion-provider-nop"
+		configurationName = "e2e-package-deletion"
+	)
+
+	// Recorded by the assessments below.
+	var installed []k8s.Object
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that deleting a Provider and a Configuration removes their revisions and the objects they installed.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			WithSetup("InstallPackages", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "*.yaml"),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "*.yaml", pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			Assess("RecordInstalledObjects", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+				t.Helper()
+
+				p, err := funcs.PackageRevisionObjects(ctx, c, &pkgv1.ProviderRevisionList{}, providerName, namespace)
+				if err != nil {
+					t.Error(err)
+					return ctx
+				}
+
+				cfg, err := funcs.PackageRevisionObjects(ctx, c, &pkgv1.ConfigurationRevisionList{}, configurationName, namespace)
+				if err != nil {
+					t.Error(err)
+					return ctx
+				}
+
+				installed = append(installed, p...)
+				installed = append(installed, cfg...)
+
+				// Make sure each package installed what we expect, so the
+				// deletion assessment below can't pass vacuously.
+				found := map[string]bool{}
+				for _, o := range installed {
+					found[o.GetObjectKind().GroupVersionKind().Kind] = true
+					t.Logf("Recorded %s %s", o.GetObjectKind().GroupVersionKind().Kind, o.GetName())
+				}
+
+				for _, kind := range []string{
+					pkgv1.ProviderRevisionKind, "ManagedResourceDefinition", "Deployment", "Service",
+					pkgv1.ConfigurationRevisionKind, "CompositeResourceDefinition", "Composition",
+				} {
+					if !found[kind] {
+						t.Errorf("Found no %s installed by the packages", kind)
+					}
+				}
+
+				return ctx
+			}).
+			Assess("DeletePackages", funcs.DeleteResources(manifests, "*.yaml")).
+			Assess("InstalledObjectsAreDeleted", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+				t.Helper()
+
+				fns := make([]features.Func, 0, 4+len(installed))
+				fns = append(fns,
+					funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "*.yaml"),
+					// The CRDs generated from the provider's MRD and the
+					// configuration's XRD.
+					funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"}}),
+					funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "xnopresources.nop.example.org"}}),
+					funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.example.org"}}),
+				)
+				for _, o := range installed {
+					fns = append(fns, funcs.ResourceDeletedWithin(2*time.Minute, o))
+				}
+
+				return funcs.AllOf(fns...)(ctx, t, c)
+			}).
+			Feature(),
+	)
+}
+
+// TestPackageDeletionWaitsForObjects tests that deleting a package whose APIs
+// still hold objects waits until those objects are gone.
+func TestPackageDeletionWaitsForObjects(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/package-deletion-waits"
+
+	provider := &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "e2e-package-deletion-waits-provider-nop"}}
+	crd := &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"}}
+
+	// stillInstalled holds while the Provider is being deleted, but neither
+	// its CRD nor the managed resource stored in it is.
+	stillInstalled := func(ctx context.Context, c *envconf.Config) error {
+		mr := &unstructured.Unstructured{}
+		mr.SetAPIVersion("nop.crossplane.io/v1alpha1")
+		mr.SetKind("NopResource")
+		mr.SetName("e2e-package-deletion-waits")
+
+		checks := []struct {
+			o            k8s.Object
+			wantDeleting bool
+		}{
+			{o: &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: provider.GetName()}}, wantDeleting: true},
+			{o: &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: crd.GetName()}}},
+			{o: mr},
+		}
+
+		var problems []string
+
+		for _, chk := range checks {
+			kind := reflect.TypeOf(chk.o).Elem().Name()
+			if u, ok := chk.o.(*unstructured.Unstructured); ok {
+				kind = u.GetKind()
+			}
+
+			if err := c.Client().Resources().Get(ctx, chk.o.GetName(), "", chk.o); err != nil {
+				problems = append(problems, fmt.Sprintf("cannot get %s %s: %v", kind, chk.o.GetName(), err))
+				continue
+			}
+
+			if deleting := chk.o.GetDeletionTimestamp() != nil; deleting != chk.wantDeleting {
+				problems = append(problems, fmt.Sprintf("%s %s: want being deleted %t, got %t", kind, chk.o.GetName(), chk.wantDeleting, deleting))
+			}
+		}
+
+		if len(problems) > 0 {
+			return errors.New(strings.Join(problems, "; "))
+		}
+
+		return nil
+	}
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that deleting a Provider waits until its APIs hold no objects.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Current bug: the current package manager deletes the Provider
+			// straight away. Kubernetes then garbage collects its CRD, which
+			// deletes the managed resource stored in it.
+			WithLabel(config.LabelPackageManager, config.PackageManagerLockRevisions).
+			WithSetup("InstallProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider.yaml"),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "provider.yaml", pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			WithSetup("CreateManagedResource", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "mr.yaml"),
+				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "mr.yaml", xpv2.Available()),
+			)).
+			Assess("DeleteProvider", funcs.DeleteResources(manifests, "provider.yaml")).
+			Assess("ProviderWaitsForManagedResource", funcs.HoldsWhile(stillInstalled, funcs.SleepFor(30*time.Second))).
+			Assess("DeleteManagedResource", funcs.AllOf(
+				funcs.DeleteResources(manifests, "mr.yaml"),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "mr.yaml"),
+				funcs.ResourceDeletedWithin(2*time.Minute, provider),
+				funcs.ResourceDeletedWithin(2*time.Minute, crd),
+			)).
+			// If the Provider was deleted before the managed resource, nothing
+			// is left to remove the managed resource's finalizer, and the CRD
+			// can't finish deleting. Remove the finalizer so later tests can
+			// install the CRD again.
+			WithTeardown("RemoveOrphanedManagedResource", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+				t.Helper()
+
+				mr := &unstructured.Unstructured{}
+				mr.SetAPIVersion("nop.crossplane.io/v1alpha1")
+				mr.SetKind("NopResource")
+
+				if err := c.Client().Resources().Get(ctx, "e2e-package-deletion-waits", "", mr); err != nil {
+					// The managed resource, or its CRD, is gone.
+					return ctx
+				}
+
+				mr.SetFinalizers(nil)
+
+				if err := c.Client().Resources().Update(ctx, mr); err != nil {
+					t.Errorf("cannot remove finalizers from orphaned managed resource: %v", err)
+					return ctx
+				}
+
+				return funcs.ResourceDeletedWithin(2*time.Minute, crd)(ctx, t, c)
+			}).
 			Feature(),
 	)
 }
