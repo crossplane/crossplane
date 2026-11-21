@@ -36,6 +36,7 @@ import (
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/revision"
 	"github.com/crossplane/crossplane/v2/internal/initializer"
 )
@@ -262,15 +263,15 @@ func (h *ProviderHooks) serviceAccount(pr v1.PackageRevisionWithRuntime, rc *v1b
 		Kind:       "ServiceAccount",
 	}
 
-	for _, o := range []ServiceAccountOverride{
+	for _, o := range []deployment.ServiceAccountOverride{
 		// Optional defaults, will be used only if the runtime config does not
 		// specify them.
-		ServiceAccountWithOptionalName(pr.GetName()),
+		deployment.ServiceAccountWithOptionalName(pr.GetName()),
 
 		// Overrides that we are opinionated about.
-		ServiceAccountWithNamespace(h.namespace),
-		ServiceAccountWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		ServiceAccountWithAdditionalPullSecrets(append(pr.GetPackageRevisionSpec().PackagePullSecrets, pullSecrets...)),
+		deployment.ServiceAccountWithNamespace(h.namespace),
+		deployment.ServiceAccountWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
+		deployment.ServiceAccountWithAdditionalPullSecrets(append(pr.GetPackageRevisionSpec().PackagePullSecrets, pullSecrets...)),
 	} {
 		o(sa)
 	}
@@ -285,39 +286,39 @@ func (h *ProviderHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1
 		d = deploymentFromRuntimeConfig(rc.Spec.DeploymentTemplate)
 	}
 
-	overrides := []DeploymentOverride{
+	overrides := []deployment.DeploymentOverride{
 		// This will ensure that the runtime container exists and always the
 		// first one.
-		DeploymentWithRuntimeContainer(),
+		deployment.DeploymentWithRuntimeContainer(),
 
 		// Optional defaults, will be used only if the runtime config does not
 		// specify them.
-		DeploymentWithOptionalName(pr.GetName()),
-		DeploymentWithOptionalReplicas(1),
-		DeploymentWithOptionalPodSecurityContext(&corev1.PodSecurityContext{
-			RunAsNonRoot: &RunAsNonRoot,
-			RunAsUser:    &RunAsUser,
-			RunAsGroup:   &RunAsGroup,
+		deployment.DeploymentWithOptionalName(pr.GetName()),
+		deployment.DeploymentWithOptionalReplicas(1),
+		deployment.DeploymentWithOptionalPodSecurityContext(&corev1.PodSecurityContext{
+			RunAsNonRoot: &deployment.RunAsNonRoot,
+			RunAsUser:    &deployment.RunAsUser,
+			RunAsGroup:   &deployment.RunAsGroup,
 		}),
-		DeploymentRuntimeWithOptionalImagePullPolicy(corev1.PullIfNotPresent),
-		DeploymentRuntimeWithOptionalSecurityContext(&corev1.SecurityContext{
-			RunAsUser:                &RunAsUser,
-			RunAsGroup:               &RunAsGroup,
-			AllowPrivilegeEscalation: &AllowPrivilegeEscalation,
-			Privileged:               &Privileged,
-			RunAsNonRoot:             &RunAsNonRoot,
+		deployment.DeploymentRuntimeWithOptionalImagePullPolicy(corev1.PullIfNotPresent),
+		deployment.DeploymentRuntimeWithOptionalSecurityContext(&corev1.SecurityContext{
+			RunAsUser:                &deployment.RunAsUser,
+			RunAsGroup:               &deployment.RunAsGroup,
+			AllowPrivilegeEscalation: &deployment.AllowPrivilegeEscalation,
+			Privileged:               &deployment.Privileged,
+			RunAsNonRoot:             &deployment.RunAsNonRoot,
 		}),
-		DeploymentWithOptionalServiceAccount(serviceAccount),
+		deployment.DeploymentWithOptionalServiceAccount(serviceAccount),
 
 		// Overrides that we are opinionated about.
-		DeploymentWithNamespace(h.namespace),
-		DeploymentWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		DeploymentWithSelectors(h.podSelectors(pr)),
-		DeploymentWithImagePullSecrets(pr.GetPackageRevisionSpec().PackagePullSecrets),
-		DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
+		deployment.DeploymentWithNamespace(h.namespace),
+		deployment.DeploymentWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
+		deployment.DeploymentWithSelectors(h.podSelectors(pr)),
+		deployment.DeploymentWithImagePullSecrets(pr.GetPackageRevisionSpec().PackagePullSecrets),
+		deployment.DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
 			{
-				Name:          MetricsPortName,
-				ContainerPort: MetricsPortNumber,
+				Name:          deployment.MetricsPortName,
+				ContainerPort: deployment.MetricsPortNumber,
 			},
 		}),
 	}
@@ -328,30 +329,30 @@ func (h *ProviderHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1
 		// asks for multiple replicas for leader-election standby or webhook
 		// redundancy, neither of which matters while none of its managed
 		// resources are being reconciled.
-		overrides = append(overrides, DeploymentWithReplicas(0))
+		overrides = append(overrides, deployment.DeploymentWithReplicas(0))
 	}
 
 	for _, s := range pullSecrets {
-		overrides = append(overrides, DeploymentWithAdditionalPullSecret(corev1.LocalObjectReference{Name: s}))
+		overrides = append(overrides, deployment.DeploymentWithAdditionalPullSecret(corev1.LocalObjectReference{Name: s}))
 	}
 
 	if pr.GetPackageRevisionSpec().PackagePullPolicy != nil {
 		// If the package pull policy is set, it will override the default
 		// or whatever is set in the runtime config.
-		overrides = append(overrides, DeploymentRuntimeWithImagePullPolicy(*pr.GetPackageRevisionSpec().PackagePullPolicy))
+		overrides = append(overrides, deployment.DeploymentRuntimeWithImagePullPolicy(*pr.GetPackageRevisionSpec().PackagePullPolicy))
 	}
 
 	if pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSClientSecret(*pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName))
+		overrides = append(overrides, deployment.DeploymentRuntimeWithTLSClientSecret(*pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName))
 	}
 
 	if pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSServerSecret(*pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName))
+		overrides = append(overrides, deployment.DeploymentRuntimeWithTLSServerSecret(*pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName))
 	}
 
 	// Provider specific overrides. They go last so that they win.
 	overrides = append(overrides,
-		DeploymentRuntimeWithAdditionalEnvironments([]corev1.EnvVar{
+		deployment.DeploymentRuntimeWithAdditionalEnvironments([]corev1.EnvVar{
 			{
 				// NOTE(turkenh): POD_NAMESPACE is needed to
 				// set a default scope/namespace of the
@@ -389,24 +390,24 @@ func (h *ProviderHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1
 		// Add optional scrape annotations to the deployment. It is possible to
 		// disable the scraping by setting the annotation "prometheus.io/scrape"
 		// as "false" in the DeploymentRuntimeConfig.
-		DeploymentWithOptionalPodScrapeAnnotations(),
+		deployment.DeploymentWithOptionalPodScrapeAnnotations(),
 
-		DeploymentRuntimeWithOptionalImage(image),
+		deployment.DeploymentRuntimeWithOptionalImage(image),
 	)
 
 	if pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName != nil {
-		overrides = append(overrides, DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
+		overrides = append(overrides, deployment.DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
 			{
-				Name:          WebhookPortName,
+				Name:          deployment.WebhookPortName,
 				ContainerPort: revision.ServicePort,
 			},
-		}), DeploymentRuntimeWithAdditionalEnvironments([]corev1.EnvVar{
+		}), deployment.DeploymentRuntimeWithAdditionalEnvironments([]corev1.EnvVar{
 			// for backward compatibility with existing providers, we set the
 			// environment variable WEBHOOK_TLS_CERT_DIR to the same value as
 			// TLS_SERVER_CERTS_DIR to ease the transition to the new certificates.
 			{
-				Name:  WebhookTLSCertDirEnvVar,
-				Value: fmt.Sprintf("$(%s)", TLSServerCertDirEnvVar),
+				Name:  deployment.WebhookTLSCertDirEnvVar,
+				Value: fmt.Sprintf("$(%s)", deployment.TLSServerCertDirEnvVar),
 			},
 		}))
 	}
@@ -436,23 +437,23 @@ func (h *ProviderHooks) service(pr v1.PackageRevisionWithRuntime, rc *v1beta1.De
 		Kind:       "Service",
 	}
 
-	for _, o := range []ServiceOverride{
+	for _, o := range []deployment.ServiceOverride{
 		// Optional defaults, will be used only if the runtime config does not
 		// specify them.
-		ServiceWithOptionalName(h.packageName(pr)),
+		deployment.ServiceWithOptionalName(h.packageName(pr)),
 
 		// Overrides that we are opinionated about.
-		ServiceWithNamespace(h.namespace),
-		ServiceWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		ServiceWithSelectors(h.podSelectors(pr)),
+		deployment.ServiceWithNamespace(h.namespace),
+		deployment.ServiceWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
+		deployment.ServiceWithSelectors(h.podSelectors(pr)),
 
 		// Provider specific overrides. They go last so that they win.
-		ServiceWithAdditionalPorts([]corev1.ServicePort{
+		deployment.ServiceWithAdditionalPorts([]corev1.ServicePort{
 			{
-				Name:       WebhookPortName,
+				Name:       deployment.WebhookPortName,
 				Protocol:   corev1.ProtocolTCP,
 				Port:       revision.ServicePort,
-				TargetPort: intstr.FromString(WebhookPortName),
+				TargetPort: intstr.FromString(deployment.WebhookPortName),
 			},
 		}),
 	} {

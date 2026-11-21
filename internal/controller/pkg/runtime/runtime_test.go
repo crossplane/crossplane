@@ -38,6 +38,7 @@ import (
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/revision"
 )
 
@@ -156,7 +157,7 @@ func TestProviderDeployment(t *testing.T) {
 				serviceAccountName: providerRevisionName,
 			},
 			want: want{
-				want: deploymentProvider(providerName, providerRevisionName, providerImage, DeploymentWithSelectors(map[string]string{
+				want: deploymentProvider(providerName, providerRevisionName, providerImage, deployment.DeploymentWithSelectors(map[string]string{
 					v1.LabelProvider: providerName,
 					v1.LabelRevision: providerRevisionName,
 				}), func(deployment *appsv1.Deployment) {
@@ -174,7 +175,7 @@ func TestProviderDeployment(t *testing.T) {
 				serviceAccountName: providerRevisionName,
 			},
 			want: want{
-				want: deploymentProvider(providerName, providerRevisionName, providerImage, DeploymentWithSelectors(map[string]string{
+				want: deploymentProvider(providerName, providerRevisionName, providerImage, deployment.DeploymentWithSelectors(map[string]string{
 					v1.LabelProvider: providerName,
 					v1.LabelRevision: providerRevisionName,
 				}), func(deployment *appsv1.Deployment) {
@@ -199,7 +200,7 @@ func TestProviderDeployment(t *testing.T) {
 				serviceAccountName: providerRevisionName,
 			},
 			want: want{
-				want: deploymentProvider(providerName, providerRevisionName, providerImage, DeploymentWithSelectors(map[string]string{
+				want: deploymentProvider(providerName, providerRevisionName, providerImage, deployment.DeploymentWithSelectors(map[string]string{
 					v1.LabelProvider: providerName,
 					v1.LabelRevision: providerRevisionName,
 				}), func(deployment *appsv1.Deployment) {
@@ -242,7 +243,7 @@ func TestProviderDeployment(t *testing.T) {
 												Image: "sidecar/sidecar:v1.0.0",
 											},
 											{
-												Name:  ContainerName,
+												Name:  deployment.ContainerName,
 												Image: "crossplane/provider-foo:v1.2.4",
 												VolumeMounts: []corev1.VolumeMount{
 													{Name: "vm-a"},
@@ -269,7 +270,7 @@ func TestProviderDeployment(t *testing.T) {
 				serviceAccountName: providerRevisionName,
 			},
 			want: want{
-				want: deploymentProvider(providerName, providerRevisionName, providerImage, DeploymentWithSelectors(map[string]string{
+				want: deploymentProvider(providerName, providerRevisionName, providerImage, deployment.DeploymentWithSelectors(map[string]string{
 					v1.LabelProvider: providerName,
 					v1.LabelRevision: providerRevisionName,
 				}), func(deployment *appsv1.Deployment) {
@@ -324,14 +325,14 @@ func TestProviderDeployment(t *testing.T) {
 										},
 										Containers: []corev1.Container{
 											{
-												Name:  ContainerName,
+												Name:  deployment.ContainerName,
 												Image: "crossplane/provider-foo:v1.2.4",
 												VolumeMounts: []corev1.VolumeMount{
 													{Name: "vm-a"},
 													{Name: "vm-b"},
 												},
 												Ports: []corev1.ContainerPort{
-													{ContainerPort: 7070, Name: MetricsPortName},
+													{ContainerPort: 7070, Name: deployment.MetricsPortName},
 												},
 											},
 										},
@@ -344,7 +345,7 @@ func TestProviderDeployment(t *testing.T) {
 				serviceAccountName: providerRevisionName,
 			},
 			want: want{
-				want: deploymentProvider(providerName, providerRevisionName, providerImage, DeploymentWithSelectors(map[string]string{
+				want: deploymentProvider(providerName, providerRevisionName, providerImage, deployment.DeploymentWithSelectors(map[string]string{
 					v1.LabelProvider: providerName,
 					v1.LabelRevision: providerRevisionName,
 				}), func(deployment *appsv1.Deployment) {
@@ -365,7 +366,7 @@ func TestProviderDeployment(t *testing.T) {
 				serviceAccountName: providerRevisionName,
 			},
 			want: want{
-				want: deploymentProvider(providerName, providerRevisionName, providerImage, DeploymentWithSelectors(map[string]string{
+				want: deploymentProvider(providerName, providerRevisionName, providerImage, deployment.DeploymentWithSelectors(map[string]string{
 					v1.LabelProvider: providerName,
 					v1.LabelRevision: providerRevisionName,
 				})),
@@ -468,9 +469,9 @@ func TestProviderService(t *testing.T) {
 						},
 						Ports: []corev1.ServicePort{
 							{
-								Name:       WebhookPortName,
+								Name:       deployment.WebhookPortName,
 								Port:       int32(revision.ServicePort),
-								TargetPort: intstr.FromString(WebhookPortName),
+								TargetPort: intstr.FromString(deployment.WebhookPortName),
 								Protocol:   corev1.ProtocolTCP,
 							},
 						},
@@ -489,7 +490,7 @@ func TestProviderService(t *testing.T) {
 	}
 }
 
-func deploymentProvider(provider string, rev string, image string, overrides ...DeploymentOverride) *appsv1.Deployment {
+func deploymentProvider(provider string, rev string, image string, overrides ...deployment.DeploymentOverride) *appsv1.Deployment {
 	d := &appsv1.Deployment{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: appsv1.SchemeGroupVersion.String(),
@@ -532,22 +533,22 @@ func deploymentProvider(provider string, rev string, image string, overrides ...
 				Spec: corev1.PodSpec{
 					ServiceAccountName: rev,
 					SecurityContext: &corev1.PodSecurityContext{
-						RunAsNonRoot: &RunAsNonRoot,
-						RunAsUser:    &RunAsUser,
-						RunAsGroup:   &RunAsGroup,
+						RunAsNonRoot: &deployment.RunAsNonRoot,
+						RunAsUser:    &deployment.RunAsUser,
+						RunAsGroup:   &deployment.RunAsGroup,
 					},
 					Containers: []corev1.Container{
 						{
-							Name:            ContainerName,
+							Name:            deployment.ContainerName,
 							Image:           image,
 							ImagePullPolicy: corev1.PullIfNotPresent,
 							Ports: []corev1.ContainerPort{
 								{
-									Name:          MetricsPortName,
-									ContainerPort: MetricsPortNumber,
+									Name:          deployment.MetricsPortName,
+									ContainerPort: deployment.MetricsPortNumber,
 								},
 								{
-									Name:          WebhookPortName,
+									Name:          deployment.WebhookPortName,
 									ContainerPort: revision.ServicePort,
 								},
 							},
@@ -606,11 +607,11 @@ func deploymentProvider(provider string, rev string, image string, overrides ...
 								},
 							},
 							SecurityContext: &corev1.SecurityContext{
-								RunAsUser:                &RunAsUser,
-								RunAsGroup:               &RunAsGroup,
-								AllowPrivilegeEscalation: &AllowPrivilegeEscalation,
-								Privileged:               &Privileged,
-								RunAsNonRoot:             &RunAsNonRoot,
+								RunAsUser:                &deployment.RunAsUser,
+								RunAsGroup:               &deployment.RunAsGroup,
+								AllowPrivilegeEscalation: &deployment.AllowPrivilegeEscalation,
+								Privileged:               &deployment.Privileged,
+								RunAsNonRoot:             &deployment.RunAsNonRoot,
 							},
 						},
 					},
@@ -672,7 +673,7 @@ func deploymentProvider(provider string, rev string, image string, overrides ...
 	return d
 }
 
-func deploymentFunction(function string, rev string, image string, overrides ...DeploymentOverride) *appsv1.Deployment {
+func deploymentFunction(function string, rev string, image string, overrides ...deployment.DeploymentOverride) *appsv1.Deployment {
 	d := &appsv1.Deployment{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: appsv1.SchemeGroupVersion.String(),
@@ -710,22 +711,22 @@ func deploymentFunction(function string, rev string, image string, overrides ...
 				Spec: corev1.PodSpec{
 					ServiceAccountName: rev,
 					SecurityContext: &corev1.PodSecurityContext{
-						RunAsNonRoot: &RunAsNonRoot,
-						RunAsUser:    &RunAsUser,
-						RunAsGroup:   &RunAsGroup,
+						RunAsNonRoot: &deployment.RunAsNonRoot,
+						RunAsUser:    &deployment.RunAsUser,
+						RunAsGroup:   &deployment.RunAsGroup,
 					},
 					Containers: []corev1.Container{
 						{
-							Name:            ContainerName,
+							Name:            deployment.ContainerName,
 							Image:           image,
 							ImagePullPolicy: corev1.PullIfNotPresent,
 							Ports: []corev1.ContainerPort{
 								{
-									Name:          MetricsPortName,
-									ContainerPort: MetricsPortNumber,
+									Name:          deployment.MetricsPortName,
+									ContainerPort: deployment.MetricsPortNumber,
 								},
 								{
-									Name:          GRPCPortName,
+									Name:          deployment.GRPCPortName,
 									ContainerPort: revision.ServicePort,
 								},
 							},
@@ -763,11 +764,11 @@ func deploymentFunction(function string, rev string, image string, overrides ...
 								},
 							},
 							SecurityContext: &corev1.SecurityContext{
-								RunAsUser:                &RunAsUser,
-								RunAsGroup:               &RunAsGroup,
-								AllowPrivilegeEscalation: &AllowPrivilegeEscalation,
-								Privileged:               &Privileged,
-								RunAsNonRoot:             &RunAsNonRoot,
+								RunAsUser:                &deployment.RunAsUser,
+								RunAsGroup:               &deployment.RunAsGroup,
+								AllowPrivilegeEscalation: &deployment.AllowPrivilegeEscalation,
+								Privileged:               &deployment.Privileged,
+								RunAsNonRoot:             &deployment.RunAsNonRoot,
 							},
 						},
 					},
@@ -984,11 +985,11 @@ func TestFunctionService(t *testing.T) {
 						},
 						Ports: []corev1.ServicePort{
 							{
-								Name:        GRPCPortName,
+								Name:        deployment.GRPCPortName,
 								Protocol:    corev1.ProtocolTCP,
-								Port:        GRPCPort,
-								TargetPort:  intstr.FromString(GRPCPortName),
-								AppProtocol: &AppProtocolTLS,
+								Port:        deployment.GRPCPort,
+								TargetPort:  intstr.FromString(deployment.GRPCPortName),
+								AppProtocol: &deployment.AppProtocolTLS,
 							},
 						},
 					},

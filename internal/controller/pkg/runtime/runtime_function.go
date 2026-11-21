@@ -34,6 +34,7 @@ import (
 
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
 	"github.com/crossplane/crossplane/v2/internal/initializer"
 )
 
@@ -103,7 +104,7 @@ func (h *FunctionHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntim
 		return errors.Errorf("cannot apply function package hooks to %T", pr)
 	}
 
-	fRev.Status.Endpoint = fmt.Sprintf(ServiceEndpointFmt, svc.Name, svc.Namespace, GRPCPort)
+	fRev.Status.Endpoint = fmt.Sprintf(deployment.ServiceEndpointFmt, svc.Name, svc.Namespace, deployment.GRPCPort)
 
 	secServer := h.tlsServerSecret(pr)
 
@@ -250,15 +251,15 @@ func (h *FunctionHooks) serviceAccount(pr v1.PackageRevisionWithRuntime, rc *v1b
 		Kind:       "ServiceAccount",
 	}
 
-	for _, o := range []ServiceAccountOverride{
+	for _, o := range []deployment.ServiceAccountOverride{
 		// Optional defaults, will be used only if the runtime config does not
 		// specify them.
-		ServiceAccountWithOptionalName(pr.GetName()),
+		deployment.ServiceAccountWithOptionalName(pr.GetName()),
 
 		// Overrides that we are opinionated about.
-		ServiceAccountWithNamespace(h.namespace),
-		ServiceAccountWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		ServiceAccountWithAdditionalPullSecrets(append(pr.GetPackageRevisionSpec().PackagePullSecrets, pullSecrets...)),
+		deployment.ServiceAccountWithNamespace(h.namespace),
+		deployment.ServiceAccountWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
+		deployment.ServiceAccountWithAdditionalPullSecrets(append(pr.GetPackageRevisionSpec().PackagePullSecrets, pullSecrets...)),
 	} {
 		o(sa)
 	}
@@ -273,73 +274,73 @@ func (h *FunctionHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1
 		d = deploymentFromRuntimeConfig(rc.Spec.DeploymentTemplate)
 	}
 
-	overrides := []DeploymentOverride{
+	overrides := []deployment.DeploymentOverride{
 		// This will ensure that the runtime container exists and always the
 		// first one.
-		DeploymentWithRuntimeContainer(),
+		deployment.DeploymentWithRuntimeContainer(),
 
 		// Optional defaults, will be used only if the runtime config does not
 		// specify them.
-		DeploymentWithOptionalName(pr.GetName()),
-		DeploymentWithOptionalReplicas(1),
-		DeploymentWithOptionalPodSecurityContext(&corev1.PodSecurityContext{
-			RunAsNonRoot: &RunAsNonRoot,
-			RunAsUser:    &RunAsUser,
-			RunAsGroup:   &RunAsGroup,
+		deployment.DeploymentWithOptionalName(pr.GetName()),
+		deployment.DeploymentWithOptionalReplicas(1),
+		deployment.DeploymentWithOptionalPodSecurityContext(&corev1.PodSecurityContext{
+			RunAsNonRoot: &deployment.RunAsNonRoot,
+			RunAsUser:    &deployment.RunAsUser,
+			RunAsGroup:   &deployment.RunAsGroup,
 		}),
-		DeploymentRuntimeWithOptionalImagePullPolicy(corev1.PullIfNotPresent),
-		DeploymentRuntimeWithOptionalSecurityContext(&corev1.SecurityContext{
-			RunAsUser:                &RunAsUser,
-			RunAsGroup:               &RunAsGroup,
-			AllowPrivilegeEscalation: &AllowPrivilegeEscalation,
-			Privileged:               &Privileged,
-			RunAsNonRoot:             &RunAsNonRoot,
+		deployment.DeploymentRuntimeWithOptionalImagePullPolicy(corev1.PullIfNotPresent),
+		deployment.DeploymentRuntimeWithOptionalSecurityContext(&corev1.SecurityContext{
+			RunAsUser:                &deployment.RunAsUser,
+			RunAsGroup:               &deployment.RunAsGroup,
+			AllowPrivilegeEscalation: &deployment.AllowPrivilegeEscalation,
+			Privileged:               &deployment.Privileged,
+			RunAsNonRoot:             &deployment.RunAsNonRoot,
 		}),
-		DeploymentWithOptionalServiceAccount(serviceAccount),
+		deployment.DeploymentWithOptionalServiceAccount(serviceAccount),
 
 		// Overrides that we are opinionated about.
-		DeploymentWithNamespace(h.namespace),
-		DeploymentWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		DeploymentWithSelectors(h.podSelectors(pr)),
-		DeploymentWithImagePullSecrets(pr.GetPackageRevisionSpec().PackagePullSecrets),
-		DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
+		deployment.DeploymentWithNamespace(h.namespace),
+		deployment.DeploymentWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
+		deployment.DeploymentWithSelectors(h.podSelectors(pr)),
+		deployment.DeploymentWithImagePullSecrets(pr.GetPackageRevisionSpec().PackagePullSecrets),
+		deployment.DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
 			{
-				Name:          MetricsPortName,
-				ContainerPort: MetricsPortNumber,
+				Name:          deployment.MetricsPortName,
+				ContainerPort: deployment.MetricsPortNumber,
 			},
 		}),
 	}
 
 	for _, s := range pullSecrets {
-		overrides = append(overrides, DeploymentWithAdditionalPullSecret(corev1.LocalObjectReference{Name: s}))
+		overrides = append(overrides, deployment.DeploymentWithAdditionalPullSecret(corev1.LocalObjectReference{Name: s}))
 	}
 
 	if pr.GetPackageRevisionSpec().PackagePullPolicy != nil {
 		// If the package pull policy is set, it will override the default
 		// or whatever is set in the runtime config.
-		overrides = append(overrides, DeploymentRuntimeWithImagePullPolicy(*pr.GetPackageRevisionSpec().PackagePullPolicy))
+		overrides = append(overrides, deployment.DeploymentRuntimeWithImagePullPolicy(*pr.GetPackageRevisionSpec().PackagePullPolicy))
 	}
 
 	// NOTE(negz): We never build a TLS client secret for a function, but the
 	// package manager still names one on the revision, and functions have
 	// always mounted it.
 	if pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSClientSecret(*pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName))
+		overrides = append(overrides, deployment.DeploymentRuntimeWithTLSClientSecret(*pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName))
 	}
 
 	if pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSServerSecret(*pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName))
+		overrides = append(overrides, deployment.DeploymentRuntimeWithTLSServerSecret(*pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName))
 	}
 
 	// Function specific overrides. They go last so that they win.
 	overrides = append(overrides,
-		DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
+		deployment.DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
 			{
-				Name:          GRPCPortName,
-				ContainerPort: GRPCPort,
+				Name:          deployment.GRPCPortName,
+				ContainerPort: deployment.GRPCPort,
 			},
 		}),
-		DeploymentRuntimeWithAdditionalEnvironments([]corev1.EnvVar{
+		deployment.DeploymentRuntimeWithAdditionalEnvironments([]corev1.EnvVar{
 			{
 				Name: "FUNCTION_NAME",
 				ValueFrom: &corev1.EnvVarSource{
@@ -361,7 +362,7 @@ func (h *FunctionHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1
 				Value: string(pr.GetUID()),
 			},
 		}),
-		DeploymentRuntimeWithOptionalImage(image),
+		deployment.DeploymentRuntimeWithOptionalImage(image),
 	)
 
 	for _, o := range overrides {
@@ -389,29 +390,29 @@ func (h *FunctionHooks) service(pr v1.PackageRevisionWithRuntime, rc *v1beta1.De
 		Kind:       "Service",
 	}
 
-	for _, o := range []ServiceOverride{
+	for _, o := range []deployment.ServiceOverride{
 		// Optional defaults, will be used only if the runtime config does not
 		// specify them.
-		ServiceWithOptionalName(pr.GetName()),
+		deployment.ServiceWithOptionalName(pr.GetName()),
 
 		// Overrides that we are opinionated about.
-		ServiceWithNamespace(h.namespace),
-		ServiceWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		ServiceWithSelectors(h.podSelectors(pr)),
+		deployment.ServiceWithNamespace(h.namespace),
+		deployment.ServiceWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
+		deployment.ServiceWithSelectors(h.podSelectors(pr)),
 
 		// Function specific overrides. They go last so that they win.
 
 		// We want a headless service so that our gRPC client (i.e. the Crossplane
 		// FunctionComposer) can load balance across the endpoints.
 		// https://kubernetes.io/docs/concepts/services-networking/service/#headless-services
-		ServiceWithClusterIP(corev1.ClusterIPNone),
-		ServiceWithAdditionalPorts([]corev1.ServicePort{
+		deployment.ServiceWithClusterIP(corev1.ClusterIPNone),
+		deployment.ServiceWithAdditionalPorts([]corev1.ServicePort{
 			{
-				Name:        GRPCPortName,
+				Name:        deployment.GRPCPortName,
 				Protocol:    corev1.ProtocolTCP,
-				Port:        GRPCPort,
-				TargetPort:  intstr.FromString(GRPCPortName),
-				AppProtocol: &AppProtocolTLS,
+				Port:        deployment.GRPCPort,
+				TargetPort:  intstr.FromString(deployment.GRPCPortName),
+				AppProtocol: &deployment.AppProtocolTLS,
 			},
 		}),
 	} {
