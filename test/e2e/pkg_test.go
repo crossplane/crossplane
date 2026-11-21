@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/e2e-framework/pkg/features"
 	"sigs.k8s.io/e2e-framework/third_party/helm"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	xpmeta "github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 
 	apiextensionsv1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
@@ -513,8 +514,9 @@ func TestDeploymentRuntimeConfig(t *testing.T) {
 	)
 }
 
-// Helper used in 4 tests : TestPackageRevisionLifeCycle, TestImageConfigVerificationKeyless.
-// TestImageConfigAttestationVerificationPrivateKeylessCosignV2, TestImageConfigAttestationVerificationPrivateKeylessCosignV3.
+// CurrentPackageRevisionHasConditionWithin fails a test if the supplied
+// package's current revision doesn't have the supplied conditions within the
+// supplied duration.
 func CurrentPackageRevisionHasConditionWithin(
 	d time.Duration,
 	pkg pkgv1.Package,
@@ -1661,8 +1663,158 @@ func TestActivationPolicyAutomatic(t *testing.T) {
 	)
 }
 
-// TODO(adamwg): Add an equivalent test for the manual revision activation
-// policy.
+// TestActivationPolicyManual tests that a package with the manual revision
+// activation policy only runs a revision once a user activates it, both when
+// it's installed and when it's upgraded.
+func TestActivationPolicyManual(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/activation/manual"
+
+	const providerName = "e2e-activation-manual-provider-nop"
+
+	provider := &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}}
+
+	// Recorded by the assessments below.
+	var firstRevision string
+
+	// activateCurrentRevision does what a user does to activate a revision.
+	activateCurrentRevision := func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+		t.Helper()
+
+		name, err := currentRevision(ctx, c, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}})
+		if err != nil {
+			t.Error(err)
+			return ctx
+		}
+
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			pr := &pkgv1.ProviderRevision{}
+			if err := c.Client().Resources().Get(ctx, name, "", pr); err != nil {
+				return err
+			}
+
+			pr.SetDesiredState(pkgv1.PackageRevisionActive)
+
+			return c.Client().Resources().Update(ctx, pr)
+		}); err != nil {
+			t.Errorf("cannot activate revision %s: %v", name, err)
+			return ctx
+		}
+
+		t.Logf("Activated revision %s", name)
+
+		return ctx
+	}
+
+	// noRuntime holds while no revision of the provider owns a Deployment.
+	noRuntime := func(ctx context.Context, c *envconf.Config) error {
+		objs, err := funcs.PackageRevisionObjects(ctx, c, &pkgv1.ProviderRevisionList{}, providerName, namespace)
+		if err != nil {
+			return err
+		}
+
+		for _, o := range objs {
+			if _, ok := o.(*appsv1.Deployment); ok {
+				return errors.Errorf("revision of provider %s has deployment %s", providerName, o.GetName())
+			}
+		}
+
+		return nil
+	}
+
+	// currentRevisionNotActive holds while the provider's current revision
+	// isn't activated. The package manager leaves a revision it hasn't
+	// activated with no desired state at all, rather than Inactive.
+	currentRevisionNotActive := func(ctx context.Context, c *envconf.Config) error {
+		name, err := currentRevision(ctx, c, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}})
+		if err != nil {
+			return err
+		}
+
+		pr := &pkgv1.ProviderRevision{}
+		if err := c.Client().Resources().Get(ctx, name, "", pr); err != nil {
+			return err
+		}
+
+		if pr.GetDesiredState() == pkgv1.PackageRevisionActive {
+			return errors.Errorf("revision %s is active", name)
+		}
+
+		return nil
+	}
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that the manual revision activation policy only runs a revision once a user activates it.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeLarge).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Deliberate change: users of the LockRevision package manager
+			// approve a LockRevision rather than activating a package
+			// revision. Only the package manager sets a revision's
+			// spec.desiredState.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
+			Assess("InstallProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-1.yaml"),
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, provider, "status.currentRevision", funcs.Any),
+				funcs.ResourceHasConditionWithin(2*time.Minute, provider, pkgv1.Inactive()),
+				func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+					t.Helper()
+
+					name, err := currentRevision(ctx, c, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}})
+					if err != nil {
+						t.Error(err)
+						return ctx
+					}
+
+					firstRevision = name
+
+					return ctx
+				},
+			)).
+			Assess("RevisionStaysInactive", funcs.HoldsWhile(noRuntime, funcs.HoldsWhile(currentRevisionNotActive, funcs.SleepFor(15*time.Second)))).
+			Assess("ActivateRevision", funcs.AllOf(
+				activateCurrentRevision,
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				CurrentProviderRevisionHasFieldValueWithin(1*time.Minute, providerName, "status.resolvedImage", "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1"),
+			)).
+			// The current package manager deactivates the old revision as
+			// soon as it creates the new one, so this test doesn't assert
+			// anything about the old revision until the new one is active.
+			Assess("UpgradeProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-2.yaml"),
+				funcs.ResourceValidatedWithin(2*time.Minute, provider, func(o k8s.Object) bool {
+					p := o.(*pkgv1.Provider)
+					return p.GetCurrentRevision() != "" && p.GetCurrentRevision() != firstRevision
+				}),
+				funcs.ResourceHasConditionWithin(2*time.Minute, provider, pkgv1.Inactive()),
+			)).
+			Assess("UpgradedRevisionStaysInactive", funcs.HoldsWhile(currentRevisionNotActive, funcs.SleepFor(15*time.Second))).
+			Assess("ActivateUpgradedRevision", funcs.AllOf(
+				activateCurrentRevision,
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				CurrentProviderRevisionHasFieldValueWithin(1*time.Minute, providerName, "status.resolvedImage", "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0"),
+			)).
+			WithTeardown("DeleteProvider", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-2.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "provider-2.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, providerName),
+			)).
+			Feature(),
+	)
+}
+
+// currentRevision returns the name of the supplied package's current
+// revision.
+func currentRevision(ctx context.Context, c *envconf.Config, pkg pkgv1.Package) (string, error) {
+	if err := c.Client().Resources().Get(ctx, pkg.GetName(), "", pkg); err != nil {
+		return "", errors.Wrapf(err, "cannot get package %s", pkg.GetName())
+	}
+
+	if pkg.GetCurrentRevision() == "" {
+		return "", errors.Errorf("package %s has no current revision", pkg.GetName())
+	}
+
+	return pkg.GetCurrentRevision(), nil
+}
 
 // TestCompositionFunctionUpgradeFromDependency tests the upgrade path where a
 // function is first installed as a normal dependency of a Configuration (whose
@@ -1731,6 +1883,177 @@ func TestCompositionFunctionUpgradeFromDependency(t *testing.T) {
 			WithTeardown("DeleteFunction", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "function.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "function.yaml"),
+			)).
+			Feature(),
+	)
+}
+
+// TestRevisionHistoryLimit tests that the package manager garbage collects a
+// package's oldest revisions once it has more than its revision history limit
+// of inactive revisions.
+func TestRevisionHistoryLimit(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/revision-history-limit"
+
+	const providerName = "e2e-revision-history-limit"
+
+	provider := &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}}
+	revisionsOfProvider := resources.WithLabelSelector(pkgv1.LabelParentPackage + "=" + providerName)
+
+	// Recorded by the assessments below.
+	var firstRevision string
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that the package manager garbage collects revisions beyond a package's revision history limit.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Deliberate change: the LockRevision package manager never
+			// garbage collects a revision that a retained LockRevision
+			// references, so revisionHistoryLimit doesn't remove the
+			// revisions this test expects it to.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
+			Assess("InstallProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-1.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+					t.Helper()
+
+					name, err := currentRevision(ctx, c, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}})
+					if err != nil {
+						t.Error(err)
+						return ctx
+					}
+
+					firstRevision = name
+
+					return ctx
+				},
+			)).
+			Assess("UpgradeProviderTwice", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-2.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				funcs.ApplyResources(FieldManager, manifests, "provider-3.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				CurrentProviderRevisionHasFieldValueWithin(1*time.Minute, providerName, "status.resolvedImage", "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1"),
+			)).
+			Assess("OldestRevisionIsGarbageCollected", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+				t.Helper()
+				return funcs.ResourceDeletedWithin(1*time.Minute, &pkgv1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: firstRevision}})(ctx, t, c)
+			}).
+			// The active revision plus revisionHistoryLimit inactive ones.
+			Assess("LimitPlusOneRevisionsRemain",
+				funcs.HoldsWhile(funcs.ListedResourcesCount(&pkgv1.ProviderRevisionList{}, 2, revisionsOfProvider), funcs.SleepFor(10*time.Second))).
+			WithTeardown("DeleteProvider", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-3.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "provider-3.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, providerName),
+			)).
+			Feature(),
+	)
+}
+
+// TestPausedPackage tests that the package manager doesn't act on a paused
+// package, and resumes when it's unpaused.
+func TestPausedPackage(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/paused-package"
+
+	const providerName = "e2e-paused-package"
+
+	provider := &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}}
+	revisionsOfProvider := resources.WithLabelSelector(pkgv1.LabelParentPackage + "=" + providerName)
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that changing a paused package's spec.package doesn't create a revision until the package is unpaused.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			WithSetup("InstallProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			Assess("PauseProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-paused.yaml"),
+				funcs.ResourceHasConditionWithin(1*time.Minute, provider, xpv2.ReconcilePaused()),
+			)).
+			// ResourceHasConditionWithin requires the condition's observed
+			// generation to match the package's, so the package manager must
+			// have seen the new spec.package and declined to act on it.
+			Assess("UpgradePausedProvider", funcs.HoldsWhile(
+				funcs.ListedResourcesCount(&pkgv1.ProviderRevisionList{}, 1, revisionsOfProvider),
+				funcs.AllOf(
+					funcs.ApplyResources(FieldManager, manifests, "provider-paused-upgrade.yaml"),
+					funcs.ResourceHasConditionWithin(1*time.Minute, provider, xpv2.ReconcilePaused()),
+					funcs.SleepFor(10*time.Second),
+				),
+			)).
+			Assess("UnpauseProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-upgrade.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				CurrentProviderRevisionHasFieldValueWithin(1*time.Minute, providerName, "status.resolvedImage", "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0"),
+			)).
+			WithTeardown("DeleteProvider", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-upgrade.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "provider-upgrade.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, providerName),
+			)).
+			Feature(),
+	)
+}
+
+// TestPackageConditionsDuringUpgrade tests that a package stays installed
+// while it upgrades, and reports the upgraded revision's health afterwards.
+func TestPackageConditionsDuringUpgrade(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/conditions-during-upgrade"
+
+	const providerName = "e2e-conditions-during-upgrade"
+
+	provider := &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}}
+
+	// Recorded by the setup below.
+	var initialRevision string
+
+	// The Healthy condition isn't checked during the upgrade, because what it
+	// should report while two revisions are running isn't decided yet.
+	installed := funcs.ListedResourcesHaveConditionsTrue(&pkgv1.ProviderList{}, 1,
+		[]xpv2.ConditionType{pkgv1.TypeInstalled},
+		resources.WithFieldSelector("metadata.name="+providerName),
+	)
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that a package's Installed condition stays True while it upgrades.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			WithSetup("InstallProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-initial.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+					t.Helper()
+
+					name, err := currentRevision(ctx, c, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}})
+					if err != nil {
+						t.Error(err)
+						return ctx
+					}
+
+					initialRevision = name
+
+					return ctx
+				},
+			)).
+			Assess("UpgradeProvider", funcs.HoldsWhile(installed, funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-upgrade.yaml"),
+				funcs.ResourceValidatedWithin(2*time.Minute, provider, func(o k8s.Object) bool {
+					p := o.(*pkgv1.Provider)
+					return p.GetCurrentRevision() != "" && p.GetCurrentRevision() != initialRevision
+				}),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				CurrentProviderRevisionHasFieldValueWithin(1*time.Minute, providerName, "status.resolvedImage", "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0"),
+			))).
+			WithTeardown("DeleteProvider", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-upgrade.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "provider-upgrade.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, providerName),
 			)).
 			Feature(),
 	)

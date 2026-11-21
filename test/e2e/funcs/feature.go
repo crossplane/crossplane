@@ -38,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/json"
 	apimachinerywait "k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/cli-runtime/pkg/printers"
@@ -45,6 +46,7 @@ import (
 	"k8s.io/client-go/rest"
 	kubectlevents "k8s.io/kubectl/pkg/cmd/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/e2e-framework/klient/decoder"
 	"sigs.k8s.io/e2e-framework/klient/k8s"
 	"sigs.k8s.io/e2e-framework/klient/k8s/resources"
@@ -1316,6 +1318,68 @@ func ListedResourcesDeletedWithin(d time.Duration, list k8s.ObjectList, listOpti
 // their names.
 func PackageRevisionsDeletedWithin(d time.Duration, list k8s.ObjectList, pkg string) features.Func {
 	return ListedResourcesDeletedWithin(d, list, resources.WithLabelSelector(pkgv1.LabelParentPackage+"="+pkg))
+}
+
+// PackageRevisionObjects returns the revisions of the named package, the
+// objects they installed, and the Deployments, Services, Secrets and
+// ServiceAccounts in the supplied namespace that they own. The supplied list
+// sets the kind of revision, for example a ProviderRevisionList.
+func PackageRevisionObjects(ctx context.Context, c *envconf.Config, list pkgv1.PackageRevisionList, pkg, namespace string) ([]k8s.Object, error) {
+	if err := c.Client().Resources().List(ctx, list, resources.WithLabelSelector(pkgv1.LabelParentPackage+"="+pkg)); err != nil {
+		return nil, errors.Wrapf(err, "cannot list revisions of package %s", pkg)
+	}
+
+	var objs []k8s.Object
+
+	owner := map[types.UID]bool{}
+
+	for _, rev := range list.GetRevisions() {
+		objs = append(objs, rev)
+		owner[rev.GetUID()] = true
+
+		for _, ref := range rev.GetObjects() {
+			u := &unstructured.Unstructured{}
+			u.SetAPIVersion(ref.APIVersion)
+			u.SetKind(ref.Kind)
+			u.SetName(ref.Name)
+			objs = append(objs, u)
+		}
+	}
+
+	lists := []k8s.ObjectList{&appsv1.DeploymentList{}, &corev1.ServiceList{}, &corev1.SecretList{}, &corev1.ServiceAccountList{}}
+	for _, l := range lists {
+		if err := c.Client().Resources(namespace).List(ctx, l); err != nil {
+			return nil, errors.Wrap(err, "cannot list runtime objects")
+		}
+
+		items, err := meta.ExtractList(l)
+		if err != nil {
+			return nil, errors.Wrap(err, "cannot extract list")
+		}
+
+		for _, item := range items {
+			o := item.(k8s.Object) //nolint:forcetypeassert // Every item in these lists is an object.
+			for _, ref := range o.GetOwnerReferences() {
+				if owner[ref.UID] {
+					objs = append(objs, o)
+					break
+				}
+			}
+		}
+	}
+
+	// Typed list items don't have their kind set. Set it, so callers can
+	// tell what each object is.
+	for _, o := range objs {
+		gvk, err := apiutil.GVKForObject(o, c.Client().Resources().GetScheme())
+		if err != nil {
+			return nil, errors.Wrap(err, "cannot determine object kind")
+		}
+
+		o.GetObjectKind().SetGroupVersionKind(gvk)
+	}
+
+	return objs, nil
 }
 
 // ListedResourcesModifiedWith modifies the supplied list of resources with the
