@@ -135,6 +135,11 @@
           shell-lint = checks.shellLint { };
           nix-lint = checks.nixLint { };
         }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # The scenarios start kube-apiserver, which nixpkgs only builds for
+          # Linux.
+          test-package-manager = checks.testPackageManager { inherit version; };
+        }
       );
 
       # Development commands (nix run .#<app>).
@@ -218,6 +223,12 @@
             ];
 
             shellHook = ''
+              # Lets go test start an API server, for tests that use envtest.
+              # nixpkgs only builds kube-apiserver for Linux.
+              ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "export KUBEBUILDER_ASSETS=${
+                import ./nix/envtest.nix { inherit pkgs; }
+              }"}
+
               export PS1='\[\033[38;2;243;128;123m\][cros\[\033[38;2;255;205;60m\]spla\[\033[38;2;53;208;186m\]ne]\[\033[0m\] \w \$ '
 
               source <(kubectl completion bash 2>/dev/null)

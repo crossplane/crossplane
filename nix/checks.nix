@@ -16,6 +16,8 @@ let
   # Go builders backed by a single shared per-module vendor cache.
   # See nix/go-builders.nix.
   inherit (import ./go-builders.nix { inherit pkgs self; }) buildRoot buildApis;
+
+  envtest = import ./envtest.nix { inherit pkgs; };
 in
 {
   # Run Go unit tests with coverage
@@ -39,6 +41,32 @@ in
       installPhase = ''
         mkdir -p $out
         cp coverage.txt $out/
+      '';
+    };
+
+  # Run the package manager's scenarios, against an in-process API server and
+  # registry.
+  testPackageManager =
+    { version }:
+    buildRoot {
+      pname = "crossplane-test-package-manager";
+      inherit version;
+      src = self;
+
+      env.CGO_ENABLED = "0";
+      env.KUBEBUILDER_ASSETS = "${envtest}";
+
+      dontBuild = true;
+
+      checkPhase = ''
+        runHook preCheck
+        go test -timeout 30m ./test/packagemanager/...
+        runHook postCheck
+      '';
+
+      installPhase = ''
+        mkdir -p $out
+        touch $out/.test-passed
       '';
     };
 
