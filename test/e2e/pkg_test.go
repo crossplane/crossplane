@@ -127,9 +127,9 @@ func TestConfigurationWithDependency(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-dependency.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-dependency.yaml"),
 			)).
-			WithTeardown("DeleteProviderRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-revision-dependency.yaml"),
-			)).Feature(),
+			WithTeardown("DeleteProviderRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
+			).Feature(),
 	)
 }
 
@@ -791,15 +791,15 @@ func TestConfigurationWithDigest(t *testing.T) {
 				// We wait until the configuration revision is gone, otherwise
 				// the provider we will be deleting next might come back as a
 				// result of the configuration revision being reconciled again.
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-revision.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "configuration-digest"),
 			)).
 			WithTeardown("DeleteRequiredProvider", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-dependency.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-dependency.yaml"),
 			)).
-			WithTeardown("DeleteProviderRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-revision-dependency.yaml"),
-			)).Feature(),
+			WithTeardown("DeleteProviderRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
+			).Feature(),
 	)
 }
 
@@ -841,9 +841,9 @@ func TestUpgradeDependencyVersion(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
 			)).
-			WithTeardown("DeleteProviderRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-revision.yaml"),
-			)).Feature(),
+			WithTeardown("DeleteProviderRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
+			).Feature(),
 	)
 }
 
@@ -977,7 +977,6 @@ func TestUpgradeDependencyVersionSharedTransitiveNoop(t *testing.T) {
 // test/e2e/manifests/pkg/dependency-upgrade/digest/package folder.
 func TestUpgradeDependencyDigest(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/dependency-upgrade/digest"
-	var providerRevisionName string
 
 	environment.Test(t,
 		features.NewWithDescription(t.Name(), "Tests that a Configuration with a dependency on provider with digest upgrades when dependency changes to another digest.").
@@ -1005,36 +1004,13 @@ func TestUpgradeDependencyDigest(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration-updated.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-updated.yaml"),
 			)).
-			WithTeardown("DeleteRequiredProvider",
-				func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
-					t.Helper()
-
-					p := &pkgv1.Provider{}
-					if err := c.Client().Resources().Get(ctx, "crossplane-contrib-provider-nop", "", p); err == nil {
-						providerRevisionName = p.Status.CurrentRevision
-						t.Logf("Recorded ProviderRevision %q", providerRevisionName)
-					}
-
-					return funcs.AllOf(
-						funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
-						funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
-					)(ctx, t, c)
-				}).
+			WithTeardown("DeleteRequiredProvider", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
+			)).
 			WithTeardown("DeleteProviderRevision",
-				func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
-					t.Helper()
-
-					if providerRevisionName == "" {
-						t.Log("ProviderRevision name was not recorded; skipping ProviderRevision deletion wait")
-						return ctx
-					}
-
-					return funcs.ResourceDeletedWithin(1*time.Minute, &pkgv1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: providerRevisionName,
-						},
-					})(ctx, t, c)
-				}).Feature(),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
+			).Feature(),
 	)
 }
 
@@ -1083,15 +1059,16 @@ func TestUpgradeAlreadyExistsDependency(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration-nop.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-nop.yaml"),
 			)).
-			WithTeardown("DeleteConfigurationRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-nop-revision.yaml"),
-			)).
+			WithTeardown("DeleteConfigurationRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "crossplane-e2e-depends-on-provider-nop"),
+			).
 			WithTeardown("DeleteRequiredProvider", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
 			)).
 			WithTeardown("DeleteProviderRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-revision.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "cool-provider"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
 			)).Feature(),
 	)
 }
@@ -1129,16 +1106,16 @@ func TestNoValidVersion(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration-nop.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-nop.yaml"),
 			)).
-			WithTeardown("DeleteConfigurationRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-nop-revision.yaml"),
-			)).
+			WithTeardown("DeleteConfigurationRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "crossplane-e2e-depends-on-provider-nop"),
+			).
 			WithTeardown("DeleteRequiredProvider", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
 			)).
-			WithTeardown("DeleteProviderRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-revision.yaml"),
-			)).Feature(),
+			WithTeardown("DeleteProviderRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
+			).Feature(),
 	)
 }
 
@@ -1176,16 +1153,16 @@ func TestDowngrade(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration-nop.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-nop.yaml"),
 			)).
-			WithTeardown("DeleteConfigurationRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-nop-revision.yaml"),
-			)).
+			WithTeardown("DeleteConfigurationRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "crossplane-e2e-depends-on-provider-nop"),
+			).
 			WithTeardown("DeleteRequiredProvider", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
 			)).
-			WithTeardown("DeleteProviderRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-revision.yaml"),
-			)).Feature(),
+			WithTeardown("DeleteProviderRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
+			).Feature(),
 	)
 }
 
@@ -1220,7 +1197,7 @@ func TestImageConfigAuth(t *testing.T) {
 				// We wait until the configuration revision is gone, otherwise
 				// the provider we will be deleting next might come back as a
 				// result of the configuration revision being reconciled again.
-				funcs.ResourceDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevision{ObjectMeta: metav1.ObjectMeta{Name: "e2e-configuration-with-private-dependency-e5b6aa4500c3"}}),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "e2e-configuration-with-private-dependency"),
 			)).
 			// Dependencies are not automatically deleted.
 			WithTeardown("DeleteProvider", funcs.AllOf(
@@ -1444,7 +1421,7 @@ func TestImageConfigRewrite(t *testing.T) {
 				// We wait until the configuration revision is gone, otherwise
 				// the provider we will be deleting next might come back as a
 				// result of the configuration revision being reconciled again.
-				funcs.ResourceDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevision{ObjectMeta: metav1.ObjectMeta{Name: "e2e-rewrite-8c444e8bcd1e"}}),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "e2e-rewrite"),
 			)).
 			// Dependencies are not automatically deleted.
 			WithTeardown("DeleteProvider", funcs.AllOf(

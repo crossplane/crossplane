@@ -60,6 +60,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/unstructured/composite"
 
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
+	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 )
 
 // DefaultPollInterval is the suggested poll interval for wait.For.
@@ -1291,6 +1292,7 @@ func ListedResourcesDeletedWithin(d time.Duration, list k8s.ObjectList, listOpti
 		t.Helper()
 
 		if err := c.Client().Resources().List(ctx, list, listOptions...); err != nil {
+			t.Errorf("cannot list resources: %v", err)
 			return ctx
 		}
 
@@ -1305,6 +1307,15 @@ func ListedResourcesDeletedWithin(d time.Duration, list k8s.ObjectList, listOpti
 
 		return ctx
 	}
+}
+
+// PackageRevisionsDeletedWithin fails a test if the revisions of the named
+// package aren't deleted within the supplied duration. The supplied list sets
+// the kind of revision, for example a ProviderRevisionList. Revisions are
+// found by their parent package label, because the package manager derives
+// their names.
+func PackageRevisionsDeletedWithin(d time.Duration, list k8s.ObjectList, pkg string) features.Func {
+	return ListedResourcesDeletedWithin(d, list, resources.WithLabelSelector(pkgv1.LabelParentPackage+"="+pkg))
 }
 
 // ListedResourcesModifiedWith modifies the supplied list of resources with the
