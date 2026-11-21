@@ -20,6 +20,8 @@ package pkg
 import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/version"
+
 	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/manager"
@@ -30,6 +32,10 @@ import (
 
 // Setup package controllers.
 func Setup(mgr ctrl.Manager, o controller.Options) error {
+	if o.Versioner == nil {
+		o.Versioner = version.New()
+	}
+
 	setupFuncs := []func(ctrl.Manager, controller.Options) error{
 		manager.SetupConfiguration,
 		manager.SetupProvider,

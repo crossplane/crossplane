@@ -257,6 +257,7 @@ func SetupProviderRevision(mgr ctrl.Manager, o controller.Options) error {
 		WithNamespace(o.Namespace),
 		WithServiceAccount(o.ServiceAccount),
 		WithFeatureFlags(o.Features),
+		WithVersioner(o.Versioner),
 	)
 
 	return cb.WithOptions(o.ForControllerRuntime()).
@@ -292,6 +293,7 @@ func SetupConfigurationRevision(mgr ctrl.Manager, o controller.Options) error {
 		WithNamespace(o.Namespace),
 		WithServiceAccount(o.ServiceAccount),
 		WithFeatureFlags(o.Features),
+		WithVersioner(o.Versioner),
 	)
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -336,6 +338,7 @@ func SetupFunctionRevision(mgr ctrl.Manager, o controller.Options) error {
 		WithNamespace(o.Namespace),
 		WithServiceAccount(o.ServiceAccount),
 		WithFeatureFlags(o.Features),
+		WithVersioner(o.Versioner),
 	)
 
 	return cb.WithOptions(o.ForControllerRuntime()).

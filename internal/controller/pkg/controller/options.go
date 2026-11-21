@@ -19,6 +19,7 @@ package controller
 
 import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/controller"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/version"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
 )
 
@@ -41,4 +42,9 @@ type Options struct {
 	// MaxConcurrentPackageEstablishers is the maximum number of goroutines to use
 	// for establishing Providers, Configurations and Functions.
 	MaxConcurrentPackageEstablishers int
+
+	// Versioner reports the running Crossplane version. Packages' Crossplane
+	// version constraints are checked against it. Defaults to the version
+	// linked into the binary.
+	Versioner version.Operations
 }
