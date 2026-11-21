@@ -2555,3 +2555,62 @@ func TestProviderFamilyWithNonDerivedNameUpgrade(t *testing.T) {
 			Feature(),
 	)
 }
+
+// TestFunctionUpgradeWhileXRsReconcile tests that composite resources keep
+// reconciling successfully while a function their Composition uses upgrades.
+func TestFunctionUpgradeWhileXRsReconcile(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/function-upgrade-xrs"
+
+	xrs := &unstructured.UnstructuredList{}
+	xrs.SetAPIVersion("example.org/v1alpha1")
+	xrs.SetKind("FunctionUpgradeList")
+
+	reconciling := funcs.ListedResourcesHaveConditionsTrue(xrs, 5, []xpv2.ConditionType{xpv2.TypeSynced, xpv2.TypeReady})
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that XRs stay synced and ready while a function their Composition uses upgrades.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeLarge).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Current bug: the current package manager activates the new
+			// function revision as soon as it creates it, and deactivates the
+			// old one. XRs select the new revision before it's ready, for
+			// example before the package manager knows it has the composition
+			// capability, and fail until it is. See
+			// https://github.com/crossplane/crossplane/issues/7298.
+			WithLabel(config.LabelPackageManager, config.PackageManagerLockRevisions).
+			WithSetup("CreatePrerequisites", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "setup/*.yaml"),
+				funcs.ResourcesCreatedWithin(30*time.Second, manifests, "setup/*.yaml"),
+				funcs.ResourcesHaveConditionWithin(1*time.Minute, manifests, "setup/definition.yaml", apiextensionsv1.WatchingComposite()),
+				funcs.ApplyResources(FieldManager, manifests, "function.yaml"),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "function.yaml", pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			WithSetup("CreateXRs", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "xrs.yaml"),
+				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "xrs.yaml", xpv2.Available(), xpv2.ReconcileSuccess()),
+			)).
+			// The old function revision should keep serving until the new one
+			// is healthy, so keep checking for a while after the upgrade.
+			Assess("UpgradeFunction", funcs.HoldsWhile(reconciling, funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "function-upgrade.yaml"),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "function-upgrade.yaml", pkgv1.Healthy(), pkgv1.Active()),
+				CurrentPackageRevisionHasConditionWithin(1*time.Minute, &pkgv1.Function{ObjectMeta: metav1.ObjectMeta{Name: "e2e-function-upgrade-dummy"}}, &pkgv1.FunctionRevision{}, pkgv1.RevisionHealthy()),
+				funcs.SleepFor(30*time.Second),
+			))).
+			WithTeardown("DeleteXRs", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "xrs.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "xrs.yaml"),
+			)).
+			WithTeardown("DeleteFunction", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "function-upgrade.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "function-upgrade.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.FunctionRevisionList{}, "e2e-function-upgrade-dummy"),
+			)).
+			WithTeardown("DeletePrerequisites", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "setup/*.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "setup/*.yaml"),
+			)).
+			Feature(),
+	)
+}

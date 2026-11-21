@@ -1,0 +1,59 @@
+apiVersion: example.org/v1alpha1
+kind: FunctionUpgrade
+metadata:
+  namespace: default
+  name: function-upgrade-1
+  annotations:
+    # Reconcile as often as Crossplane allows, so a reconcile is likely to
+    # call the function while it's upgrading.
+    crossplane.io/poll-interval: 1s
+spec:
+  coolField: "I'm cool!"
+---
+apiVersion: example.org/v1alpha1
+kind: FunctionUpgrade
+metadata:
+  namespace: default
+  name: function-upgrade-2
+  annotations:
+    # Reconcile as often as Crossplane allows, so a reconcile is likely to
+    # call the function while it's upgrading.
+    crossplane.io/poll-interval: 1s
+spec:
+  coolField: "I'm cool!"
+---
+apiVersion: example.org/v1alpha1
+kind: FunctionUpgrade
+metadata:
+  namespace: default
+  name: function-upgrade-3
+  annotations:
+    # Reconcile as often as Crossplane allows, so a reconcile is likely to
+    # call the function while it's upgrading.
+    crossplane.io/poll-interval: 1s
+spec:
+  coolField: "I'm cool!"
+---
+apiVersion: example.org/v1alpha1
+kind: FunctionUpgrade
+metadata:
+  namespace: default
+  name: function-upgrade-4
+  annotations:
+    # Reconcile as often as Crossplane allows, so a reconcile is likely to
+    # call the function while it's upgrading.
+    crossplane.io/poll-interval: 1s
+spec:
+  coolField: "I'm cool!"
+---
+apiVersion: example.org/v1alpha1
+kind: FunctionUpgrade
+metadata:
+  namespace: default
+  name: function-upgrade-5
+  annotations:
+    # Reconcile as often as Crossplane allows, so a reconcile is likely to
+    # call the function while it's upgrading.
+    crossplane.io/poll-interval: 1s
+spec:
+  coolField: "I'm cool!"
