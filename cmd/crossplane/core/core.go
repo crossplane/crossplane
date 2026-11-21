@@ -147,7 +147,6 @@ type startCommand struct {
 	XfnCacheMaxTTL          time.Duration `default:"24h"                                env:"XFN_CACHE_MAX_TTL"         group:"Alpha Features:" help:"Maximum TTL for cached function responses. Set to 0 to disable. Requires --enable-function-response-cache."`
 	PipelineInspectorSocket string        `default:"/var/run/pipeline-inspector/socket" env:"PIPELINE_INSPECTOR_SOCKET" group:"Alpha Features:" help:"Unix socket path for pipeline inspector sidecar. Requires --enable-pipeline-inspector."`
 
-	EnableDeploymentRuntimeConfigs          bool `default:"true" group:"Beta Features:" help:"Enable support for Deployment Runtime Configs."`
 	EnableUsages                            bool `default:"true" env:"ENABLE_USAGES"    group:"Beta Features:"                                                                                                                                                    help:"Enable support for deletion ordering and resource protection with Usages."`
 	EnableSSAClaims                         bool `default:"true" group:"Beta Features:" help:"Enable support for using Kubernetes server-side apply to sync claims with composite resources (XRs)."`
 	EnableRealtimeCompositions              bool `default:"true" group:"Beta Features:" help:"Enable support for realtime compositions, i.e. watching composed resources and reconciling compositions immediately when any of the composed resources is updated."`
@@ -156,11 +155,13 @@ type startCommand struct {
 	RestrictNamespacedEvents bool `default:"false" help:"Prevent events from being produced on resources that are not namespaced. Useful when crossplane does not have permissions in the default namespace."`
 	WatchCacheNamespaced     bool `default:"false" help:"Restrict resource caching to Crossplane's namespace only. Use this when Crossplane lacks cluster-wide permissions."`
 
-	// These are features that we've removed support for. Crossplane returns an
-	// error when you enable them. This ensures you'll see an explicit and
-	// informative error on startup, instead of a potentially surprising one
-	// later.
+	// These are features that we've removed support for, or that graduated
+	// and can't be disabled. Crossplane returns an error when you enable a
+	// removed feature or disable a graduated one. This ensures you'll see an
+	// explicit and informative error on startup, instead of a potentially
+	// surprising one later.
 	EnableCompositionWebhookSchemaValidation bool   `hidden:""`
+	EnableDeploymentRuntimeConfigs           bool   `default:"true" hidden:""`
 	EnableExternalSecretStores               bool   `hidden:""`
 	Registry                                 string `hidden:""`
 }
@@ -175,6 +176,11 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 	if c.EnableExternalSecretStores {
 		//nolint:revive // This is long and easier to read with punctuation.
 		return errors.New("Crossplane removed support for external secret stores. The --enable-external-secret-stores flag will be removed in a future release.")
+	}
+
+	if !c.EnableDeploymentRuntimeConfigs {
+		//nolint:revive // This is long and easier to read with punctuation.
+		return errors.New("DeploymentRuntimeConfigs are generally available and can't be disabled. The --enable-deployment-runtime-configs flag will be removed in a future release.")
 	}
 
 	if c.Registry != "" {
@@ -326,11 +332,6 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 	if c.EnableCustomToManagedResourceConversion {
 		o.Features.Enable(features.EnableBetaCustomToManagedResourceConversion)
 		log.Info("Beta feature enabled", "flag", features.EnableBetaCustomToManagedResourceConversion)
-	}
-
-	if c.EnableDeploymentRuntimeConfigs {
-		o.Features.Enable(features.EnableBetaDeploymentRuntimeConfigs)
-		log.Info("Beta feature enabled", "flag", features.EnableBetaDeploymentRuntimeConfigs)
 	}
 
 	if c.EnableSSAClaims {

@@ -35,7 +35,6 @@ import (
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/fake"
@@ -45,7 +44,6 @@ import (
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
-	"github.com/crossplane/crossplane/v2/internal/features"
 )
 
 const (
@@ -209,6 +207,7 @@ func TestReconcile(t *testing.T) {
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 								obj.SetDesiredState(v1.PackageRevisionActive)
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 								return nil
 							case *corev1.ServiceAccount:
 								obj.Name = crossplaneName
@@ -222,6 +221,7 @@ func TestReconcile(t *testing.T) {
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 							want.SetDesiredState(v1.PackageRevisionActive)
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 							want.SetConditions(v1.RuntimeUnhealthy().WithMessage("pre establish runtime hook failed for package: boom"))
 
 							if diff := cmp.Diff(want, o); diff != "" {
@@ -235,6 +235,7 @@ func TestReconcile(t *testing.T) {
 					WithNewPackageRevisionWithRuntimeFn(func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }),
 					WithLogger(testLog),
 					WithRecorder(event.NewNopRecorder()),
+					WithConfigStore(&fakexpkg.MockConfigStore{MockRuntimeConfigFor: fakexpkg.NewMockRuntimeConfigForFn("", nil, nil)}),
 					WithRuntimeHooks(&MockHooks{
 						MockPre: func(_ context.Context, _ v1.PackageRevisionWithRuntime, _ *v1beta1.DeploymentRuntimeConfig) error {
 							return errBoom
@@ -257,6 +258,7 @@ func TestReconcile(t *testing.T) {
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 								obj.SetDesiredState(v1.PackageRevisionActive)
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 								// No installed condition
 								return nil
 							case *corev1.ServiceAccount:
@@ -271,6 +273,7 @@ func TestReconcile(t *testing.T) {
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 							want.SetDesiredState(v1.PackageRevisionActive)
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 							want.SetConditions(v1.RuntimeUnhealthy().WithMessage("Package revision is not healthy yet"))
 
 							if diff := cmp.Diff(want, o); diff != "" {
@@ -284,6 +287,7 @@ func TestReconcile(t *testing.T) {
 					WithNewPackageRevisionWithRuntimeFn(func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }),
 					WithLogger(testLog),
 					WithRecorder(event.NewNopRecorder()),
+					WithConfigStore(&fakexpkg.MockConfigStore{MockRuntimeConfigFor: fakexpkg.NewMockRuntimeConfigForFn("", nil, nil)}),
 					WithRuntimeHooks(&MockHooks{
 						MockPre: func(_ context.Context, _ v1.PackageRevisionWithRuntime, _ *v1beta1.DeploymentRuntimeConfig) error {
 							return nil
@@ -306,6 +310,7 @@ func TestReconcile(t *testing.T) {
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 								obj.SetDesiredState(v1.PackageRevisionActive)
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 								obj.SetConditions(v1.RevisionHealthy())
 								return nil
 							case *corev1.ServiceAccount:
@@ -320,6 +325,7 @@ func TestReconcile(t *testing.T) {
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 							want.SetDesiredState(v1.PackageRevisionActive)
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 							want.SetConditions(v1.RevisionHealthy())
 							want.SetConditions(v1.RuntimeUnhealthy().WithMessage("post establish runtime hook failed for package: boom"))
 
@@ -334,6 +340,7 @@ func TestReconcile(t *testing.T) {
 					WithNewPackageRevisionWithRuntimeFn(func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }),
 					WithLogger(testLog),
 					WithRecorder(event.NewNopRecorder()),
+					WithConfigStore(&fakexpkg.MockConfigStore{MockRuntimeConfigFor: fakexpkg.NewMockRuntimeConfigForFn("", nil, nil)}),
 					WithRuntimeHooks(&MockHooks{
 						MockPre: func(_ context.Context, _ v1.PackageRevisionWithRuntime, _ *v1beta1.DeploymentRuntimeConfig) error {
 							return nil
@@ -359,6 +366,7 @@ func TestReconcile(t *testing.T) {
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 								obj.SetDesiredState(v1.PackageRevisionInactive)
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 								return nil
 							case *corev1.ServiceAccount:
 								obj.Name = crossplaneName
@@ -372,6 +380,7 @@ func TestReconcile(t *testing.T) {
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 							want.SetDesiredState(v1.PackageRevisionInactive)
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 							want.SetConditions(v1.RuntimeUnhealthy().WithMessage("deactivation runtime hook failed for package: boom"))
 
 							if diff := cmp.Diff(want, o); diff != "" {
@@ -385,6 +394,7 @@ func TestReconcile(t *testing.T) {
 					WithNewPackageRevisionWithRuntimeFn(func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }),
 					WithLogger(testLog),
 					WithRecorder(event.NewNopRecorder()),
+					WithConfigStore(&fakexpkg.MockConfigStore{MockRuntimeConfigFor: fakexpkg.NewMockRuntimeConfigForFn("", nil, nil)}),
 					WithRuntimeHooks(&MockHooks{
 						MockDeactivate: func(_ context.Context, _ v1.PackageRevisionWithRuntime, _ *v1beta1.DeploymentRuntimeConfig) error {
 							return errBoom
@@ -407,6 +417,7 @@ func TestReconcile(t *testing.T) {
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 								obj.SetDesiredState(v1.PackageRevisionInactive)
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 								return nil
 							case *corev1.ServiceAccount:
 								obj.Name = crossplaneName
@@ -421,6 +432,7 @@ func TestReconcile(t *testing.T) {
 					WithNewPackageRevisionWithRuntimeFn(func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }),
 					WithLogger(testLog),
 					WithRecorder(event.NewNopRecorder()),
+					WithConfigStore(&fakexpkg.MockConfigStore{MockRuntimeConfigFor: fakexpkg.NewMockRuntimeConfigForFn("", nil, nil)}),
 					WithRuntimeHooks(&MockHooks{
 						MockDeactivate: func(_ context.Context, _ v1.PackageRevisionWithRuntime, _ *v1beta1.DeploymentRuntimeConfig) error {
 							return kerrors.NewConflict(schema.GroupResource{Resource: "services"}, "test-provider", errBoom)
@@ -464,7 +476,6 @@ func TestReconcile(t *testing.T) {
 					WithLogger(testLog),
 					WithRecorder(event.NewNopRecorder()),
 					WithRuntimeHooks(&MockHooks{}),
-					WithFeatureFlags(flagsWithFeatures(features.EnableBetaDeploymentRuntimeConfigs)),
 				},
 			},
 			want: want{
@@ -506,7 +517,6 @@ func TestReconcile(t *testing.T) {
 					WithLogger(testLog),
 					WithRecorder(event.NewNopRecorder()),
 					WithRuntimeHooks(&MockHooks{}),
-					WithFeatureFlags(flagsWithFeatures(features.EnableBetaDeploymentRuntimeConfigs)),
 					WithConfigStore(&fakexpkg.MockConfigStore{
 						MockRuntimeConfigFor: fakexpkg.NewMockRuntimeConfigForFn("", nil, errBoom),
 					}),
@@ -554,7 +564,6 @@ func TestReconcile(t *testing.T) {
 					WithLogger(testLog),
 					WithRecorder(event.NewNopRecorder()),
 					WithRuntimeHooks(&MockHooks{}),
-					WithFeatureFlags(flagsWithFeatures(features.EnableBetaDeploymentRuntimeConfigs)),
 					WithConfigStore(&fakexpkg.MockConfigStore{
 						MockRuntimeConfigFor: fakexpkg.NewMockRuntimeConfigForFn("", nil, nil),
 					}),
@@ -575,6 +584,7 @@ func TestReconcile(t *testing.T) {
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 								obj.SetDesiredState(v1.PackageRevisionActive)
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 								obj.SetConditions(v1.RevisionHealthy())
 								obj.SetAppliedImageConfigRefs(v1.ImageConfigRef{
 									Name:   "test-image-config",
@@ -604,6 +614,7 @@ func TestReconcile(t *testing.T) {
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 							want.SetDesiredState(v1.PackageRevisionActive)
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 							want.SetConditions(v1.RevisionHealthy())
 							want.SetAppliedImageConfigRefs(v1.ImageConfigRef{
 								Name:   "test-image-config",
@@ -621,6 +632,7 @@ func TestReconcile(t *testing.T) {
 					WithNewPackageRevisionWithRuntimeFn(func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }),
 					WithLogger(testLog),
 					WithRecorder(event.NewNopRecorder()),
+					WithConfigStore(&fakexpkg.MockConfigStore{MockRuntimeConfigFor: fakexpkg.NewMockRuntimeConfigForFn("", nil, nil)}),
 					WithRuntimeHooks(&MockHooks{
 						MockPre: func(_ context.Context, _ v1.PackageRevisionWithRuntime, _ *v1beta1.DeploymentRuntimeConfig) error {
 							return nil
@@ -662,6 +674,7 @@ func TestReconcile(t *testing.T) {
 					WithNewPackageRevisionWithRuntimeFn(func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }),
 					WithLogger(testLog),
 					WithRecorder(event.NewNopRecorder()),
+					WithConfigStore(&fakexpkg.MockConfigStore{MockRuntimeConfigFor: fakexpkg.NewMockRuntimeConfigForFn("", nil, nil)}),
 					WithRuntimeHooks(&MockHooks{
 						MockPost: func(_ context.Context, pr v1.PackageRevisionWithRuntime, _ *v1beta1.DeploymentRuntimeConfig) error {
 							pr.SetConditions(v1.RuntimeHealthy(), v1.RuntimeAwaitingActivation().WithMessage("Package runtime is scaled to zero; awaiting the first ManagedResourceDefinition to be activated"))
@@ -744,7 +757,6 @@ func TestReconcile(t *testing.T) {
 							return nil
 						},
 					}),
-					WithFeatureFlags(flagsWithFeatures(features.EnableBetaDeploymentRuntimeConfigs)),
 					WithConfigStore(&fakexpkg.MockConfigStore{
 						MockRuntimeConfigFor: func() func(context.Context, string) (string, *v1beta1.ImageRuntime, error) {
 							return fakexpkg.NewMockRuntimeConfigForFn(
@@ -777,6 +789,7 @@ func TestReconcile(t *testing.T) {
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 								obj.SetDesiredState(v1.PackageRevisionInactive)
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 								// set a previous RuntimeUnhealthy condition on the object, so we
 								// know the later status update clears it back to healthy
 								obj.SetConditions(v1.RuntimeUnhealthy().WithMessage("deactivation runtime hook failed for package: boom"))
@@ -793,6 +806,7 @@ func TestReconcile(t *testing.T) {
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 							want.SetDesiredState(v1.PackageRevisionInactive)
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 							want.SetConditions(v1.RuntimeHealthy())
 
 							if diff := cmp.Diff(want, o); diff != "" {
@@ -806,6 +820,7 @@ func TestReconcile(t *testing.T) {
 					WithNewPackageRevisionWithRuntimeFn(func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }),
 					WithLogger(testLog),
 					WithRecorder(event.NewNopRecorder()),
+					WithConfigStore(&fakexpkg.MockConfigStore{MockRuntimeConfigFor: fakexpkg.NewMockRuntimeConfigForFn("", nil, nil)}),
 					WithRuntimeHooks(&MockHooks{
 						MockDeactivate: func(_ context.Context, _ v1.PackageRevisionWithRuntime, _ *v1beta1.DeploymentRuntimeConfig) error {
 							return nil
@@ -828,6 +843,7 @@ func TestReconcile(t *testing.T) {
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 								obj.SetDesiredState(v1.PackageRevisionInactive)
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 								return nil
 							case *corev1.ServiceAccount:
 								obj.Name = crossplaneName
@@ -843,6 +859,7 @@ func TestReconcile(t *testing.T) {
 					WithNewPackageRevisionWithRuntimeFn(func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }),
 					WithLogger(testLog),
 					WithRecorder(event.NewNopRecorder()),
+					WithConfigStore(&fakexpkg.MockConfigStore{MockRuntimeConfigFor: fakexpkg.NewMockRuntimeConfigForFn("", nil, nil)}),
 					WithRuntimeHooks(&MockHooks{
 						MockDeactivate: func(_ context.Context, _ v1.PackageRevisionWithRuntime, _ *v1beta1.DeploymentRuntimeConfig) error {
 							return nil
@@ -882,16 +899,7 @@ func setRuntimeActivationRevision(obj *v1.ProviderRevision, capabilities ...stri
 	obj.SetUID(runtimeActivationUID)
 	obj.SetDesiredState(v1.PackageRevisionActive)
 	obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+	obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
 	obj.SetConditions(v1.RevisionHealthy())
 	obj.SetCapabilities(capabilities)
-}
-
-// FlagsWithFeatures is a helper function to create feature.Flags with specific features enabled.
-func flagsWithFeatures(features ...feature.Flag) *feature.Flags {
-	flags := &feature.Flags{}
-	for _, f := range features {
-		flags.Enable(f)
-	}
-
-	return flags
 }

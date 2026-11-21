@@ -72,11 +72,6 @@ const (
 
 // Beta Feature Flags.
 const (
-	// EnableBetaDeploymentRuntimeConfigs enables beta support for deployment
-	// runtime configs. See the below design for more details.
-	// https://github.com/crossplane/crossplane/blob/c2e206/design/one-pager-package-runtime-config.md
-	EnableBetaDeploymentRuntimeConfigs feature.Flag = "EnableBetaDeploymentRuntimeConfigs"
-
 	// EnableBetaUsages enables beta support for deletion ordering and
 	// protection with Usage resource. See the below design for more details.
 	// https://github.com/crossplane/crossplane/blob/19ea23/design/one-pager-generic-usage-type.md

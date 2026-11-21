@@ -307,7 +307,6 @@ func (h *Harness) start(ctx context.Context, t *testing.T) error {
 	// the package manager and the controllers it relies on read.
 	for _, f := range []feature.Flag{
 		features.EnableBetaCustomToManagedResourceConversion,
-		features.EnableBetaDeploymentRuntimeConfigs,
 	} {
 		o.Features.Enable(f)
 	}
