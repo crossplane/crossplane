@@ -37,36 +37,36 @@ func ProviderDeployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1.Deployment
 		d = deploymentFromRuntimeConfig(rc.Spec.DeploymentTemplate)
 	}
 
-	overrides := []DeploymentOverride{
+	overrides := []Override{
 		// This will ensure that the runtime container exists and always the
 		// first one.
-		DeploymentWithRuntimeContainer(),
+		WithRuntimeContainer(),
 
 		// Optional defaults, will be used only if the runtime config does not
 		// specify them.
-		DeploymentWithOptionalName(pr.GetName()),
-		DeploymentWithOptionalReplicas(1),
-		DeploymentWithOptionalPodSecurityContext(&corev1.PodSecurityContext{
+		WithOptionalName(pr.GetName()),
+		WithOptionalReplicas(1),
+		WithOptionalPodSecurityContext(&corev1.PodSecurityContext{
 			RunAsNonRoot: &RunAsNonRoot,
 			RunAsUser:    &RunAsUser,
 			RunAsGroup:   &RunAsGroup,
 		}),
-		DeploymentRuntimeWithOptionalImagePullPolicy(corev1.PullIfNotPresent),
-		DeploymentRuntimeWithOptionalSecurityContext(&corev1.SecurityContext{
+		RuntimeWithOptionalImagePullPolicy(corev1.PullIfNotPresent),
+		RuntimeWithOptionalSecurityContext(&corev1.SecurityContext{
 			RunAsUser:                &RunAsUser,
 			RunAsGroup:               &RunAsGroup,
 			AllowPrivilegeEscalation: &AllowPrivilegeEscalation,
 			Privileged:               &Privileged,
 			RunAsNonRoot:             &RunAsNonRoot,
 		}),
-		DeploymentWithOptionalServiceAccount(serviceAccount),
+		WithOptionalServiceAccount(serviceAccount),
 
 		// Overrides that we are opinionated about.
-		DeploymentWithNamespace(namespace),
-		DeploymentWithOwnerReferences([]metav1.OwnerReference{owner(pr)}),
-		DeploymentWithSelectors(providerPodSelectors(pr)),
-		DeploymentWithImagePullSecrets(pr.GetPackageRevisionSpec().PackagePullSecrets),
-		DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
+		WithNamespace(namespace),
+		WithOwnerReferences([]metav1.OwnerReference{owner(pr)}),
+		WithSelectors(providerPodSelectors(pr)),
+		WithImagePullSecrets(pr.GetPackageRevisionSpec().PackagePullSecrets),
+		RuntimeWithAdditionalPorts([]corev1.ContainerPort{
 			{
 				Name:          MetricsPortName,
 				ContainerPort: MetricsPortNumber,
@@ -80,30 +80,30 @@ func ProviderDeployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1.Deployment
 		// asks for multiple replicas for leader-election standby or webhook
 		// redundancy, neither of which matters while none of its managed
 		// resources are being reconciled.
-		overrides = append(overrides, DeploymentWithReplicas(0))
+		overrides = append(overrides, WithReplicas(0))
 	}
 
 	for _, s := range pullSecrets {
-		overrides = append(overrides, DeploymentWithAdditionalPullSecret(corev1.LocalObjectReference{Name: s}))
+		overrides = append(overrides, WithAdditionalPullSecret(corev1.LocalObjectReference{Name: s}))
 	}
 
 	if pr.GetPackageRevisionSpec().PackagePullPolicy != nil {
 		// If the package pull policy is set, it will override the default
 		// or whatever is set in the runtime config.
-		overrides = append(overrides, DeploymentRuntimeWithImagePullPolicy(*pr.GetPackageRevisionSpec().PackagePullPolicy))
+		overrides = append(overrides, RuntimeWithImagePullPolicy(*pr.GetPackageRevisionSpec().PackagePullPolicy))
 	}
 
 	if pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSClientSecret(*pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName))
+		overrides = append(overrides, RuntimeWithTLSClientSecret(*pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName))
 	}
 
 	if pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSServerSecret(*pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName))
+		overrides = append(overrides, RuntimeWithTLSServerSecret(*pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName))
 	}
 
 	// Provider specific overrides. They go last so that they win.
 	overrides = append(overrides,
-		DeploymentRuntimeWithAdditionalEnvironments([]corev1.EnvVar{
+		RuntimeWithAdditionalEnvironments([]corev1.EnvVar{
 			{
 				// NOTE(turkenh): POD_NAMESPACE is needed to
 				// set a default scope/namespace of the
@@ -141,18 +141,18 @@ func ProviderDeployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1.Deployment
 		// Add optional scrape annotations to the  It is possible to
 		// disable the scraping by setting the annotation "prometheus.io/scrape"
 		// as "false" in the DeploymentRuntimeConfig.
-		DeploymentWithOptionalPodScrapeAnnotations(),
+		WithOptionalPodScrapeAnnotations(),
 
-		DeploymentRuntimeWithOptionalImage(image),
+		RuntimeWithOptionalImage(image),
 	)
 
 	if pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName != nil {
-		overrides = append(overrides, DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
+		overrides = append(overrides, RuntimeWithAdditionalPorts([]corev1.ContainerPort{
 			{
 				Name:          WebhookPortName,
 				ContainerPort: revision.ServicePort,
 			},
-		}), DeploymentRuntimeWithAdditionalEnvironments([]corev1.EnvVar{
+		}), RuntimeWithAdditionalEnvironments([]corev1.EnvVar{
 			// for backward compatibility with existing providers, we set the
 			// environment variable WEBHOOK_TLS_CERT_DIR to the same value as
 			// TLS_SERVER_CERTS_DIR to ease the transition to the new certificates.

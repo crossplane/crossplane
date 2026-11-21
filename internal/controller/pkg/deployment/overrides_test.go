@@ -24,7 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-func TestDeploymentWithRuntimeContainer(t *testing.T) {
+func TestWithRuntimeContainer(t *testing.T) {
 	type args struct {
 		deployment *appsv1.Deployment
 	}
@@ -221,16 +221,16 @@ func TestDeploymentWithRuntimeContainer(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			DeploymentWithRuntimeContainer()(tc.args.deployment)
+			WithRuntimeContainer()(tc.args.deployment)
 
 			if diff := cmp.Diff(tc.want.deployment, tc.args.deployment); diff != "" {
-				t.Errorf("\n%s\nDeploymentWithRuntimeContainer(...): -want, +got:\n%s", tc.reason, diff)
+				t.Errorf("\n%s\nWithRuntimeContainer(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}
 }
 
-func TestDeploymentRuntimeWithAdditionalPorts(t *testing.T) {
+func TestRuntimeWithAdditionalPorts(t *testing.T) {
 	type args struct {
 		deployment *appsv1.Deployment
 		ports      []corev1.ContainerPort
@@ -328,10 +328,10 @@ func TestDeploymentRuntimeWithAdditionalPorts(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			DeploymentRuntimeWithAdditionalPorts(tc.args.ports)(tc.args.deployment)
+			RuntimeWithAdditionalPorts(tc.args.ports)(tc.args.deployment)
 
 			if diff := cmp.Diff(tc.want.deployment, tc.args.deployment); diff != "" {
-				t.Errorf("\n%s\nDeploymentRuntimeWithAdditionalPorts(...): -want, +got:\n%s", tc.reason, diff)
+				t.Errorf("\n%s\nRuntimeWithAdditionalPorts(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}

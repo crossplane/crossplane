@@ -63,11 +63,11 @@ func ServiceAccountWithOwnerReferences(owners []metav1.OwnerReference) ServiceAc
 	}
 }
 
-// DeploymentOverride is a modifier option that overrides a Deployment.
-type DeploymentOverride func(deployment *appsv1.Deployment)
+// Override is a modifier option that overrides a Deployment.
+type Override func(deployment *appsv1.Deployment)
 
-// DeploymentWithOptionalName overrides the name of a Deployment if empty.
-func DeploymentWithOptionalName(name string) DeploymentOverride {
+// WithOptionalName overrides the name of a Deployment if empty.
+func WithOptionalName(name string) Override {
 	return func(d *appsv1.Deployment) {
 		if d.Name == "" {
 			d.Name = name
@@ -75,16 +75,16 @@ func DeploymentWithOptionalName(name string) DeploymentOverride {
 	}
 }
 
-// DeploymentWithNamespace overrides the namespace of a Deployment.
-func DeploymentWithNamespace(namespace string) DeploymentOverride {
+// WithNamespace overrides the namespace of a Deployment.
+func WithNamespace(namespace string) Override {
 	return func(d *appsv1.Deployment) {
 		d.Namespace = namespace
 	}
 }
 
-// DeploymentWithOptionalPodScrapeAnnotations adds Prometheus scrape annotations
+// WithOptionalPodScrapeAnnotations adds Prometheus scrape annotations
 // to a Deployment pod template if they are not already set.
-func DeploymentWithOptionalPodScrapeAnnotations() DeploymentOverride {
+func WithOptionalPodScrapeAnnotations() Override {
 	return func(d *appsv1.Deployment) {
 		if d.Spec.Template.Annotations == nil {
 			d.Spec.Template.Annotations = map[string]string{}
@@ -107,15 +107,15 @@ func DeploymentWithOptionalPodScrapeAnnotations() DeploymentOverride {
 	}
 }
 
-// DeploymentWithOwnerReferences overrides the owner references of a Deployment.
-func DeploymentWithOwnerReferences(owners []metav1.OwnerReference) DeploymentOverride {
+// WithOwnerReferences overrides the owner references of a Deployment.
+func WithOwnerReferences(owners []metav1.OwnerReference) Override {
 	return func(d *appsv1.Deployment) {
 		d.OwnerReferences = owners
 	}
 }
 
-// DeploymentWithOptionalReplicas set the replicas if it is unset.
-func DeploymentWithOptionalReplicas(replicas int32) DeploymentOverride {
+// WithOptionalReplicas set the replicas if it is unset.
+func WithOptionalReplicas(replicas int32) Override {
 	return func(d *appsv1.Deployment) {
 		if d.Spec.Replicas == nil {
 			d.Spec.Replicas = &replicas
@@ -123,16 +123,16 @@ func DeploymentWithOptionalReplicas(replicas int32) DeploymentOverride {
 	}
 }
 
-// DeploymentWithReplicas sets the replicas, overriding any existing value.
-func DeploymentWithReplicas(replicas int32) DeploymentOverride {
+// WithReplicas sets the replicas, overriding any existing value.
+func WithReplicas(replicas int32) Override {
 	return func(d *appsv1.Deployment) {
 		d.Spec.Replicas = &replicas
 	}
 }
 
-// DeploymentWithSelectors overrides the selectors of a Deployment. It also
+// WithSelectors overrides the selectors of a Deployment. It also
 // ensures that the pod template labels always contains the deployment selector.
-func DeploymentWithSelectors(selectors map[string]string) DeploymentOverride {
+func WithSelectors(selectors map[string]string) Override {
 	return func(d *appsv1.Deployment) {
 		if d.Spec.Selector == nil {
 			d.Spec.Selector = &metav1.LabelSelector{}
@@ -149,8 +149,8 @@ func DeploymentWithSelectors(selectors map[string]string) DeploymentOverride {
 	}
 }
 
-// DeploymentWithOptionalServiceAccount overrides the service account of a Deployment.
-func DeploymentWithOptionalServiceAccount(sa string) DeploymentOverride {
+// WithOptionalServiceAccount overrides the service account of a Deployment.
+func WithOptionalServiceAccount(sa string) Override {
 	return func(d *appsv1.Deployment) {
 		if d.Spec.Template.Spec.ServiceAccountName == "" {
 			d.Spec.Template.Spec.ServiceAccountName = sa
@@ -158,26 +158,26 @@ func DeploymentWithOptionalServiceAccount(sa string) DeploymentOverride {
 	}
 }
 
-// DeploymentWithImagePullSecrets overrides the image pull secrets of a
+// WithImagePullSecrets overrides the image pull secrets of a
 // Deployment.
-func DeploymentWithImagePullSecrets(secrets []corev1.LocalObjectReference) DeploymentOverride {
+func WithImagePullSecrets(secrets []corev1.LocalObjectReference) Override {
 	return func(d *appsv1.Deployment) {
 		d.Spec.Template.Spec.ImagePullSecrets = secrets
 	}
 }
 
-// DeploymentWithAdditionalPullSecret adds additional image pull secret to
+// WithAdditionalPullSecret adds additional image pull secret to
 // a Deployment.
-func DeploymentWithAdditionalPullSecret(secret corev1.LocalObjectReference) DeploymentOverride {
+func WithAdditionalPullSecret(secret corev1.LocalObjectReference) Override {
 	return func(d *appsv1.Deployment) {
 		d.Spec.Template.Spec.ImagePullSecrets = append(d.Spec.Template.Spec.ImagePullSecrets, secret)
 	}
 }
 
-// DeploymentRuntimeWithOptionalImage set the image for the runtime container if
+// RuntimeWithOptionalImage set the image for the runtime container if
 // it is unset, e.g. not specified in the DeploymentRuntimeConfig. Note that if
 // the image was already set, we use it exactly as is (i.e., no default registry).
-func DeploymentRuntimeWithOptionalImage(image string) DeploymentOverride {
+func RuntimeWithOptionalImage(image string) Override {
 	return func(d *appsv1.Deployment) {
 		if d.Spec.Template.Spec.Containers[0].Image == "" {
 			d.Spec.Template.Spec.Containers[0].Image = image
@@ -185,9 +185,9 @@ func DeploymentRuntimeWithOptionalImage(image string) DeploymentOverride {
 	}
 }
 
-// DeploymentRuntimeWithOptionalImagePullPolicy set the image pull policy if it
+// RuntimeWithOptionalImagePullPolicy set the image pull policy if it
 // is unset.
-func DeploymentRuntimeWithOptionalImagePullPolicy(policy corev1.PullPolicy) DeploymentOverride {
+func RuntimeWithOptionalImagePullPolicy(policy corev1.PullPolicy) Override {
 	return func(d *appsv1.Deployment) {
 		if d.Spec.Template.Spec.Containers[0].ImagePullPolicy == "" {
 			d.Spec.Template.Spec.Containers[0].ImagePullPolicy = policy
@@ -195,43 +195,43 @@ func DeploymentRuntimeWithOptionalImagePullPolicy(policy corev1.PullPolicy) Depl
 	}
 }
 
-// DeploymentRuntimeWithImagePullPolicy overrides the image pull policy of the
+// RuntimeWithImagePullPolicy overrides the image pull policy of the
 // runtime container of a Deployment.
-func DeploymentRuntimeWithImagePullPolicy(policy corev1.PullPolicy) DeploymentOverride {
+func RuntimeWithImagePullPolicy(policy corev1.PullPolicy) Override {
 	return func(d *appsv1.Deployment) {
 		d.Spec.Template.Spec.Containers[0].ImagePullPolicy = policy
 	}
 }
 
-// DeploymentRuntimeWithTLSServerSecret mounts a TLS Server secret as a volume
+// RuntimeWithTLSServerSecret mounts a TLS Server secret as a volume
 // and sets the path of the mounted volume as an environment variable of the
 // runtime container of a Deployment.
-func DeploymentRuntimeWithTLSServerSecret(secret string) DeploymentOverride {
+func RuntimeWithTLSServerSecret(secret string) Override {
 	return func(d *appsv1.Deployment) {
 		mountTLSSecret(secret, TLSServerCertsVolumeName, TLSServerCertsDir, TLSServerCertDirEnvVar, d)
 	}
 }
 
-// DeploymentRuntimeWithTLSClientSecret mounts a TLS Client secret as a volume
+// RuntimeWithTLSClientSecret mounts a TLS Client secret as a volume
 // and sets the path of the mounted volume as an environment variable of the
 // runtime container of a Deployment.
-func DeploymentRuntimeWithTLSClientSecret(secret string) DeploymentOverride {
+func RuntimeWithTLSClientSecret(secret string) Override {
 	return func(d *appsv1.Deployment) {
 		mountTLSSecret(secret, TLSClientCertsVolumeName, TLSClientCertsDir, TLSClientCertDirEnvVar, d)
 	}
 }
 
-// DeploymentRuntimeWithAdditionalEnvironments adds additional environment
+// RuntimeWithAdditionalEnvironments adds additional environment
 // variables to the runtime container of a Deployment.
-func DeploymentRuntimeWithAdditionalEnvironments(env []corev1.EnvVar) DeploymentOverride {
+func RuntimeWithAdditionalEnvironments(env []corev1.EnvVar) Override {
 	return func(d *appsv1.Deployment) {
 		d.Spec.Template.Spec.Containers[0].Env = append(d.Spec.Template.Spec.Containers[0].Env, env...)
 	}
 }
 
-// DeploymentRuntimeWithAdditionalPorts adds additional ports to the runtime
+// RuntimeWithAdditionalPorts adds additional ports to the runtime
 // container of a Deployment. A port will be added only if a port of the same name doesn't already exist.
-func DeploymentRuntimeWithAdditionalPorts(ports []corev1.ContainerPort) DeploymentOverride {
+func RuntimeWithAdditionalPorts(ports []corev1.ContainerPort) Override {
 	return func(d *appsv1.Deployment) {
 		names := make(map[string]bool)
 		for _, p := range d.Spec.Template.Spec.Containers[0].Ports {
@@ -248,9 +248,9 @@ func DeploymentRuntimeWithAdditionalPorts(ports []corev1.ContainerPort) Deployme
 	}
 }
 
-// DeploymentWithOptionalPodSecurityContext sets the pod security context if it
+// WithOptionalPodSecurityContext sets the pod security context if it
 // is unset.
-func DeploymentWithOptionalPodSecurityContext(podSecurityContext *corev1.PodSecurityContext) DeploymentOverride {
+func WithOptionalPodSecurityContext(podSecurityContext *corev1.PodSecurityContext) Override {
 	return func(d *appsv1.Deployment) {
 		if d.Spec.Template.Spec.SecurityContext == nil {
 			d.Spec.Template.Spec.SecurityContext = podSecurityContext
@@ -258,9 +258,9 @@ func DeploymentWithOptionalPodSecurityContext(podSecurityContext *corev1.PodSecu
 	}
 }
 
-// DeploymentRuntimeWithOptionalSecurityContext sets the security context of the
+// RuntimeWithOptionalSecurityContext sets the security context of the
 // runtime container if it is unset.
-func DeploymentRuntimeWithOptionalSecurityContext(securityContext *corev1.SecurityContext) DeploymentOverride {
+func RuntimeWithOptionalSecurityContext(securityContext *corev1.SecurityContext) Override {
 	return func(d *appsv1.Deployment) {
 		if d.Spec.Template.Spec.Containers[0].SecurityContext == nil {
 			d.Spec.Template.Spec.Containers[0].SecurityContext = securityContext
@@ -268,9 +268,9 @@ func DeploymentRuntimeWithOptionalSecurityContext(securityContext *corev1.Securi
 	}
 }
 
-// DeploymentWithRuntimeContainer ensures that the runtime container exists and
+// WithRuntimeContainer ensures that the runtime container exists and
 // is the first container.
-func DeploymentWithRuntimeContainer() DeploymentOverride {
+func WithRuntimeContainer() Override {
 	return func(d *appsv1.Deployment) {
 		for i := range d.Spec.Template.Spec.Containers {
 			if d.Spec.Template.Spec.Containers[i].Name == ContainerName {

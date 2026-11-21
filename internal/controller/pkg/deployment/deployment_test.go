@@ -142,7 +142,7 @@ func TestProviderDeployment(t *testing.T) {
 				serviceAccountName: providerRevisionName,
 			},
 			want: want{
-				want: deploymentProvider(providerName, providerRevisionName, providerImage, DeploymentWithSelectors(map[string]string{
+				want: deploymentProvider(providerName, providerRevisionName, providerImage, WithSelectors(map[string]string{
 					v1.LabelProvider: providerName,
 					v1.LabelRevision: providerRevisionName,
 				}), func(deployment *appsv1.Deployment) {
@@ -160,7 +160,7 @@ func TestProviderDeployment(t *testing.T) {
 				serviceAccountName: providerRevisionName,
 			},
 			want: want{
-				want: deploymentProvider(providerName, providerRevisionName, providerImage, DeploymentWithSelectors(map[string]string{
+				want: deploymentProvider(providerName, providerRevisionName, providerImage, WithSelectors(map[string]string{
 					v1.LabelProvider: providerName,
 					v1.LabelRevision: providerRevisionName,
 				}), func(deployment *appsv1.Deployment) {
@@ -185,7 +185,7 @@ func TestProviderDeployment(t *testing.T) {
 				serviceAccountName: providerRevisionName,
 			},
 			want: want{
-				want: deploymentProvider(providerName, providerRevisionName, providerImage, DeploymentWithSelectors(map[string]string{
+				want: deploymentProvider(providerName, providerRevisionName, providerImage, WithSelectors(map[string]string{
 					v1.LabelProvider: providerName,
 					v1.LabelRevision: providerRevisionName,
 				}), func(deployment *appsv1.Deployment) {
@@ -255,7 +255,7 @@ func TestProviderDeployment(t *testing.T) {
 				serviceAccountName: providerRevisionName,
 			},
 			want: want{
-				want: deploymentProvider(providerName, providerRevisionName, providerImage, DeploymentWithSelectors(map[string]string{
+				want: deploymentProvider(providerName, providerRevisionName, providerImage, WithSelectors(map[string]string{
 					v1.LabelProvider: providerName,
 					v1.LabelRevision: providerRevisionName,
 				}), func(deployment *appsv1.Deployment) {
@@ -330,7 +330,7 @@ func TestProviderDeployment(t *testing.T) {
 				serviceAccountName: providerRevisionName,
 			},
 			want: want{
-				want: deploymentProvider(providerName, providerRevisionName, providerImage, DeploymentWithSelectors(map[string]string{
+				want: deploymentProvider(providerName, providerRevisionName, providerImage, WithSelectors(map[string]string{
 					v1.LabelProvider: providerName,
 					v1.LabelRevision: providerRevisionName,
 				}), func(deployment *appsv1.Deployment) {
@@ -351,7 +351,7 @@ func TestProviderDeployment(t *testing.T) {
 				serviceAccountName: providerRevisionName,
 			},
 			want: want{
-				want: deploymentProvider(providerName, providerRevisionName, providerImage, DeploymentWithSelectors(map[string]string{
+				want: deploymentProvider(providerName, providerRevisionName, providerImage, WithSelectors(map[string]string{
 					v1.LabelProvider: providerName,
 					v1.LabelRevision: providerRevisionName,
 				})),
@@ -475,7 +475,7 @@ func TestProviderService(t *testing.T) {
 	}
 }
 
-func deploymentProvider(provider string, rev string, image string, overrides ...DeploymentOverride) *appsv1.Deployment {
+func deploymentProvider(provider string, rev string, image string, overrides ...Override) *appsv1.Deployment {
 	d := &appsv1.Deployment{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: appsv1.SchemeGroupVersion.String(),
@@ -658,7 +658,7 @@ func deploymentProvider(provider string, rev string, image string, overrides ...
 	return d
 }
 
-func deploymentFunction(function string, rev string, image string, overrides ...DeploymentOverride) *appsv1.Deployment {
+func deploymentFunction(function string, rev string, image string, overrides ...Override) *appsv1.Deployment {
 	d := &appsv1.Deployment{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: appsv1.SchemeGroupVersion.String(),
