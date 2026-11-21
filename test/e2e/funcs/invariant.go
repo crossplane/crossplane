@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	apimachinerywait "k8s.io/apimachinery/pkg/util/wait"
@@ -35,6 +36,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/fieldpath"
 
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
+	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 )
 
 // invariantPollInterval is how often HoldsWhile checks its invariant. It's
@@ -149,5 +151,59 @@ func ListedResourcesCount(list k8s.ObjectList, n int, listOptions ...resources.L
 		}
 
 		return errors.Errorf("want %d resources, got %d: %s", n, len(items), strings.Join(names, ", "))
+	}
+}
+
+// PackagesHaveDistinctRepositories returns an Invariant that holds while no
+// two listed packages install the same OCI repository. Repositories are
+// compared without their registry.
+func PackagesHaveDistinctRepositories(list pkgv1.PackageList) Invariant {
+	return func(ctx context.Context, c *envconf.Config) error {
+		if err := c.Client().Resources().List(ctx, list); err != nil {
+			return errors.Wrap(err, "cannot list packages")
+		}
+
+		installedBy := map[string]string{}
+
+		for _, p := range list.GetPackages() {
+			ref, err := name.ParseReference(p.GetSource())
+			if err != nil {
+				// A Function whose revisions are managed externally has no
+				// source.
+				continue
+			}
+
+			repo := ref.Context().RepositoryStr()
+			if other, ok := installedBy[repo]; ok {
+				return errors.Errorf("packages %s and %s both install repository %s", other, p.GetName(), repo)
+			}
+
+			installedBy[repo] = p.GetName()
+		}
+
+		return nil
+	}
+}
+
+// LockHasDistinctSources returns an Invariant that holds while no two of the
+// Lock's packages have the same source.
+func LockHasDistinctSources() Invariant {
+	return func(ctx context.Context, c *envconf.Config) error {
+		l, err := GetLock(ctx, c)
+		if err != nil {
+			return err
+		}
+
+		lockedBy := map[string]string{}
+
+		for _, p := range l.Packages {
+			if other, ok := lockedBy[p.Source]; ok {
+				return errors.Errorf("lock entries %s and %s both have source %s", other, p.Name, p.Source)
+			}
+
+			lockedBy[p.Source] = p.Name
+		}
+
+		return nil
 	}
 }

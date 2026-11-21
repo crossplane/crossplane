@@ -1,0 +1,9 @@
+# This package stands in for a family member. It depends on
+# xpkg.upbound.io/crossplane-contrib/provider-nop =v0.3.0. See
+# test/e2e/manifests/pkg/dependency-upgrade/version/package.
+apiVersion: pkg.crossplane.io/v1
+kind: Configuration
+metadata:
+  name: nop-family-member
+spec:
+  package: xpkg.crossplane.io/crossplane/e2e-upgrade-dependency-version:v0.3.0

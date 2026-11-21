@@ -1,0 +1,14 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: adoptfn-composition
+spec:
+  compositeTypeRef:
+    apiVersion: example.org/v1alpha1
+    kind: AdoptFn
+  mode: Pipeline
+  pipeline:
+  - step: be-a-dummy
+    # This is function-dummy v0.4.0. Crossplane creates a Function named
+    # crossplane-contrib-function-dummy for it, with no spec.package.
+    function: xpkg.crossplane.io/crossplane-contrib/function-dummy@sha256:4f653679708df928c0b150700786339ec9ecb23bbb87210813b97ec7280e64ae

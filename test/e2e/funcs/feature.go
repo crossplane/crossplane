@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -44,7 +45,9 @@ import (
 	"k8s.io/cli-runtime/pkg/printers"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	kubectlevents "k8s.io/kubectl/pkg/cmd/events"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/e2e-framework/klient/decoder"
@@ -63,6 +66,7 @@ import (
 
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 )
 
 // DefaultPollInterval is the suggested poll interval for wait.For.
@@ -138,6 +142,57 @@ func DeploymentBecomesAvailableWithin(d time.Duration, namespace, name string) f
 		}
 
 		t.Logf("Deployment %s/%s is Available after %s", dp.GetNamespace(), dp.GetName(), since(start))
+
+		return ctx
+	}
+}
+
+// RestartDeploymentWithin restarts the supplied Deployment's pods the way
+// kubectl rollout restart does, and fails a test if the rollout doesn't
+// complete within the supplied duration.
+func RestartDeploymentWithin(d time.Duration, namespace, name string) features.Func {
+	return func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+		t.Helper()
+
+		dp := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := c.Client().Resources().Get(ctx, name, namespace, dp); err != nil {
+				return err
+			}
+
+			if dp.Spec.Template.Annotations == nil {
+				dp.Spec.Template.Annotations = map[string]string{}
+			}
+
+			dp.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"] = time.Now().Format(time.RFC3339)
+
+			return c.Client().Resources().Update(ctx, dp)
+		}); err != nil {
+			t.Fatalf("cannot restart deployment %s/%s: %v", namespace, name, err)
+			return ctx
+		}
+
+		t.Logf("Waiting %s for deployment %s/%s to finish restarting...", d, namespace, name)
+
+		start := time.Now()
+
+		rolledOut := func(o k8s.Object) bool {
+			dp := o.(*appsv1.Deployment) //nolint:forcetypeassert // We passed a Deployment.
+			want := ptr.Deref(dp.Spec.Replicas, 1)
+
+			return dp.Status.ObservedGeneration >= dp.GetGeneration() &&
+				dp.Status.UpdatedReplicas == want &&
+				dp.Status.Replicas == want &&
+				dp.Status.AvailableReplicas == want
+		}
+
+		if err := wait.For(conditions.New(c.Client().Resources()).ResourceMatch(dp, rolledOut), wait.WithTimeout(d), wait.WithInterval(DefaultPollInterval)); err != nil {
+			t.Fatalf("deployment %s/%s didn't finish restarting: %v", namespace, name, err)
+			return ctx
+		}
+
+		t.Logf("Deployment %s/%s finished restarting after %s", namespace, name, since(start))
 
 		return ctx
 	}
@@ -1380,6 +1435,81 @@ func PackageRevisionObjects(ctx context.Context, c *envconf.Config, list pkgv1.P
 	}
 
 	return objs, nil
+}
+
+// GetLock returns the Lock. It reads the Lock as an unstructured object,
+// because registering the pkg v1beta1 types with the client-go scheme that
+// the E2E tests share would change how manifests that use them are decoded and
+// applied.
+func GetLock(ctx context.Context, c *envconf.Config) (*v1beta1.Lock, error) {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(v1beta1.LockGroupVersionKind)
+
+	if err := c.Client().Resources().Get(ctx, "lock", "", u); err != nil {
+		return nil, errors.Wrap(err, "cannot get lock")
+	}
+
+	l := &v1beta1.Lock{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, l); err != nil {
+		return nil, errors.Wrap(err, "cannot convert lock")
+	}
+
+	return l, nil
+}
+
+// LockHasPackagesWithin fails a test if the Lock's packages don't match the
+// packages returned by want within the supplied duration. Order doesn't
+// matter. LockHasPackagesWithin calls want each time it checks the Lock, so
+// want can derive expected values, like revision names, from the cluster.
+func LockHasPackagesWithin(d time.Duration, want func(ctx context.Context, c *envconf.Config) ([]v1beta1.LockPackage, error)) features.Func {
+	return func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+		t.Helper()
+
+		t.Logf("Waiting %s for the Lock to have the expected packages...", d)
+
+		byNameAndSource := cmpopts.SortSlices(func(a, b v1beta1.LockPackage) bool {
+			return a.Name+a.Source < b.Name+b.Source
+		})
+
+		var diff string
+
+		match := func(ctx context.Context) (bool, error) {
+			// Keep the last diff rather than reporting a check the deadline
+			// cut short.
+			w, err := want(ctx, c)
+			if err != nil {
+				if ctx.Err() == nil {
+					diff = err.Error()
+				}
+
+				return false, nil
+			}
+
+			l, err := GetLock(ctx, c)
+			if err != nil {
+				if ctx.Err() == nil {
+					diff = err.Error()
+				}
+
+				return false, nil
+			}
+
+			diff = cmp.Diff(w, l.Packages, byNameAndSource, cmpopts.EquateEmpty())
+
+			return diff == "", nil
+		}
+
+		start := time.Now()
+
+		if err := wait.For(match, wait.WithTimeout(d), wait.WithInterval(DefaultPollInterval)); err != nil {
+			t.Errorf("Lock didn't have the expected packages: %v: -want, +got:\n%s", err, diff)
+			return ctx
+		}
+
+		t.Logf("Lock has the expected packages after %s", since(start))
+
+		return ctx
+	}
 }
 
 // ListedResourcesModifiedWith modifies the supplied list of resources with the
