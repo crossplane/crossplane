@@ -18,6 +18,16 @@ limitations under the License.
 // runtime.
 package deployment
 
+import (
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
+
+	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
+)
+
 const (
 	// ContainerName is the name of the package runtime container.
 	ContainerName = "package-runtime"
@@ -75,3 +85,79 @@ var (
 	// AppProtocolTLS is the application protocol for TLS.
 	AppProtocolTLS = "tls"
 )
+
+// ServiceAccount builds the ServiceAccount of a package revision's runtime in
+// the supplied namespace. The supplied pull secrets are appended to the
+// revision's own.
+func ServiceAccount(pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig, namespace string, pullSecrets []corev1.LocalObjectReference) *corev1.ServiceAccount {
+	sa := &corev1.ServiceAccount{}
+	if rc != nil {
+		sa = serviceAccountFromRuntimeConfig(rc.Spec.ServiceAccountTemplate)
+	}
+
+	sa.TypeMeta = metav1.TypeMeta{
+		APIVersion: corev1.SchemeGroupVersion.String(),
+		Kind:       "ServiceAccount",
+	}
+
+	for _, o := range []ServiceAccountOverride{
+		// Optional defaults, will be used only if the runtime config does not
+		// specify them.
+		ServiceAccountWithOptionalName(pr.GetName()),
+
+		// Overrides that we are opinionated about.
+		ServiceAccountWithNamespace(namespace),
+		ServiceAccountWithOwnerReferences([]metav1.OwnerReference{owner(pr)}),
+		ServiceAccountWithAdditionalPullSecrets(append(pr.GetPackageRevisionSpec().PackagePullSecrets, pullSecrets...)),
+	} {
+		o(sa)
+	}
+
+	return sa
+}
+
+// TLSClientSecret builds the Secret holding a package revision's TLS client
+// certificate in the supplied namespace. It returns nil until the package
+// manager has named the secret.
+func TLSClientSecret(pr v1.PackageRevisionWithRuntime, namespace string) *corev1.Secret {
+	if pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName == nil {
+		return nil
+	}
+
+	return &corev1.Secret{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: corev1.SchemeGroupVersion.String(),
+			Kind:       "Secret",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            *pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName,
+			Namespace:       namespace,
+			OwnerReferences: []metav1.OwnerReference{owner(pr)},
+		},
+	}
+}
+
+// TLSServerSecret builds the Secret holding a package revision's TLS server
+// certificate in the supplied namespace. It returns nil until the package
+// manager has named the secret.
+func TLSServerSecret(pr v1.PackageRevisionWithRuntime, namespace string) *corev1.Secret {
+	if pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName == nil {
+		return nil
+	}
+
+	return &corev1.Secret{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: corev1.SchemeGroupVersion.String(),
+			Kind:       "Secret",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            *pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName,
+			Namespace:       namespace,
+			OwnerReferences: []metav1.OwnerReference{owner(pr)},
+		},
+	}
+}
+
+func owner(pr v1.PackageRevisionWithRuntime) metav1.OwnerReference {
+	return meta.AsController(meta.TypedReferenceTo(pr, pr.GetObjectKind().GroupVersionKind()))
+}
