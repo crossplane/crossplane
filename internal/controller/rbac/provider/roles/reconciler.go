@@ -80,25 +80,9 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 	name := "rbac-roles/" + strings.ToLower(v1.ProviderRevisionGroupKind)
 	sfh := &EnqueueRequestForAllRevisionsInFamily{client: mgr.GetClient()}
 
-	if o.AllowClusterRole == "" {
-		r := NewReconciler(mgr,
-			WithLogger(o.Logger.WithValues("controller", name)),
-			WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)))
-
-		return ctrl.NewControllerManagedBy(mgr).
-			Named(name).
-			For(&v1.ProviderRevision{}).
-			Owns(&rbacv1.ClusterRole{}).
-			Watches(grant.CRDMetadata(), handler.EnqueueRequestsFromMapFunc(sfh.ForCRD)).
-			Watches(&v1.ProviderRevision{}, sfh).
-			WithOptions(o.ForControllerRuntime()).
-			Complete(errors.WithSilentRequeueOnConflict(r))
-	}
-
 	r := NewReconciler(mgr,
 		WithLogger(o.Logger.WithValues("controller", name)),
-		WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)),
-		WithOrgDiffer(OrgDiffer{}))
+		WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)))
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(name).
@@ -140,15 +124,6 @@ func WithClientApplicator(ca resource.ClientApplicator) ReconcilerOption {
 func WithClusterRoleRenderer(rr ClusterRoleRenderer) ReconcilerOption {
 	return func(r *Reconciler) {
 		r.rbac.ClusterRoleRenderer = rr
-	}
-}
-
-// WithOrgDiffer specifies how the Reconciler should diff OCI orgs. It does this
-// to ensure that two providers may only be part of the same family if they're
-// in the same OCI org.
-func WithOrgDiffer(d OrgDiffer) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.org = d
 	}
 }
 

@@ -298,7 +298,7 @@ func TestProviderFamilyUsesOwnedCRDs(t *testing.T) {
 	familyCRD := &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "providerconfigs.example.org", OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(sibling, pkgv1.ProviderRevisionGroupVersionKind))}}}
 	foreignCRD := &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "foreign.example.org", OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(foreign, pkgv1.ProviderRevisionGroupVersionKind))}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithIndex(grant.CRDMetadata(), grant.IndexOwnerUID, grant.OwnerUIDs).WithObjects(own, sibling, foreign, shared, familyCRD, foreignCRD).Build()
-	r := roles.NewReconciler(&resourcefake.Manager{}, roles.WithOrgDiffer(roles.OrgDiffer{}), roles.WithClientApplicator(resource.ClientApplicator{Client: c, Applicator: resource.NewAPIUpdatingApplicator(c)}))
+	r := roles.NewReconciler(&resourcefake.Manager{}, roles.WithClientApplicator(resource.ClientApplicator{Client: c, Applicator: resource.NewAPIUpdatingApplicator(c)}))
 	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(own)}); err != nil {
 		t.Fatal(err)
 	}
