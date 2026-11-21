@@ -1,0 +1,512 @@
+/*
+Copyright 2026 The Crossplane Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
+)
+
+const (
+	// LabelInstalledBy records who installed a package. The package manager
+	// sets it to PackageManager on packages it installs to satisfy a
+	// dependency. A package without the label was installed by a user.
+	LabelInstalledBy = "pkg.crossplane.io/installed-by"
+
+	// AnnotationApproveBreakingChanges approves, in advance, breaking schema
+	// changes caused by moving the annotated package to a version or digest.
+	// Its value is the version or digest it approves.
+	AnnotationApproveBreakingChanges = "pkg.crossplane.io/approve-breaking-changes"
+)
+
+// InstalledBy is who installed a package.
+// +kubebuilder:validation:Enum=User;PackageManager
+type InstalledBy string
+
+// Who installed a package.
+const (
+	// InstalledByUser packages were created by a user.
+	InstalledByUser InstalledBy = "User"
+
+	// InstalledByPackageManager packages were created by the package manager
+	// to satisfy a dependency.
+	InstalledByPackageManager InstalledBy = "PackageManager"
+)
+
+// MatchedBy is how an installed package satisfies a dependency.
+// +kubebuilder:validation:Enum=Repository;API
+type MatchedBy string
+
+// How an installed package satisfies a dependency.
+const (
+	// MatchedByRepository dependencies are satisfied by a package from the
+	// dependency's repository, ignoring its registry.
+	MatchedByRepository MatchedBy = "Repository"
+
+	// MatchedByAPI dependencies are satisfied by a package from another
+	// repository that defines every API the dependency defines.
+	MatchedByAPI MatchedBy = "API"
+)
+
+// ConstraintCheck is whether the package manager checked a dependency's
+// version constraints against the package that satisfies it.
+// +kubebuilder:validation:Enum=Satisfied;Unchecked
+type ConstraintCheck string
+
+// Whether a dependency's constraints were checked.
+const (
+	// ConstraintSatisfied dependencies are satisfied by a version that meets
+	// their constraints.
+	ConstraintSatisfied ConstraintCheck = "Satisfied"
+
+	// ConstraintUnchecked dependencies are satisfied by a package whose
+	// version the package manager can't check against their constraints:
+	// one that matched by API, or one installed by digest alone.
+	ConstraintUnchecked ConstraintCheck = "Unchecked"
+)
+
+// LockRevisionDesiredState is the desired state of a LockRevision.
+// +kubebuilder:validation:Enum=Active;Inactive
+type LockRevisionDesiredState string
+
+// Desired states of a LockRevision.
+const (
+	// LockRevisionActive LockRevisions should be activated, or stay active.
+	LockRevisionActive LockRevisionDesiredState = "Active"
+
+	// LockRevisionInactive LockRevisions shouldn't be activated. A
+	// LockRevision that awaits approval is Inactive.
+	LockRevisionInactive LockRevisionDesiredState = "Inactive"
+)
+
+// A LockedDependency is a dependency of a locked package, and the package that
+// satisfies it.
+type LockedDependency struct {
+	// Package is the OCI repository of the dependency, without a tag or
+	// digest, as the dependent declares it.
+	// +kubebuilder:validation:MaxLength=512
+	Package string `json:"package"`
+
+	// APIVersion of the dependency, as the dependent declares it.
+	// +kubebuilder:validation:MaxLength=128
+	// +optional
+	APIVersion *string `json:"apiVersion,omitempty"`
+
+	// Kind of the dependency, as the dependent declares it.
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	Kind *string `json:"kind,omitempty"`
+
+	// Type of the dependency, if the dependent declares it in the
+	// deprecated form that names the kind of package as a field.
+	// +kubebuilder:validation:Enum=Configuration;Provider;Function
+	// +optional
+	Type *string `json:"type,omitempty"`
+
+	// Constraints is a semantic version range or a digest the dependency
+	// must satisfy.
+	// +kubebuilder:validation:MaxLength=256
+	Constraints string `json:"constraints"`
+
+	// SatisfiedBy is the name of the locked package that satisfies the
+	// dependency. It's empty if the dependent skips dependency resolution.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	SatisfiedBy string `json:"satisfiedBy,omitempty"`
+
+	// MatchedBy is how the package that satisfies the dependency matched it.
+	// +optional
+	MatchedBy MatchedBy `json:"matchedBy,omitempty"`
+
+	// ConstraintCheck is whether the package that satisfies the dependency
+	// was checked against its constraints.
+	// +optional
+	ConstraintCheck ConstraintCheck `json:"constraintCheck,omitempty"`
+}
+
+// A LockedPackage is a package a LockRevision installs, pinned to a digest.
+type LockedPackage struct {
+	// APIVersion of the package.
+	// +kubebuilder:validation:MaxLength=128
+	APIVersion string `json:"apiVersion"`
+
+	// Kind of the package.
+	// +kubebuilder:validation:Enum=Provider;Configuration;Function
+	Kind string `json:"kind"`
+
+	// Name of the package.
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+
+	// InstalledBy is who installed the package.
+	InstalledBy InstalledBy `json:"installedBy"`
+
+	// Source is the OCI repository of the package, without a tag or digest.
+	// +kubebuilder:validation:MaxLength=512
+	Source string `json:"source"`
+
+	// Version is the tag or digest the package was installed at.
+	// +kubebuilder:validation:MaxLength=256
+	Version string `json:"version"`
+
+	// Digest the package manager pinned the package to.
+	// +kubebuilder:validation:MaxLength=128
+	Digest string `json:"digest"`
+
+	// Revision is the name of the PackageRevision that installs the package
+	// at its digest, with its settings.
+	// +kubebuilder:validation:MaxLength=253
+	Revision string `json:"revision"`
+
+	// Dependencies of the package, and the packages that satisfy them.
+	// +kubebuilder:validation:MaxItems=256
+	// +listType=atomic
+	// +optional
+	Dependencies []LockedDependency `json:"dependencies,omitempty"`
+}
+
+// LockRevisionSpec specifies the packages a control plane should run.
+type LockRevisionSpec struct {
+	// Revision number. The LockRevision with the highest revision is the
+	// newest. Reusing a LockRevision gives it a new revision number.
+	// +kubebuilder:validation:Minimum=1
+	Revision int64 `json:"revision"`
+
+	// DesiredState of the LockRevision. A LockRevision that needs approval is
+	// created Inactive. Set it to Active to approve it.
+	DesiredState LockRevisionDesiredState `json:"desiredState"`
+
+	// Packages the control plane should run: every root package, and every
+	// package they depend on, directly or transitively.
+	// +kubebuilder:validation:MaxItems=1024
+	// +listType=map
+	// +listMapKey=kind
+	// +listMapKey=name
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="packages is immutable"
+	// +optional
+	Packages []LockedPackage `json:"packages,omitempty"`
+}
+
+// SchemaChangeType is a type of change to a CRD, MRD, or XRD schema.
+// +kubebuilder:validation:Enum=FieldAdded;FieldRemoved;FieldTypeChanged;ValidationChanged;VersionAdded;VersionRemoved;StorageVersionChanged;APIAdded;APIRemoved
+type SchemaChangeType string
+
+// Types of schema change.
+const (
+	SchemaFieldAdded            SchemaChangeType = "FieldAdded"
+	SchemaFieldRemoved          SchemaChangeType = "FieldRemoved"
+	SchemaFieldTypeChanged      SchemaChangeType = "FieldTypeChanged"
+	SchemaValidationChanged     SchemaChangeType = "ValidationChanged"
+	SchemaVersionAdded          SchemaChangeType = "VersionAdded"
+	SchemaVersionRemoved        SchemaChangeType = "VersionRemoved"
+	SchemaStorageVersionChanged SchemaChangeType = "StorageVersionChanged"
+	SchemaAPIAdded              SchemaChangeType = "APIAdded"
+	SchemaAPIRemoved            SchemaChangeType = "APIRemoved"
+)
+
+// Breaking returns true if the schema change needs approval.
+func (t SchemaChangeType) Breaking() bool {
+	switch t {
+	case SchemaFieldRemoved, SchemaFieldTypeChanged, SchemaVersionRemoved:
+		return true
+	case SchemaFieldAdded, SchemaValidationChanged, SchemaVersionAdded, SchemaStorageVersionChanged, SchemaAPIAdded, SchemaAPIRemoved:
+		return false
+	}
+	return false
+}
+
+// A SchemaChange is a change to the schema of an API a package defines.
+type SchemaChange struct {
+	// Type of change.
+	Type SchemaChangeType `json:"type"`
+
+	// API that changes, as the name of its CRD.
+	// +kubebuilder:validation:MaxLength=253
+	API string `json:"api"`
+
+	// Version of the API that changes, if the change is to one version.
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	Version string `json:"version,omitempty"`
+
+	// Field that changes, as a path like spec.forProvider.region.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	Field string `json:"field,omitempty"`
+}
+
+// SchemaSummary summarises a package's schema changes.
+// +kubebuilder:validation:Enum=Unchanged;Compatible;Breaking
+type SchemaSummary string
+
+// Schema summaries.
+const (
+	// SchemaUnchanged packages don't change any schema.
+	SchemaUnchanged SchemaSummary = "Unchanged"
+
+	// SchemaCompatible packages change schemas without needing approval.
+	SchemaCompatible SchemaSummary = "Compatible"
+
+	// SchemaBreaking packages make schema changes that need approval.
+	SchemaBreaking SchemaSummary = "Breaking"
+)
+
+// ApprovalReason is why a change needs approval.
+// +kubebuilder:validation:Enum=ManualActivationPolicy;BreakingSchemaChange
+type ApprovalReason string
+
+// Reasons a change needs approval.
+const (
+	// ApprovalManualActivationPolicy changes are to a package whose
+	// revisionActivationPolicy is Manual.
+	ApprovalManualActivationPolicy ApprovalReason = "ManualActivationPolicy"
+
+	// ApprovalBreakingSchemaChange changes remove a field, change a field's
+	// type, or remove a version, and weren't approved in advance.
+	ApprovalBreakingSchemaChange ApprovalReason = "BreakingSchemaChange"
+)
+
+// A PackageChange is a change a LockRevision makes relative to the
+// LockRevision that was active when it was planned.
+type PackageChange struct {
+	// Kind of the package.
+	// +kubebuilder:validation:Enum=Provider;Configuration;Function
+	Kind string `json:"kind"`
+
+	// Name of the package.
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+
+	// From is the package reference the package changes from. It's empty
+	// for a new package.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	From string `json:"from,omitempty"`
+
+	// To is the package reference the package changes to. It's empty for a
+	// package the LockRevision removes.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	To string `json:"to,omitempty"`
+
+	// Replaces is the name of the package this package replaces.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Replaces string `json:"replaces,omitempty"`
+
+	// ReplacedBy is the name of the package that replaces this one.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	ReplacedBy string `json:"replacedBy,omitempty"`
+
+	// Schema summarises the change's schema changes.
+	// +optional
+	Schema SchemaSummary `json:"schema,omitempty"`
+
+	// SchemaChanges are the changes to the schemas of the APIs the package
+	// defines.
+	// +kubebuilder:validation:MaxItems=512
+	// +listType=atomic
+	// +optional
+	SchemaChanges []SchemaChange `json:"schemaChanges,omitempty"`
+
+	// NeedsApproval is why the change needs approval, if it does.
+	// +optional
+	NeedsApproval ApprovalReason `json:"needsApproval,omitempty"`
+}
+
+// A HandOff is a revision activation hands a package's runtime over from,
+// when it isn't the package's revision in the previous LockRevision. It's the
+// revision of a package this package replaces, or a revision of this package
+// that runs although no LockRevision locks it.
+type HandOff struct {
+	// Kind of the package that changes.
+	// +kubebuilder:validation:Enum=Provider;Configuration;Function
+	Kind string `json:"kind"`
+
+	// Name of the package that changes.
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+
+	// FromPackage is the name of the package that controls the revision
+	// activation hands over from. It differs from Name when this package
+	// replaces another.
+	// +kubebuilder:validation:MaxLength=253
+	FromPackage string `json:"fromPackage"`
+
+	// FromRevision is the name of the revision activation hands over from.
+	// +kubebuilder:validation:MaxLength=253
+	FromRevision string `json:"fromRevision"`
+
+	// FromSource is the source of the package the revision runs. It's empty
+	// if nothing pinned the revision to a digest.
+	// +kubebuilder:validation:MaxLength=1024
+	// +optional
+	FromSource string `json:"fromSource,omitempty"`
+
+	// FromVersion is the version of the package the revision runs.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	FromVersion string `json:"fromVersion,omitempty"`
+
+	// FromDigest is the digest the revision is pinned to. It's empty if
+	// nothing pinned the revision to a digest, in which case activation
+	// can't tell what the revision installs, or restore it.
+	// +kubebuilder:validation:MaxLength=256
+	// +optional
+	FromDigest string `json:"fromDigest,omitempty"`
+}
+
+// ActivationPhase is how far a LockRevision's activation has progressed.
+// +kubebuilder:validation:Enum=Expand;HandOff;Promote;Compose;Commit;Contract;Done
+type ActivationPhase string
+
+// Activation phases, in order.
+const (
+	// PhaseExpand adds new fields to installed schemas, and installs new
+	// schemas.
+	PhaseExpand ActivationPhase = "Expand"
+
+	// PhaseHandOff hands each changed runtime over to its new revision.
+	PhaseHandOff ActivationPhase = "HandOff"
+
+	// PhasePromote adds new versions, tightens validation, and switches
+	// storage versions.
+	PhasePromote ActivationPhase = "Promote"
+
+	// PhaseCompose applies the Compositions and other objects of new and
+	// upgraded configurations.
+	PhaseCompose ActivationPhase = "Compose"
+
+	// PhaseCommit waits for every changed package to report Healthy.
+	PhaseCommit ActivationPhase = "Commit"
+
+	// PhaseContract migrates stored objects to new storage versions and
+	// removes old versions and fields, after the LockRevision commits.
+	PhaseContract ActivationPhase = "Contract"
+
+	// PhaseDone LockRevisions have finished activating.
+	PhaseDone ActivationPhase = "Done"
+)
+
+// LockRevisionStatus is the observed state of a LockRevision.
+type LockRevisionStatus struct {
+	xpv2.ConditionedStatus `json:",inline"`
+
+	// Changes this LockRevision makes relative to the LockRevision that was
+	// active when it was planned.
+	// +kubebuilder:validation:MaxItems=1024
+	// +listType=atomic
+	// +optional
+	Changes []PackageChange `json:"changes,omitempty"`
+
+	// Phase is the furthest phase activation has reached. Activation never
+	// returns to an earlier phase, except by aborting.
+	// +optional
+	Phase ActivationPhase `json:"phase,omitempty"`
+
+	// Previous is the name of the LockRevision that was active when this
+	// one started activating. Aborting restores it.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Previous string `json:"previous,omitempty"`
+
+	// HandOffs are the revisions activation hands runtimes over from, other
+	// than those the previous LockRevision locks. Activation records them
+	// when it starts.
+	// +kubebuilder:validation:MaxItems=1024
+	// +listType=atomic
+	// +optional
+	HandOffs []HandOff `json:"handOffs,omitempty"`
+
+	// Failures are the packages that failed to become ready, if the
+	// LockRevision failed or is degraded.
+	// +kubebuilder:validation:MaxItems=1024
+	// +listType=atomic
+	// +optional
+	Failures []PackageFailure `json:"failures,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +genclient
+// +genclient:nonNamespaced
+
+// A LockRevision is an immutable record of the packages a control plane should
+// run, each pinned to a digest. The package manager plans a LockRevision when
+// packages change, then activates it.
+// +kubebuilder:subresource:status
+// +kubebuilder:storageversion
+// +kubebuilder:printcolumn:name="REVISION",type="string",JSONPath=".spec.revision"
+// +kubebuilder:printcolumn:name="ACTIVE",type="string",JSONPath=".status.conditions[?(@.type=='Active')].status"
+// +kubebuilder:printcolumn:name="STATE",type="string",JSONPath=".status.conditions[?(@.type=='Active')].reason"
+// +kubebuilder:printcolumn:name="AGE",type="date",JSONPath=".metadata.creationTimestamp"
+// +kubebuilder:resource:scope=Cluster,categories={crossplane,pkg}
+type LockRevision struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   LockRevisionSpec   `json:"spec"`
+	Status LockRevisionStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// LockRevisionList contains a list of LockRevisions.
+type LockRevisionList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []LockRevision `json:"items"`
+}
+
+// GetCondition of this LockRevision.
+func (l *LockRevision) GetCondition(ct xpv2.ConditionType) xpv2.Condition {
+	return l.Status.GetCondition(ct)
+}
+
+// SetConditions of this LockRevision.
+func (l *LockRevision) SetConditions(c ...xpv2.Condition) {
+	l.Status.SetConditions(c...)
+}
+
+// AnnotationDigest records the digest a PackageRevision installs. The
+// LockRevision package manager pins each package to a digest when it plans,
+// and the revision's spec.package keeps the tag the user installed it with.
+const AnnotationDigest = "pkg.crossplane.io/digest"
+
+// FinalizerActivation is the finalizer the LockRevision package manager adds
+// to a LockRevision while it activates, so deleting it aborts the activation.
+const FinalizerActivation = "pkg.crossplane.io/activation"
+
+// A PackageFailure is a package that failed to become ready while a
+// LockRevision activated.
+type PackageFailure struct {
+	// Kind of the package. A failure of kind LockRevision isn't any one
+	// package's, for example because the LockRevision was deleted while it
+	// activated, and blames every root the LockRevision changes.
+	// +kubebuilder:validation:Enum=Provider;Configuration;Function;LockRevision
+	Kind string `json:"kind"`
+
+	// Name of the package, or of the LockRevision.
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+
+	// Message says why the package failed.
+	// +kubebuilder:validation:MaxLength=4096
+	Message string `json:"message"`
+}
