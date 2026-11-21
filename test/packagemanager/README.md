@@ -1,0 +1,98 @@
+# Package Manager Scenarios
+
+This directory tests Crossplane's package manager against scenarios: a
+sequence of changes to a control plane, and the state the package manager
+should leave it in. Each scenario runs against every set of package manager
+controllers in `ControllerSets`. Today that's the current package manager. The
+LockRevision package manager joins it once it exists.
+
+A scenario runs against:
+
+* A real API server and etcd, started with controller-runtime's envtest. It
+  doesn't run any controllers of its own, so nothing garbage collects
+  objects and no kubelet runs pods. Test behaviour that depends on garbage collection in
+  `test/e2e`.
+* The package manager's controllers, started in-process through `pkg.Setup`,
+  with the controllers it relies on: the MRD, activation policy, Composition,
+  and CompositionRevision controllers.
+* An in-process OCI registry that answers for every host, so a package's
+  published source resolves to it. It serves real packages, copied byte for
+  byte from their registries into `testdata/registry`.
+* A stand-in kubelet that makes Deployments available, crashlooping, or never
+  ready.
+
+## Running
+
+```shell
+# Runs the scenarios with the rest of the unit tests.
+nix run .#test
+
+# Runs one scenario. The dev shell sets KUBEBUILDER_ASSETS.
+nix develop -c go test ./test/packagemanager -run 'TestScenarios/UpgradeProvider'
+
+# Logs the package manager's output.
+nix develop -c go test ./test/packagemanager -run 'TestScenarios/UpgradeProvider' -v -debug
+```
+
+`nix flake check` runs the scenarios as the `test-package-manager` check.
+Without `KUBEBUILDER_ASSETS`, pointing at a directory holding `kube-apiserver`
+and `etcd`, the scenarios skip.
+
+## Adding a Scenario
+
+Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
+
+* `Registry`: the references the registry starts with, and the fixture image
+  each points at.
+* `Steps`: what happens, in order. `Apply` server-side applies manifests.
+  `Push` points a tag at an image, which moves an existing tag. `Fail` and
+  `Restore` break and fix pulls from a repository, and `RequireAuth` makes it
+  private. `PushAfter` moves a tag once the package manager has pulled it a
+  number of times. `Roll` sets how Deployments running an image roll out.
+  `Record` starts recording registry requests. `Restart` restarts the
+  package manager. `Settle` waits until the state stops changing. The
+  harness resyncs every five seconds, so a controller waiting out a backoff
+  retries within the quiet period.
+* `Want`: the state the package manager should reach, in YAML. `State` in
+  `state.go` says what that covers and how it's normalised. Revision names
+  become `<package>@<tag or digest>`, like `provider-nop@v0.4.0`.
+* `Classification`, and `Evidence` for it:
+  * `Keep`: both controller sets must reach `Want`.
+  * `DeliberateChange`: the LockRevision package manager reaches `Want`, and
+    the current one does something else on purpose.
+  * `CurrentBug`: `Want` is correct, and the current package manager has a
+    bug.
+* `Divergences`: what a controller set does instead. A deliberate change says
+  what state the current package manager reaches. A current bug lists the
+  fields it differs in, and the scenario fails if the current package manager
+  stops diverging, or diverges in any other field.
+
+When the design doesn't say what should happen, don't decide. Set `Question`
+to skip the whole scenario, or add an `Undecided` entry whose `Redact`
+function removes the undecided part of the state from both sides of the
+comparison.
+
+To see the state a scenario ends in, set its `Want` to an empty `State{}` and
+run it. The failure prints the whole state. Work out what the state should be
+from the design rather than copying it.
+
+## Adding Fixtures
+
+Fixtures are real packages. Copy more with:
+
+```shell
+cd test/packagemanager
+go run ./cmd/fetch-fixtures xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.6.0
+```
+
+The command copies each package's manifests, config, and base layer, and
+skips its other layers, which the package manager never reads.
+
+## Adding a Controller Set
+
+`pkg.Setup` chooses which controller set to start from its feature flags.
+Add the set to `ControllerSets` in `harness.go`, with the flags that choose
+it, and every scenario runs against it. If the set waits before it acts, such
+as for a runtime to stay available for a minute, give it a `Quiet` period
+longer than that wait. Then give scenarios divergences for
+it where it's expected to differ.
