@@ -1,0 +1,1 @@
+{"architecture":"","created":"0001-01-01T00:00:00Z","history":[{"created":"0001-01-01T00:00:00Z"}],"os":"","rootfs":{"type":"layers","diff_ids":["sha256:1fcc100dbfce54f3bdfa45792d0458d5904eaf9bf0824a51f761d57043988521"]},"config":{"Labels":{"io.crossplane.xpkg:sha256:4bf499934b07d75b77effaa9e0dc7acdb1f789aa67342621400b5fa4350201e1":"base"}}}
