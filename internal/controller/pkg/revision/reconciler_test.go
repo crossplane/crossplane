@@ -329,13 +329,13 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionActive)
+								pr.Spec.DesiredState = v1.PackageRevisionActive
 								return nil
 							}),
 							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
+								want.Spec.DesiredState = v1.PackageRevisionActive
 								want.SetConditions(v1.RevisionUnhealthy().WithMessage("cannot get package: boom"))
 
 								if diff := cmp.Diff(want, o); diff != "" {
@@ -368,14 +368,14 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionActive)
+								pr.Spec.DesiredState = v1.PackageRevisionActive
 								return nil
 							}),
 							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Spec.DesiredState = v1.PackageRevisionActive
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								want.SetConditions(v1.RevisionUnhealthy().WithMessage("validating package contents failed: boom"))
 
 								if diff := cmp.Diff(want, o); diff != "" {
@@ -410,14 +410,14 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionActive)
+								pr.Spec.DesiredState = v1.PackageRevisionActive
 								return nil
 							}),
 							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Spec.DesiredState = v1.PackageRevisionActive
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								want.SetConditions(v1.RevisionUnhealthy().WithMessage("incompatible Crossplane version: package is not compatible with Crossplane version (v0.11.0): boom"))
 								want.SetAnnotations(map[string]string{"author": "crossplane"})
 
@@ -429,9 +429,9 @@ func TestReconcile(t *testing.T) {
 							MockUpdate: test.NewMockUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
+								want.Spec.DesiredState = v1.PackageRevisionActive
 								want.SetAnnotations(map[string]string{"author": "crossplane"})
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								if diff := cmp.Diff(want, o); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
 								}
@@ -467,14 +467,14 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionActive)
+								pr.Spec.DesiredState = v1.PackageRevisionActive
 								return nil
 							}),
 							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Spec.DesiredState = v1.PackageRevisionActive
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								want.SetConditions(v1.RevisionUnhealthy().WithMessage("cannot install package with multiple meta types"))
 
 								if diff := cmp.Diff(want, o); diff != "" {
@@ -508,7 +508,7 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionActive)
+								pr.Spec.DesiredState = v1.PackageRevisionActive
 								return nil
 							}),
 							MockUpdate: test.NewMockUpdateFn(errBoom),
@@ -516,8 +516,8 @@ func TestReconcile(t *testing.T) {
 								want := &v1.ProviderRevision{}
 								want.SetAnnotations(map[string]string{"author": "crossplane"})
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Spec.DesiredState = v1.PackageRevisionActive
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								want.SetConditions(v1.RevisionUnhealthy().WithMessage("cannot update package revision object metadata: boom"))
 
 								if diff := cmp.Diff(want, o); diff != "" {
@@ -554,17 +554,17 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionActive)
-								pr.SetSkipDependencyResolution(new(false))
+								pr.Spec.DesiredState = v1.PackageRevisionActive
+								pr.Spec.SkipDependencyResolution = new(false)
 								return nil
 							}),
 							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
-								want.SetSkipDependencyResolution(new(false))
+								want.Spec.DesiredState = v1.PackageRevisionActive
+								want.Spec.SkipDependencyResolution = new(false)
 								want.SetAnnotations(map[string]string{"author": "crossplane"})
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								want.SetConditions(v1.RevisionUnhealthy().WithMessage("cannot resolve package dependencies: boom"))
 
 								if diff := cmp.Diff(want, o); diff != "" {
@@ -575,10 +575,10 @@ func TestReconcile(t *testing.T) {
 							MockUpdate: test.NewMockUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
+								want.Spec.DesiredState = v1.PackageRevisionActive
 								want.SetAnnotations(map[string]string{"author": "crossplane"})
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
-								want.SetSkipDependencyResolution(new(false))
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
+								want.Spec.SkipDependencyResolution = new(false)
 								if diff := cmp.Diff(want, o); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
 								}
@@ -611,15 +611,15 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionActive)
+								pr.Spec.DesiredState = v1.PackageRevisionActive
 								return nil
 							}),
 							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
+								want.Spec.DesiredState = v1.PackageRevisionActive
 								want.SetAnnotations(map[string]string{"author": "crossplane"})
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								want.SetConditions(v1.RevisionHealthy())
 
 								if diff := cmp.Diff(want, o); diff != "" {
@@ -630,9 +630,9 @@ func TestReconcile(t *testing.T) {
 							MockUpdate: test.NewMockUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
+								want.Spec.DesiredState = v1.PackageRevisionActive
 								want.SetAnnotations(map[string]string{"author": "crossplane"})
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								if diff := cmp.Diff(want, o); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
 								}
@@ -668,16 +668,16 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionActive)
+								pr.Spec.DesiredState = v1.PackageRevisionActive
 								pr.SetAnnotations(map[string]string{"author": "crossplane"})
 								return nil
 							}),
 							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
+								want.Spec.DesiredState = v1.PackageRevisionActive
 								want.SetAnnotations(map[string]string{"author": "crossplane"})
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								want.SetConditions(v1.RevisionHealthy())
 
 								if diff := cmp.Diff(want, o); diff != "" {
@@ -718,18 +718,18 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionActive)
-								pr.SetIgnoreCrossplaneConstraints(&trueVal)
+								pr.Spec.DesiredState = v1.PackageRevisionActive
+								pr.Spec.IgnoreCrossplaneConstraints = &trueVal
 								return nil
 							}),
 							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
+								want.Spec.DesiredState = v1.PackageRevisionActive
 								want.SetAnnotations(map[string]string{"author": "crossplane"})
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								want.SetConditions(v1.RevisionHealthy())
-								want.SetIgnoreCrossplaneConstraints(&trueVal)
+								want.Spec.IgnoreCrossplaneConstraints = &trueVal
 
 								if diff := cmp.Diff(want, o); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
@@ -739,10 +739,10 @@ func TestReconcile(t *testing.T) {
 							MockUpdate: test.NewMockUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
+								want.Spec.DesiredState = v1.PackageRevisionActive
 								want.SetAnnotations(map[string]string{"author": "crossplane"})
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
-								want.SetIgnoreCrossplaneConstraints(&trueVal)
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
+								want.Spec.IgnoreCrossplaneConstraints = &trueVal
 
 								if diff := cmp.Diff(want, o); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
@@ -779,15 +779,15 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionActive)
+								pr.Spec.DesiredState = v1.PackageRevisionActive
 								return nil
 							}),
 							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
+								want.Spec.DesiredState = v1.PackageRevisionActive
 								want.SetAnnotations(map[string]string{"author": "crossplane"})
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								want.SetConditions(v1.RevisionUnhealthy().WithMessage("cannot establish control of object: boom"))
 
 								if diff := cmp.Diff(want, o); diff != "" {
@@ -799,9 +799,9 @@ func TestReconcile(t *testing.T) {
 							MockUpdate: test.NewMockUpdateFn(nil, func(o client.Object) error {
 								want := &v1.ProviderRevision{}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
+								want.Spec.DesiredState = v1.PackageRevisionActive
 								want.SetAnnotations(map[string]string{"author": "crossplane"})
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								if diff := cmp.Diff(want, o); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
 								}
@@ -854,7 +854,7 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionInactive)
+								pr.Spec.DesiredState = v1.PackageRevisionInactive
 								return nil
 							}),
 							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
@@ -872,7 +872,7 @@ func TestReconcile(t *testing.T) {
 									},
 								}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionInactive)
+								want.Spec.DesiredState = v1.PackageRevisionInactive
 								want.SetConditions(v1.RevisionHealthy())
 
 								if diff := cmp.Diff(want, o); diff != "" {
@@ -924,7 +924,7 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionInactive)
+								pr.Spec.DesiredState = v1.PackageRevisionInactive
 								return nil
 							}),
 							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
@@ -942,7 +942,7 @@ func TestReconcile(t *testing.T) {
 									},
 								}
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionInactive)
+								want.Spec.DesiredState = v1.PackageRevisionInactive
 								want.SetConditions(v1.RevisionHealthy())
 
 								if diff := cmp.Diff(want, o); diff != "" {
@@ -973,7 +973,7 @@ func TestReconcile(t *testing.T) {
 							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 								pr := o.(*v1.ProviderRevision)
 								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								pr.SetDesiredState(v1.PackageRevisionActive)
+								pr.Spec.DesiredState = v1.PackageRevisionActive
 								pr.SetAnnotations(map[string]string{
 									meta.AnnotationKeyReconciliationPaused: "true",
 								})
@@ -985,7 +985,7 @@ func TestReconcile(t *testing.T) {
 									meta.AnnotationKeyReconciliationPaused: "true",
 								})
 								want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								want.SetDesiredState(v1.PackageRevisionActive)
+								want.Spec.DesiredState = v1.PackageRevisionActive
 								want.SetConditions(xpv2.ReconcilePaused().WithMessage(reconcilePausedMsg))
 
 								if diff := cmp.Diff(want, o); diff != "" {

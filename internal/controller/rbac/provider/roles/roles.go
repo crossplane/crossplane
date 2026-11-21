@@ -186,7 +186,7 @@ func RenderClusterRoles(pr *v1.ProviderRevision, rs []Resource) []rbacv1.Cluster
 		Rules: append(append(withVerbs(rules, verbsSystem), rulesFinalizers...), rulesSystemExtra...),
 	}
 
-	if pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetCapabilities(), pkgmetav1.ProviderCapabilitySafeStart) {
+	if pkgmetav1.CapabilitiesContainFuzzyMatch(pr.Status.Capabilities, pkgmetav1.ProviderCapabilitySafeStart) {
 		// For SafeStart to work, the system role needs to be able to View CRDs.
 		system.Rules = append(system.Rules, withVerbs([]rbacv1.PolicyRule{{
 			APIGroups: []string{"apiextensions.k8s.io"},

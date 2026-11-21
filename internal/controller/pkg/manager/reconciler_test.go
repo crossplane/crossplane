@@ -205,7 +205,7 @@ func TestReconcile(t *testing.T) {
 								p := o.(*v1.Configuration)
 								p.SetName("test")
 								p.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								p.SetActivationPolicy(&v1.AutomaticActivation)
+								p.Spec.RevisionActivationPolicy = &v1.AutomaticActivation
 								return nil
 							}),
 							MockList: test.NewMockListFn(kerrors.NewNotFound(schema.GroupResource{}, "")),
@@ -213,12 +213,12 @@ func TestReconcile(t *testing.T) {
 								want := &v1.Configuration{}
 								want.SetName("test")
 								want.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								want.SetCurrentRevision(revisionName)
-								want.SetActivationPolicy(&v1.AutomaticActivation)
+								want.Status.CurrentRevision = revisionName
+								want.Spec.RevisionActivationPolicy = &v1.AutomaticActivation
 								want.SetConditions(v1.Unhealthy().WithMessage("Package revision health is \"Unknown\""))
 								want.SetConditions(v1.Active())
-								want.SetResolvedSource("gcr.io/new/image/path:v1.0.0")
-								want.SetAppliedImageConfigRefs(v1.ImageConfigRef{
+								want.Status.ResolvedPackage = "gcr.io/new/image/path:v1.0.0"
+								want.Status.SetAppliedImageConfigRefs(v1.ImageConfigRef{
 									Name:   "imageConfigName",
 									Reason: v1.ImageConfigReasonRewrite,
 								})
@@ -265,7 +265,7 @@ func TestReconcile(t *testing.T) {
 								p := o.(*v1.Configuration)
 								p.SetName("test")
 								p.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								p.SetActivationPolicy(&v1.AutomaticActivation)
+								p.Spec.RevisionActivationPolicy = &v1.AutomaticActivation
 								return nil
 							}),
 							MockList: test.NewMockListFn(kerrors.NewNotFound(schema.GroupResource{}, "")),
@@ -273,11 +273,11 @@ func TestReconcile(t *testing.T) {
 								want := &v1.Configuration{}
 								want.SetName("test")
 								want.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								want.SetCurrentRevision(revisionName)
-								want.SetActivationPolicy(&v1.AutomaticActivation)
+								want.Status.CurrentRevision = revisionName
+								want.Spec.RevisionActivationPolicy = &v1.AutomaticActivation
 								want.SetConditions(v1.Unhealthy().WithMessage("Package revision health is \"Unknown\""))
 								want.SetConditions(v1.Active())
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								if diff := cmp.Diff(want, o); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
 								}
@@ -320,8 +320,8 @@ func TestReconcile(t *testing.T) {
 								p := o.(*v1.Configuration)
 								p.SetName("test")
 								p.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								p.SetActivationPolicy(&v1.AutomaticActivation)
-								p.SetPackagePullPolicy(&pullAlways)
+								p.Spec.RevisionActivationPolicy = &v1.AutomaticActivation
+								p.Spec.PackagePullPolicy = &pullAlways
 								return nil
 							}),
 							MockList: test.NewMockListFn(kerrors.NewNotFound(schema.GroupResource{}, "")),
@@ -329,12 +329,12 @@ func TestReconcile(t *testing.T) {
 								want := &v1.Configuration{}
 								want.SetName("test")
 								want.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								want.SetCurrentRevision(revisionName)
-								want.SetActivationPolicy(&v1.AutomaticActivation)
-								want.SetPackagePullPolicy(&pullAlways)
+								want.Status.CurrentRevision = revisionName
+								want.Spec.RevisionActivationPolicy = &v1.AutomaticActivation
+								want.Spec.PackagePullPolicy = &pullAlways
 								want.SetConditions(v1.Unhealthy().WithMessage("Package revision health is \"Unknown\""))
 								want.SetConditions(v1.Active())
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								if diff := cmp.Diff(want, o); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
 								}
@@ -377,7 +377,7 @@ func TestReconcile(t *testing.T) {
 								p := o.(*v1.Configuration)
 								p.SetName("test")
 								p.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								p.SetActivationPolicy(&v1.ManualActivation)
+								p.Spec.RevisionActivationPolicy = &v1.ManualActivation
 								return nil
 							}),
 							MockList: test.NewMockListFn(kerrors.NewNotFound(schema.GroupResource{}, "")),
@@ -385,11 +385,11 @@ func TestReconcile(t *testing.T) {
 								want := &v1.Configuration{}
 								want.SetName("test")
 								want.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								want.SetActivationPolicy(&v1.ManualActivation)
-								want.SetCurrentRevision(revisionName)
+								want.Spec.RevisionActivationPolicy = &v1.ManualActivation
+								want.Status.CurrentRevision = revisionName
 								want.SetConditions(v1.Unhealthy().WithMessage("Package revision health is \"Unknown\""))
 								want.SetConditions(v1.Inactive().WithMessage("Package is inactive"))
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								if diff := cmp.Diff(want, o); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
 								}
@@ -442,8 +442,8 @@ func TestReconcile(t *testing.T) {
 									},
 								}
 								cr.SetConditions(v1.RevisionHealthy())
-								cr.SetDesiredState(v1.PackageRevisionActive)
-								cr.SetRevision(1)
+								cr.Spec.DesiredState = v1.PackageRevisionActive
+								cr.Spec.Revision = 1
 								c := v1.ConfigurationRevisionList{
 									Items: []v1.ConfigurationRevision{cr},
 								}
@@ -454,10 +454,10 @@ func TestReconcile(t *testing.T) {
 								want := &v1.Configuration{}
 								want.SetName("test")
 								want.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								want.SetCurrentRevision(revisionName)
+								want.Status.CurrentRevision = revisionName
 								want.SetConditions(v1.Healthy())
 								want.SetConditions(v1.Active())
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								if diff := cmp.Diff(want, o, test.EquateConditions()); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
 								}
@@ -511,8 +511,8 @@ func TestReconcile(t *testing.T) {
 								}
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
 								cr.SetConditions(v1.RevisionHealthy())
-								cr.SetDesiredState(v1.PackageRevisionInactive)
-								cr.SetRevision(1)
+								cr.Spec.DesiredState = v1.PackageRevisionInactive
+								cr.Spec.Revision = 1
 								c := v1.ConfigurationRevisionList{
 									Items: []v1.ConfigurationRevision{cr},
 								}
@@ -523,10 +523,10 @@ func TestReconcile(t *testing.T) {
 								want := &v1.Configuration{}
 								want.SetName("test")
 								want.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								want.SetCurrentRevision(revisionName)
+								want.Status.CurrentRevision = revisionName
 								want.SetConditions(v1.Healthy())
 								want.SetConditions(v1.Active())
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								if diff := cmp.Diff(want, o, test.EquateConditions()); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
 								}
@@ -545,9 +545,9 @@ func TestReconcile(t *testing.T) {
 								BlockOwnerDeletion: &trueVal,
 							}})
 							want.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
-							want.SetDesiredState(v1.PackageRevisionActive)
+							want.Spec.DesiredState = v1.PackageRevisionActive
 							want.SetConditions(v1.RevisionHealthy())
-							want.SetRevision(1)
+							want.Spec.Revision = 1
 							if diff := cmp.Diff(want, o, test.EquateConditions()); diff != "" {
 								t.Errorf("-want, +got:\n%s", diff)
 							}
@@ -596,9 +596,9 @@ func TestReconcile(t *testing.T) {
 									},
 								}
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
-								cr.SetRevision(1)
+								cr.Spec.Revision = 1
 								cr.SetConditions(v1.RevisionHealthy())
-								cr.SetDesiredState(v1.PackageRevisionInactive)
+								cr.Spec.DesiredState = v1.PackageRevisionInactive
 								c := v1.ConfigurationRevisionList{
 									Items: []v1.ConfigurationRevision{cr},
 								}
@@ -609,7 +609,7 @@ func TestReconcile(t *testing.T) {
 								want := &v1.Configuration{}
 								want.SetName("test")
 								want.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								want.SetCurrentRevision(revisionName)
+								want.Status.CurrentRevision = revisionName
 								want.SetConditions(v1.Healthy())
 								if diff := cmp.Diff(want, o, test.EquateConditions()); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
@@ -663,9 +663,9 @@ func TestReconcile(t *testing.T) {
 									},
 								}
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
-								cr.SetRevision(1)
+								cr.Spec.Revision = 1
 								cr.SetConditions(v1.RevisionUnhealthy().WithMessage("some message"))
-								cr.SetDesiredState(v1.PackageRevisionActive)
+								cr.Spec.DesiredState = v1.PackageRevisionActive
 								c := v1.ConfigurationRevisionList{
 									Items: []v1.ConfigurationRevision{cr},
 								}
@@ -676,10 +676,10 @@ func TestReconcile(t *testing.T) {
 								want := &v1.Configuration{}
 								want.SetName("test")
 								want.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								want.SetCurrentRevision(revisionName)
+								want.Status.CurrentRevision = revisionName
 								want.SetConditions(v1.Unhealthy().WithMessage("Package revision health is \"False\" with message: some message"))
 								want.SetConditions(v1.Active())
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								if diff := cmp.Diff(want, o, test.EquateConditions()); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
 								}
@@ -731,10 +731,10 @@ func TestReconcile(t *testing.T) {
 										Name: revisionName,
 									},
 								}
-								cr.SetRevision(3)
+								cr.Spec.Revision = 3
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
 								cr.SetConditions(v1.RevisionHealthy())
-								cr.SetDesiredState(v1.PackageRevisionInactive)
+								cr.Spec.DesiredState = v1.PackageRevisionInactive
 								c := v1.ConfigurationRevisionList{
 									Items: []v1.ConfigurationRevision{
 										cr,
@@ -763,10 +763,10 @@ func TestReconcile(t *testing.T) {
 								want := &v1.Configuration{}
 								want.SetName("test")
 								want.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								want.SetCurrentRevision(revisionName)
+								want.Status.CurrentRevision = revisionName
 								want.SetConditions(v1.Healthy())
 								want.SetConditions(v1.Active())
-								want.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+								want.Status.ResolvedPackage = "xpkg.crossplane.io/test:v1.0.0"
 								if diff := cmp.Diff(want, o, test.EquateConditions()); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
 								}
@@ -786,9 +786,9 @@ func TestReconcile(t *testing.T) {
 								BlockOwnerDeletion: &trueVal,
 							}})
 							want.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
-							want.SetDesiredState(v1.PackageRevisionActive)
+							want.Spec.DesiredState = v1.PackageRevisionActive
 							want.SetConditions(v1.RevisionHealthy())
-							want.SetRevision(3)
+							want.Spec.Revision = 3
 							if diff := cmp.Diff(want, o, test.EquateConditions()); diff != "" {
 								t.Errorf("-want, +got:\n%s", diff)
 							}
@@ -827,7 +827,7 @@ func TestReconcile(t *testing.T) {
 								p := o.(*v1.Configuration)
 								p.SetName("test")
 								p.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								p.SetRevisionHistoryLimit(&revHistory)
+								p.Spec.RevisionHistoryLimit = &revHistory
 								return nil
 							}),
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
@@ -837,10 +837,10 @@ func TestReconcile(t *testing.T) {
 										Name: revisionName,
 									},
 								}
-								cr.SetRevision(3)
+								cr.Spec.Revision = 3
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
 								cr.SetConditions(v1.RevisionHealthy())
-								cr.SetDesiredState(v1.PackageRevisionInactive)
+								cr.Spec.DesiredState = v1.PackageRevisionInactive
 								c := v1.ConfigurationRevisionList{
 									Items: []v1.ConfigurationRevision{
 										cr,
@@ -871,8 +871,8 @@ func TestReconcile(t *testing.T) {
 								want := &v1.Configuration{}
 								want.SetName("test")
 								want.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								want.SetCurrentRevision(revisionName)
-								want.SetRevisionHistoryLimit(&revHistory)
+								want.Status.CurrentRevision = revisionName
+								want.Spec.RevisionHistoryLimit = &revHistory
 								if diff := cmp.Diff(want, o, test.EquateConditions()); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
 								}
@@ -913,7 +913,7 @@ func TestReconcile(t *testing.T) {
 								p := o.(*v1.Configuration)
 								p.SetName("test")
 								p.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								p.SetActivationPolicy(&v1.AutomaticActivation)
+								p.Spec.RevisionActivationPolicy = &v1.AutomaticActivation
 								p.SetAnnotations(map[string]string{
 									meta.AnnotationKeyReconciliationPaused: "true",
 								})
@@ -926,7 +926,7 @@ func TestReconcile(t *testing.T) {
 									meta.AnnotationKeyReconciliationPaused: "true",
 								})
 								want.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								want.SetActivationPolicy(&v1.AutomaticActivation)
+								want.Spec.RevisionActivationPolicy = &v1.AutomaticActivation
 								want.SetConditions(xpv2.ReconcilePaused().WithMessage(reconcilePausedMsg))
 								if diff := cmp.Diff(want, o); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
@@ -967,7 +967,7 @@ func TestReconcile(t *testing.T) {
 								p := o.(*v1.Configuration)
 								p.SetName("test")
 								p.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								p.SetActivationPolicy(&v1.AutomaticActivation)
+								p.Spec.RevisionActivationPolicy = &v1.AutomaticActivation
 								p.SetConditions(xpv2.ReconcilePaused())
 								return nil
 							}),
@@ -976,7 +976,7 @@ func TestReconcile(t *testing.T) {
 								want := &v1.Configuration{}
 								want.SetName("test")
 								want.SetGroupVersionKind(v1.ConfigurationGroupVersionKind)
-								want.SetActivationPolicy(&v1.AutomaticActivation)
+								want.Spec.RevisionActivationPolicy = &v1.AutomaticActivation
 								want.Status.Conditions = []xpv2.Condition{}
 								if diff := cmp.Diff(want, o); diff != "" {
 									t.Errorf("-want, +got:\n%s", diff)
@@ -1181,16 +1181,16 @@ func TestReconcileIgnoresUncontrolledFunctionRevisions(t *testing.T) {
 						},
 					}
 					managed.SetConditions(v1.RevisionHealthy(), v1.RuntimeHealthy())
-					managed.SetDesiredState(v1.PackageRevisionActive)
-					managed.SetRevision(1)
+					managed.Spec.DesiredState = v1.PackageRevisionActive
+					managed.Spec.Revision = 1
 
 					external := v1.FunctionRevision{
 						ObjectMeta: metav1.ObjectMeta{
 							Name: "test-external",
 						},
 					}
-					external.SetDesiredState(v1.PackageRevisionActive)
-					external.SetRevision(1)
+					external.Spec.DesiredState = v1.PackageRevisionActive
+					external.Spec.Revision = 1
 
 					o.(*v1.FunctionRevisionList).Items = []v1.FunctionRevision{managed, external}
 					return nil

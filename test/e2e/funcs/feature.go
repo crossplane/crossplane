@@ -1392,7 +1392,7 @@ func PackageRevisionObjects(ctx context.Context, c *envconf.Config, list pkgv1.P
 		objs = append(objs, rev)
 		owner[rev.GetUID()] = true
 
-		for _, ref := range rev.GetObjects() {
+		for _, ref := range rev.GetPackageRevisionStatus().ObjectRefs {
 			u := &unstructured.Unstructured{}
 			u.SetAPIVersion(ref.APIVersion)
 			u.SetKind(ref.Kind)

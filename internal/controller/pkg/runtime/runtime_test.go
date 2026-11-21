@@ -854,7 +854,7 @@ func TestAwaitingActivation(t *testing.T) {
 
 	safeStartRevision := func() *v1.ProviderRevision {
 		pr := &v1.ProviderRevision{}
-		pr.SetCapabilities([]string{pkgmetav1.ProviderCapabilitySafeStart})
+		pr.Status.Capabilities = []string{pkgmetav1.ProviderCapabilitySafeStart}
 		return pr
 	}
 
@@ -1059,7 +1059,7 @@ func TestImageConfigPullSecrets(t *testing.T) {
 
 	withRefs := func(refs ...v1.ImageConfigRef) *v1.ProviderRevision {
 		pr := &v1.ProviderRevision{}
-		pr.SetAppliedImageConfigRefs(refs...)
+		pr.Status.SetAppliedImageConfigRefs(refs...)
 		return pr
 	}
 

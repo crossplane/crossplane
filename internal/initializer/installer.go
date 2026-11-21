@@ -67,7 +67,7 @@ func (pi *PackageInstaller) Run(ctx context.Context, kube client.Client) error {
 
 	pMap := make(map[string]string, len(pl.Items))
 	for _, p := range pl.Items {
-		ref, err := name.ParseReference(p.GetSource(), name.WithDefaultRegistry(""))
+		ref, err := name.ParseReference(p.Spec.Package, name.WithDefaultRegistry(""))
 		if err != nil {
 			// NOTE(hasheddan): we skip package sources that are not have valid
 			// references because we cannot make assumptions about their
@@ -87,7 +87,7 @@ func (pi *PackageInstaller) Run(ctx context.Context, kube client.Client) error {
 
 	cMap := make(map[string]string, len(cl.Items))
 	for _, c := range cl.Items {
-		ref, err := name.ParseReference(c.GetSource(), name.WithDefaultRegistry(""))
+		ref, err := name.ParseReference(c.Spec.Package, name.WithDefaultRegistry(""))
 		if err != nil {
 			continue
 		}
@@ -102,7 +102,7 @@ func (pi *PackageInstaller) Run(ctx context.Context, kube client.Client) error {
 
 	fMap := make(map[string]string, len(fl.Items))
 	for _, f := range fl.Items {
-		ref, err := name.ParseReference(f.GetSource(), name.WithDefaultRegistry(""))
+		ref, err := name.ParseReference(f.Spec.Package, name.WithDefaultRegistry(""))
 		if err != nil {
 			continue
 		}
@@ -165,7 +165,7 @@ func buildPack(pack v1.Package, img string, pkgMap map[string]string) error {
 	}
 
 	pack.SetName(objName)
-	pack.SetSource(ref.String())
+	pack.GetPackageSpec().Package = ref.String()
 
 	return nil
 }

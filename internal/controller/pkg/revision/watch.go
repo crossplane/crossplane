@@ -85,7 +85,7 @@ func EnqueuePackageRevisionsForImageConfig(kube client.Client, l v1.PackageRevis
 
 		for _, rev := range rl.GetRevisions() {
 			for _, m := range ic.Spec.MatchImages {
-				if strings.HasPrefix(rev.GetSource(), m.Prefix) || strings.HasPrefix(rev.GetResolvedSource(), m.Prefix) {
+				if strings.HasPrefix(rev.GetPackageRevisionSpec().Package, m.Prefix) || strings.HasPrefix(rev.GetPackageRevisionStatus().ResolvedPackage, m.Prefix) {
 					log.Debug("Enqueuing for image config",
 						"revision-type", fmt.Sprintf("%T", rev),
 						"revision-name", rev.GetName(),

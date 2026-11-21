@@ -82,7 +82,7 @@ func NewPackageDependencyManager(c client.Client, nd dag.NewDAGFn, pkgType schem
 // Resolve resolves package dependencies.
 func (m *PackageDependencyManager) Resolve(ctx context.Context, meta pkgmetav1.Pkg, pr v1.PackageRevision) (found, installed, invalid int, err error) { //nolint:gocognit // TODO(negz): Can this be refactored for less complexity?
 	// If we are inactive, we don't need to resolve dependencies.
-	if pr.GetDesiredState() == v1.PackageRevisionInactive {
+	if pr.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionInactive {
 		return 0, 0, 0, nil
 	}
 
@@ -129,7 +129,7 @@ func (m *PackageDependencyManager) Resolve(ctx context.Context, meta pkgmetav1.P
 		return found, installed, invalid, errors.Wrap(err, errGetOrCreateLock)
 	}
 
-	prRef, err := name.ParseReference(pr.GetSource(), name.StrictValidation)
+	prRef, err := name.ParseReference(pr.GetPackageRevisionSpec().Package, name.StrictValidation)
 	if err != nil {
 		return found, installed, invalid, err
 	}

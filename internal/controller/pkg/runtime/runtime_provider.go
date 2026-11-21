@@ -91,7 +91,7 @@ func NewProviderHooks(c client.Client, namespace, coreServiceAccount string, m D
 
 // Pre performs operations meant to happen before establishing objects.
 func (h *ProviderHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig) error {
-	if pr.GetDesiredState() != v1.PackageRevisionActive {
+	if pr.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
 		return nil
 	}
 
@@ -104,8 +104,8 @@ func (h *ProviderHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntim
 		return errors.Wrap(err, errMigrateProviderDeployment)
 	}
 
-	pr.SetObservedTLSServerSecretName(pr.GetTLSServerSecretName())
-	pr.SetObservedTLSClientSecretName(pr.GetTLSClientSecretName())
+	pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName = pr.GetPackageRevisionRuntimeSpec().TLSServerSecretName
+	pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName = pr.GetPackageRevisionRuntimeSpec().TLSClientSecretName
 
 	// Ensure Prerequisites
 	// Note(turkenh): We need certificates have generated when we get to the
@@ -149,7 +149,7 @@ func (h *ProviderHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntim
 
 // Post performs operations meant to happen after establishing objects.
 func (h *ProviderHooks) Post(ctx context.Context, pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig) error {
-	if pr.GetDesiredState() != v1.PackageRevisionActive {
+	if pr.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
 		return nil
 	}
 
@@ -173,7 +173,7 @@ func (h *ProviderHooks) Post(ctx context.Context, pr v1.PackageRevisionWithRunti
 	sa := h.serviceAccount(pr, rc, saPullSecrets)
 
 	// Determine the provider's image.
-	image, err := name.ParseReference(pr.GetResolvedSource(), name.StrictValidation)
+	image, err := name.ParseReference(pr.GetPackageRevisionStatus().ResolvedPackage, name.StrictValidation)
 	if err != nil {
 		return errors.Wrap(err, errParseProviderImage)
 	}
@@ -270,7 +270,7 @@ func (h *ProviderHooks) serviceAccount(pr v1.PackageRevisionWithRuntime, rc *v1b
 		// Overrides that we are opinionated about.
 		ServiceAccountWithNamespace(h.namespace),
 		ServiceAccountWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		ServiceAccountWithAdditionalPullSecrets(append(pr.GetPackagePullSecrets(), pullSecrets...)),
+		ServiceAccountWithAdditionalPullSecrets(append(pr.GetPackageRevisionSpec().PackagePullSecrets, pullSecrets...)),
 	} {
 		o(sa)
 	}
@@ -313,7 +313,7 @@ func (h *ProviderHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1
 		DeploymentWithNamespace(h.namespace),
 		DeploymentWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
 		DeploymentWithSelectors(h.podSelectors(pr)),
-		DeploymentWithImagePullSecrets(pr.GetPackagePullSecrets()),
+		DeploymentWithImagePullSecrets(pr.GetPackageRevisionSpec().PackagePullSecrets),
 		DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
 			{
 				Name:          MetricsPortName,
@@ -335,18 +335,18 @@ func (h *ProviderHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1
 		overrides = append(overrides, DeploymentWithAdditionalPullSecret(corev1.LocalObjectReference{Name: s}))
 	}
 
-	if pr.GetPackagePullPolicy() != nil {
+	if pr.GetPackageRevisionSpec().PackagePullPolicy != nil {
 		// If the package pull policy is set, it will override the default
 		// or whatever is set in the runtime config.
-		overrides = append(overrides, DeploymentRuntimeWithImagePullPolicy(*pr.GetPackagePullPolicy()))
+		overrides = append(overrides, DeploymentRuntimeWithImagePullPolicy(*pr.GetPackageRevisionSpec().PackagePullPolicy))
 	}
 
-	if pr.GetObservedTLSClientSecretName() != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSClientSecret(*pr.GetObservedTLSClientSecretName()))
+	if pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName != nil {
+		overrides = append(overrides, DeploymentRuntimeWithTLSClientSecret(*pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName))
 	}
 
-	if pr.GetObservedTLSServerSecretName() != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSServerSecret(*pr.GetObservedTLSServerSecretName()))
+	if pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName != nil {
+		overrides = append(overrides, DeploymentRuntimeWithTLSServerSecret(*pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName))
 	}
 
 	// Provider specific overrides. They go last so that they win.
@@ -394,7 +394,7 @@ func (h *ProviderHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1
 		DeploymentRuntimeWithOptionalImage(image),
 	)
 
-	if pr.GetObservedTLSServerSecretName() != nil {
+	if pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName != nil {
 		overrides = append(overrides, DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
 			{
 				Name:          WebhookPortName,
@@ -465,7 +465,7 @@ func (h *ProviderHooks) service(pr v1.PackageRevisionWithRuntime, rc *v1beta1.De
 // tlsClientSecret builds the Secret holding a provider revision's TLS client
 // certificate. It returns nil until the package manager has named the secret.
 func (h *ProviderHooks) tlsClientSecret(pr v1.PackageRevisionWithRuntime) *corev1.Secret {
-	if pr.GetObservedTLSClientSecretName() == nil {
+	if pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName == nil {
 		return nil
 	}
 
@@ -475,7 +475,7 @@ func (h *ProviderHooks) tlsClientSecret(pr v1.PackageRevisionWithRuntime) *corev
 			Kind:       "Secret",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            *pr.GetObservedTLSClientSecretName(),
+			Name:            *pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName,
 			Namespace:       h.namespace,
 			OwnerReferences: []metav1.OwnerReference{h.owner(pr)},
 		},
@@ -485,7 +485,7 @@ func (h *ProviderHooks) tlsClientSecret(pr v1.PackageRevisionWithRuntime) *corev
 // tlsServerSecret builds the Secret holding a provider revision's TLS server
 // certificate. It returns nil until the package manager has named the secret.
 func (h *ProviderHooks) tlsServerSecret(pr v1.PackageRevisionWithRuntime) *corev1.Secret {
-	if pr.GetObservedTLSServerSecretName() == nil {
+	if pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName == nil {
 		return nil
 	}
 
@@ -495,7 +495,7 @@ func (h *ProviderHooks) tlsServerSecret(pr v1.PackageRevisionWithRuntime) *corev
 			Kind:       "Secret",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            *pr.GetObservedTLSServerSecretName(),
+			Name:            *pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName,
 			Namespace:       h.namespace,
 			OwnerReferences: []metav1.OwnerReference{h.owner(pr)},
 		},
@@ -520,7 +520,7 @@ func (h *ProviderHooks) packageName(pr v1.PackageRevisionWithRuntime) string {
 // ownedMRDs returns the ManagedResourceDefinitions controlled by pr. It returns
 // nil without listing if pr does not have the safe-start capability.
 func (h *ProviderHooks) ownedMRDs(ctx context.Context, pr v1.PackageRevisionWithRuntime) ([]extv1alpha1.ManagedResourceDefinition, error) {
-	if !pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetCapabilities(), pkgmetav1.ProviderCapabilitySafeStart) {
+	if !pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetPackageRevisionStatus().Capabilities, pkgmetav1.ProviderCapabilitySafeStart) {
 		return nil, nil
 	}
 
@@ -545,7 +545,7 @@ func (h *ProviderHooks) ownedMRDs(ctx context.Context, pr v1.PackageRevisionWith
 // ManagedResourceDefinition, none of which is active. Its runtime is scaled to
 // zero until the first one is activated.
 func awaitingActivation(pr v1.PackageRevisionWithRuntime, mrds []extv1alpha1.ManagedResourceDefinition) bool {
-	if !pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetCapabilities(), pkgmetav1.ProviderCapabilitySafeStart) {
+	if !pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetPackageRevisionStatus().Capabilities, pkgmetav1.ProviderCapabilitySafeStart) {
 		return false
 	}
 

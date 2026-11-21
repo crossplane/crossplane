@@ -961,7 +961,7 @@ func TestOwnedMRDs(t *testing.T) {
 	errBoom := errors.New("boom")
 
 	owner := &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{UID: "owner-uid"}}
-	owner.SetCapabilities([]string{pkgmetav1.ProviderCapabilitySafeStart})
+	owner.Status.Capabilities = []string{pkgmetav1.ProviderCapabilitySafeStart}
 
 	mrd := func(name string, controller types.UID) extv1alpha1.ManagedResourceDefinition {
 		return extv1alpha1.ManagedResourceDefinition{

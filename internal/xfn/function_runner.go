@@ -191,7 +191,7 @@ func (r *PackagedFunctionRunner) getClientConn(ctx context.Context, rev string) 
 		return nil, errors.Wrap(err, errGetFunctionRevision)
 	}
 
-	if active.GetDesiredState() != pkgv1.PackageRevisionActive {
+	if active.Spec.DesiredState != pkgv1.PackageRevisionActive {
 		return nil, errors.Errorf(errFmtInactiveRevision, rev)
 	}
 

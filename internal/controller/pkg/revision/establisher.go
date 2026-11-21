@@ -153,7 +153,7 @@ func (e *APIEstablisher) ReleaseObjects(ctx context.Context, parent v1.PackageRe
 	// referenced resources available and rebuilding the status.
 	// In the next reconciliation loop, and we will be able to remove the
 	// control/ownership of the objects using the new status.
-	allObjs := parent.GetObjects()
+	allObjs := parent.GetPackageRevisionStatus().ObjectRefs
 	if len(allObjs) == 0 {
 		return nil
 	}
@@ -214,7 +214,7 @@ func (e *APIEstablisher) ReleaseObjects(ctx context.Context, parent v1.PackageRe
 }
 
 func (e *APIEstablisher) addLabels(objs []runtime.Object, parent v1.PackageRevision) error {
-	commonLabels := parent.GetCommonLabels()
+	commonLabels := parent.GetPackageRevisionSpec().CommonLabels
 
 	for _, obj := range objs {
 		// convert to resource.Object to be able to access metadata
@@ -235,7 +235,7 @@ func (e *APIEstablisher) addLabels(objs []runtime.Object, parent v1.PackageRevis
 }
 
 func (e *APIEstablisher) addAnnotations(objs []runtime.Object, parent v1.PackageRevision) error {
-	commonAnnotations := parent.GetCommonAnnotations()
+	commonAnnotations := parent.GetPackageRevisionSpec().CommonAnnotations
 
 	for _, obj := range objs {
 		// convert to resource.Object to be able to access metadata
@@ -442,7 +442,7 @@ func (e *APIEstablisher) enrichControlledResource(res runtime.Object, webhookTLS
 // getWebhookTLSCert returns the TLS certificate of the webhook server if the
 // revision has a TLS server secret name.
 func (e *APIEstablisher) getWebhookTLSCert(ctx context.Context, parentWithRuntime v1.PackageRevisionWithRuntime) (webhookTLSCert []byte, err error) {
-	tlsServerSecretName := parentWithRuntime.GetObservedTLSServerSecretName()
+	tlsServerSecretName := parentWithRuntime.GetPackageRevisionRuntimeStatus().TLSServerSecretName
 	if tlsServerSecretName == nil {
 		return nil, errors.New(errWebhookSecretNotPresent)
 	}
@@ -675,7 +675,7 @@ func (e *APIEstablisher) controlledByReplacedRevision(ctx context.Context, c met
 	// revision should keep control of its objects, and taking it from one would
 	// let a stale reconcile of a revision that was just deactivated take control
 	// back from the revision that replaced it, and flap between the two.
-	return rev.GetDesiredState() == v1.PackageRevisionInactive, nil
+	return rev.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionInactive, nil
 }
 
 func (e *APIEstablisher) merge(_ context.Context, c, d resource.Object) error {

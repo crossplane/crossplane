@@ -253,7 +253,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// Deactivate revision if it is inactive.
-	if pr.GetDesiredState() == v1.PackageRevisionInactive {
+	if pr.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionInactive {
 		if err := r.runtimeHook.Deactivate(ctx, pr, drc); err != nil {
 			if kerrors.IsConflict(err) {
 				return reconcile.Result{Requeue: true}, nil
@@ -330,15 +330,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 // runtimeConfig returns the DeploymentRuntimeConfig for the supplied revision.
 func (r *Reconciler) runtimeConfig(ctx context.Context, pwr v1.PackageRevisionWithRuntime) (*v1beta1.DeploymentRuntimeConfig, error) {
-	drcRef := pwr.GetRuntimeConfigRef()
+	drcRef := pwr.GetPackageRevisionRuntimeSpec().RuntimeConfigReference
 	if drcRef == nil {
 		return nil, errors.New(errNoRuntimeConfig)
 	}
 
 	// Find any ImageConfigs that override the runtime config.
-	configName, runtimeConfig, err := r.pkgConfig.RuntimeConfigFor(ctx, pwr.GetResolvedSource())
+	configName, runtimeConfig, err := r.pkgConfig.RuntimeConfigFor(ctx, pwr.GetPackageRevisionStatus().ResolvedPackage)
 	if err != nil {
-		err = errors.Wrapf(err, "failed to look up runtime ImageConfig for %s", pwr.GetResolvedSource())
+		err = errors.Wrapf(err, "failed to look up runtime ImageConfig for %s", pwr.GetPackageRevisionStatus().ResolvedPackage)
 		r.conditions.For(pwr).MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 		r.record.Event(pwr, event.Warning(reasonImageConfig, err))
 
@@ -352,12 +352,12 @@ func (r *Reconciler) runtimeConfig(ctx context.Context, pwr v1.PackageRevisionWi
 			Name:       runtimeConfig.ConfigReference.Name,
 		}
 
-		pwr.SetAppliedImageConfigRefs(v1.ImageConfigRef{
+		pwr.GetPackageRevisionStatus().SetAppliedImageConfigRefs(v1.ImageConfigRef{
 			Name:   configName,
 			Reason: v1.ImageConfigReasonRuntime,
 		})
 	} else {
-		pwr.ClearAppliedImageConfigRef(v1.ImageConfigReasonRuntime)
+		pwr.GetPackageRevisionStatus().ClearAppliedImageConfigRef(v1.ImageConfigReasonRuntime)
 	}
 
 	if drcRef.Kind != nil && drcRef.APIVersion != nil &&

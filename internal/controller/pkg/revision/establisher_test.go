@@ -1229,7 +1229,7 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 			pr.SetName(key.Name)
 			pr.SetUID(uid)
 			pr.SetLabels(map[string]string{v1.LabelParentPackage: pkg})
-			pr.SetDesiredState(state)
+			pr.Spec.DesiredState = state
 
 			return nil
 		}

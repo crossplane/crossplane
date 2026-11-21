@@ -94,7 +94,7 @@ func TestPackageCRDMigration(t *testing.T) {
 			if kerrors.IsConflict(err) {
 				return false, nil
 			}
-			pr.SetObjects(refs)
+			pr.Status.ObjectRefs = refs
 			return err == nil, err
 		}); err != nil {
 			t.Fatal(err)

@@ -29,6 +29,16 @@ var (
 )
 
 var (
+	_ PackageWithRuntime = &Provider{}
+	_ PackageWithRuntime = &Function{}
+)
+
+var (
+	_ PackageRevisionWithRuntime = &ProviderRevision{}
+	_ PackageRevisionWithRuntime = &FunctionRevision{}
+)
+
+var (
 	_ PackageRevisionList = &ProviderRevisionList{}
 	_ PackageRevisionList = &ConfigurationRevisionList{}
 	_ PackageRevisionList = &FunctionRevisionList{}

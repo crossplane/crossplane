@@ -166,7 +166,7 @@ func PackagesHaveDistinctRepositories(list pkgv1.PackageList) Invariant {
 		installedBy := map[string]string{}
 
 		for _, p := range list.GetPackages() {
-			ref, err := name.ParseReference(p.GetSource())
+			ref, err := name.ParseReference(p.GetPackageSpec().Package)
 			if err != nil {
 				// A Function whose revisions are managed externally has no
 				// source.

@@ -78,7 +78,7 @@ func ActiveFunctionRevision(ctx context.Context, c client.Reader, fnName string)
 	var newest, healthy *pkgv1.FunctionRevision
 	for i := range l.Items {
 		rev := &l.Items[i]
-		if rev.GetDesiredState() != pkgv1.PackageRevisionActive {
+		if rev.Spec.DesiredState != pkgv1.PackageRevisionActive {
 			continue
 		}
 
@@ -86,7 +86,7 @@ func ActiveFunctionRevision(ctx context.Context, c client.Reader, fnName string)
 			continue
 		}
 
-		if newest == nil || rev.GetRevision() > newest.GetRevision() {
+		if newest == nil || rev.Spec.Revision > newest.Spec.Revision {
 			newest = rev
 		}
 
@@ -94,7 +94,7 @@ func ActiveFunctionRevision(ctx context.Context, c client.Reader, fnName string)
 			continue
 		}
 
-		if healthy == nil || rev.GetRevision() > healthy.GetRevision() {
+		if healthy == nil || rev.Spec.Revision > healthy.Spec.Revision {
 			healthy = rev
 		}
 	}
@@ -125,7 +125,7 @@ func ExternalFunctionRevision(ctx context.Context, c client.Reader, pkg string) 
 		return "", errors.Wrap(err, errGetFunctionRevision)
 	}
 
-	if rev.GetDesiredState() != pkgv1.PackageRevisionActive {
+	if rev.Spec.DesiredState != pkgv1.PackageRevisionActive {
 		return "", errors.Errorf(errFmtNoExternalFunctionRevision, pkg)
 	}
 

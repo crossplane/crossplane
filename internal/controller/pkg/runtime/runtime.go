@@ -246,7 +246,7 @@ func corePullSecrets(ctx context.Context, c client.Client, namespace, name strin
 // applied to the supplied revision, if any. It reads the applied config from
 // the revision's status, so the secret doesn't have to be resolved again.
 func imageConfigPullSecrets(ctx context.Context, c client.Client, pr v1.PackageRevisionWithRuntime) ([]string, error) {
-	for _, icr := range pr.GetAppliedImageConfigRefs() {
+	for _, icr := range pr.GetPackageRevisionStatus().AppliedImageConfigRefs {
 		if icr.Reason != v1.ImageConfigReasonSetPullSecret {
 			continue
 		}

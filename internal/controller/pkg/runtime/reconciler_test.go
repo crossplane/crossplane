@@ -150,7 +150,7 @@ func TestReconcile(t *testing.T) {
 						MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 							pr := o.(*v1.ProviderRevision)
 							pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							pr.SetDesiredState(v1.PackageRevisionActive)
+							pr.Spec.DesiredState = v1.PackageRevisionActive
 							pr.SetAnnotations(map[string]string{
 								meta.AnnotationKeyReconciliationPaused: "true",
 							})
@@ -178,7 +178,7 @@ func TestReconcile(t *testing.T) {
 						MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 							pr := o.(*v1.ProviderRevision)
 							pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							pr.SetDesiredState(v1.PackageRevisionActive)
+							pr.Spec.DesiredState = v1.PackageRevisionActive
 							pr.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
 							return nil
 						}),
@@ -205,9 +205,9 @@ func TestReconcile(t *testing.T) {
 							switch obj := o.(type) {
 							case *v1.ProviderRevision:
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								obj.SetDesiredState(v1.PackageRevisionActive)
+								obj.Spec.DesiredState = v1.PackageRevisionActive
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+								obj.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 								return nil
 							case *corev1.ServiceAccount:
 								obj.Name = crossplaneName
@@ -219,9 +219,9 @@ func TestReconcile(t *testing.T) {
 						MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 							want := &v1.ProviderRevision{}
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							want.SetDesiredState(v1.PackageRevisionActive)
+							want.Spec.DesiredState = v1.PackageRevisionActive
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+							want.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 							want.SetConditions(v1.RuntimeUnhealthy().WithMessage("pre establish runtime hook failed for package: boom"))
 
 							if diff := cmp.Diff(want, o); diff != "" {
@@ -256,9 +256,9 @@ func TestReconcile(t *testing.T) {
 							switch obj := o.(type) {
 							case *v1.ProviderRevision:
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								obj.SetDesiredState(v1.PackageRevisionActive)
+								obj.Spec.DesiredState = v1.PackageRevisionActive
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+								obj.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 								// No installed condition
 								return nil
 							case *corev1.ServiceAccount:
@@ -271,9 +271,9 @@ func TestReconcile(t *testing.T) {
 						MockStatusUpdate: test.NewMockSubResourceUpdateFn(errors.New("cannot update package revision status"), func(o client.Object) error {
 							want := &v1.ProviderRevision{}
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							want.SetDesiredState(v1.PackageRevisionActive)
+							want.Spec.DesiredState = v1.PackageRevisionActive
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+							want.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 							want.SetConditions(v1.RuntimeUnhealthy().WithMessage("Package revision is not healthy yet"))
 
 							if diff := cmp.Diff(want, o); diff != "" {
@@ -308,9 +308,9 @@ func TestReconcile(t *testing.T) {
 							switch obj := o.(type) {
 							case *v1.ProviderRevision:
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								obj.SetDesiredState(v1.PackageRevisionActive)
+								obj.Spec.DesiredState = v1.PackageRevisionActive
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+								obj.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 								obj.SetConditions(v1.RevisionHealthy())
 								return nil
 							case *corev1.ServiceAccount:
@@ -323,9 +323,9 @@ func TestReconcile(t *testing.T) {
 						MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 							want := &v1.ProviderRevision{}
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							want.SetDesiredState(v1.PackageRevisionActive)
+							want.Spec.DesiredState = v1.PackageRevisionActive
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+							want.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 							want.SetConditions(v1.RevisionHealthy())
 							want.SetConditions(v1.RuntimeUnhealthy().WithMessage("post establish runtime hook failed for package: boom"))
 
@@ -364,9 +364,9 @@ func TestReconcile(t *testing.T) {
 							switch obj := o.(type) {
 							case *v1.ProviderRevision:
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								obj.SetDesiredState(v1.PackageRevisionInactive)
+								obj.Spec.DesiredState = v1.PackageRevisionInactive
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+								obj.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 								return nil
 							case *corev1.ServiceAccount:
 								obj.Name = crossplaneName
@@ -378,9 +378,9 @@ func TestReconcile(t *testing.T) {
 						MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 							want := &v1.ProviderRevision{}
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							want.SetDesiredState(v1.PackageRevisionInactive)
+							want.Spec.DesiredState = v1.PackageRevisionInactive
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+							want.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 							want.SetConditions(v1.RuntimeUnhealthy().WithMessage("deactivation runtime hook failed for package: boom"))
 
 							if diff := cmp.Diff(want, o); diff != "" {
@@ -415,9 +415,9 @@ func TestReconcile(t *testing.T) {
 							switch obj := o.(type) {
 							case *v1.ProviderRevision:
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								obj.SetDesiredState(v1.PackageRevisionInactive)
+								obj.Spec.DesiredState = v1.PackageRevisionInactive
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+								obj.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 								return nil
 							case *corev1.ServiceAccount:
 								obj.Name = crossplaneName
@@ -452,7 +452,7 @@ func TestReconcile(t *testing.T) {
 						MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 							pr := o.(*v1.ProviderRevision)
 							pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							pr.SetDesiredState(v1.PackageRevisionActive)
+							pr.Spec.DesiredState = v1.PackageRevisionActive
 							pr.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
 							// No runtime config reference
 							return nil
@@ -460,7 +460,7 @@ func TestReconcile(t *testing.T) {
 						MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 							want := &v1.ProviderRevision{}
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							want.SetDesiredState(v1.PackageRevisionActive)
+							want.Spec.DesiredState = v1.PackageRevisionActive
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
 							want.SetConditions(v1.RuntimeUnhealthy().WithMessage("cannot resolve deployment runtime config for package: no deployment runtime config set"))
 
@@ -490,19 +490,19 @@ func TestReconcile(t *testing.T) {
 						MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
 							obj := o.(*v1.ProviderRevision)
 							obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							obj.SetDesiredState(v1.PackageRevisionActive)
+							obj.Spec.DesiredState = v1.PackageRevisionActive
 							obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-							obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
-							obj.SetResolvedSource("example.com/provider:v1.0.0")
+							obj.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
+							obj.Status.ResolvedPackage = "example.com/provider:v1.0.0"
 							return nil
 						}),
 						MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 							want := &v1.ProviderRevision{}
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							want.SetDesiredState(v1.PackageRevisionActive)
+							want.Spec.DesiredState = v1.PackageRevisionActive
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
-							want.SetResolvedSource("example.com/provider:v1.0.0")
+							want.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
+							want.Status.ResolvedPackage = "example.com/provider:v1.0.0"
 							want.SetConditions(v1.RuntimeUnhealthy().WithMessage("cannot resolve deployment runtime config for package: failed to look up runtime ImageConfig for example.com/provider:v1.0.0: boom"))
 
 							if diff := cmp.Diff(want, o); diff != "" {
@@ -535,9 +535,9 @@ func TestReconcile(t *testing.T) {
 							switch obj := o.(type) {
 							case *v1.ProviderRevision:
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								obj.SetDesiredState(v1.PackageRevisionActive)
+								obj.Spec.DesiredState = v1.PackageRevisionActive
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "test-runtime-config"})
+								obj.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "test-runtime-config"}
 								return nil
 							case *v1beta1.DeploymentRuntimeConfig:
 								return errors.New("runtime config not found")
@@ -547,9 +547,9 @@ func TestReconcile(t *testing.T) {
 						MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 							want := &v1.ProviderRevision{}
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							want.SetDesiredState(v1.PackageRevisionActive)
+							want.Spec.DesiredState = v1.PackageRevisionActive
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "test-runtime-config"})
+							want.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "test-runtime-config"}
 							want.SetConditions(v1.RuntimeUnhealthy().WithMessage("cannot resolve deployment runtime config for package: cannot get referenced deployment runtime config: runtime config not found"))
 
 							if diff := cmp.Diff(want, o); diff != "" {
@@ -582,11 +582,11 @@ func TestReconcile(t *testing.T) {
 							switch obj := o.(type) {
 							case *v1.ProviderRevision:
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								obj.SetDesiredState(v1.PackageRevisionActive)
+								obj.Spec.DesiredState = v1.PackageRevisionActive
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+								obj.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 								obj.SetConditions(v1.RevisionHealthy())
-								obj.SetAppliedImageConfigRefs(v1.ImageConfigRef{
+								obj.Status.SetAppliedImageConfigRefs(v1.ImageConfigRef{
 									Name:   "test-image-config",
 									Reason: v1.ImageConfigReasonSetPullSecret,
 								})
@@ -612,11 +612,11 @@ func TestReconcile(t *testing.T) {
 						MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 							want := &v1.ProviderRevision{}
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							want.SetDesiredState(v1.PackageRevisionActive)
+							want.Spec.DesiredState = v1.PackageRevisionActive
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+							want.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 							want.SetConditions(v1.RevisionHealthy())
-							want.SetAppliedImageConfigRefs(v1.ImageConfigRef{
+							want.Status.SetAppliedImageConfigRefs(v1.ImageConfigRef{
 								Name:   "test-image-config",
 								Reason: v1.ImageConfigReasonSetPullSecret,
 							})
@@ -696,11 +696,11 @@ func TestReconcile(t *testing.T) {
 							switch obj := o.(type) {
 							case *v1.ProviderRevision:
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								obj.SetDesiredState(v1.PackageRevisionActive)
+								obj.Spec.DesiredState = v1.PackageRevisionActive
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
 								obj.SetConditions(v1.RevisionHealthy())
-								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default-runtime-config"})
-								obj.SetResolvedSource("example.com/test-provider:v1.0.0")
+								obj.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default-runtime-config"}
+								obj.Status.ResolvedPackage = "example.com/test-provider:v1.0.0"
 								return nil
 							case *corev1.ServiceAccount:
 								obj.Name = crossplaneName
@@ -720,12 +720,12 @@ func TestReconcile(t *testing.T) {
 						MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 							want := &v1.ProviderRevision{}
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							want.SetDesiredState(v1.PackageRevisionActive)
+							want.Spec.DesiredState = v1.PackageRevisionActive
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
 							want.SetConditions(v1.RevisionHealthy())
-							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default-runtime-config"})
-							want.SetResolvedSource("example.com/test-provider:v1.0.0")
-							want.SetAppliedImageConfigRefs(v1.ImageConfigRef{
+							want.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default-runtime-config"}
+							want.Status.ResolvedPackage = "example.com/test-provider:v1.0.0"
+							want.Status.SetAppliedImageConfigRefs(v1.ImageConfigRef{
 								Name:   "test-image-config",
 								Reason: v1.ImageConfigReasonRuntime,
 							})
@@ -787,9 +787,9 @@ func TestReconcile(t *testing.T) {
 							switch obj := o.(type) {
 							case *v1.ProviderRevision:
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								obj.SetDesiredState(v1.PackageRevisionInactive)
+								obj.Spec.DesiredState = v1.PackageRevisionInactive
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+								obj.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 								// set a previous RuntimeUnhealthy condition on the object, so we
 								// know the later status update clears it back to healthy
 								obj.SetConditions(v1.RuntimeUnhealthy().WithMessage("deactivation runtime hook failed for package: boom"))
@@ -804,9 +804,9 @@ func TestReconcile(t *testing.T) {
 						MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(o client.Object) error {
 							want := &v1.ProviderRevision{}
 							want.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-							want.SetDesiredState(v1.PackageRevisionInactive)
+							want.Spec.DesiredState = v1.PackageRevisionInactive
 							want.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-							want.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+							want.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 							want.SetConditions(v1.RuntimeHealthy())
 
 							if diff := cmp.Diff(want, o); diff != "" {
@@ -841,9 +841,9 @@ func TestReconcile(t *testing.T) {
 							switch obj := o.(type) {
 							case *v1.ProviderRevision:
 								obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
-								obj.SetDesiredState(v1.PackageRevisionInactive)
+								obj.Spec.DesiredState = v1.PackageRevisionInactive
 								obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-								obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+								obj.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 								return nil
 							case *corev1.ServiceAccount:
 								obj.Name = crossplaneName
@@ -897,9 +897,9 @@ const runtimeActivationUID = "12345678-1234-1234-1234-123456789012"
 func setRuntimeActivationRevision(obj *v1.ProviderRevision, capabilities ...string) {
 	obj.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 	obj.SetUID(runtimeActivationUID)
-	obj.SetDesiredState(v1.PackageRevisionActive)
+	obj.Spec.DesiredState = v1.PackageRevisionActive
 	obj.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
-	obj.SetRuntimeConfigRef(&v1.RuntimeConfigReference{Name: "default"})
+	obj.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "default"}
 	obj.SetConditions(v1.RevisionHealthy())
-	obj.SetCapabilities(capabilities)
+	obj.Status.Capabilities = capabilities
 }

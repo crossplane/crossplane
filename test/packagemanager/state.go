@@ -172,10 +172,10 @@ func (h *Harness) Observe(ctx context.Context) (State, error) { //nolint:gocogni
 		rev := Revision{
 			Kind:         h.kind(r),
 			Name:         norm(r.GetName()),
-			Package:      r.GetSource(),
-			DesiredState: string(r.GetDesiredState()),
+			Package:      r.GetPackageRevisionSpec().Package,
+			DesiredState: string(r.GetPackageRevisionSpec().DesiredState),
 		}
-		if r.GetDesiredState() == pkgv1.PackageRevisionActive {
+		if r.GetPackageRevisionSpec().DesiredState == pkgv1.PackageRevisionActive {
 			rev.Conditions = conditions(r, revisionConditions)
 		}
 		s.Revisions = append(s.Revisions, rev)
@@ -189,8 +189,8 @@ func (h *Harness) Observe(ctx context.Context) (State, error) { //nolint:gocogni
 			s.Packages = append(s.Packages, Package{
 				Kind:            h.kind(p),
 				Name:            p.GetName(),
-				Package:         p.GetSource(),
-				CurrentRevision: norm(p.GetCurrentRevision()),
+				Package:         p.GetPackageSpec().Package,
+				CurrentRevision: norm(p.GetPackageStatus().CurrentRevision),
 				Conditions:      conditions(p, packageConditions),
 			})
 		}
@@ -373,15 +373,15 @@ type revisionNameMap map[string]string
 func revisionNames(revs []pkgv1.PackageRevision) revisionNameMap {
 	sorted := slices.Clone(revs)
 	slices.SortFunc(sorted, func(a, b pkgv1.PackageRevision) int {
-		return cmp.Or(cmp.Compare(a.GetRevision(), b.GetRevision()), cmp.Compare(a.GetName(), b.GetName()))
+		return cmp.Or(cmp.Compare(a.GetPackageRevisionSpec().Revision, b.GetPackageRevisionSpec().Revision), cmp.Compare(a.GetName(), b.GetName()))
 	})
 
 	m := revisionNameMap{}
 	seen := map[string]int{}
 
 	for _, r := range sorted {
-		id := r.GetSource()
-		if ref, err := name.ParseReference(r.GetSource()); err == nil {
+		id := r.GetPackageRevisionSpec().Package
+		if ref, err := name.ParseReference(r.GetPackageRevisionSpec().Package); err == nil {
 			id = ref.Identifier()
 		}
 
@@ -393,7 +393,7 @@ func revisionNames(revs []pkgv1.PackageRevision) revisionNameMap {
 		n := r.GetLabels()[pkgv1.LabelParentPackage] + "@" + id
 
 		if rr, ok := r.(pkgv1.PackageRevisionWithRuntime); ok {
-			if rc := rr.GetRuntimeConfigRef(); rc != nil && rc.Name != "" && rc.Name != "default" {
+			if rc := rr.GetPackageRevisionRuntimeSpec().RuntimeConfigReference; rc != nil && rc.Name != "" && rc.Name != "default" {
 				n += "+" + rc.Name
 			}
 		}

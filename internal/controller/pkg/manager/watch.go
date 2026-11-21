@@ -72,7 +72,7 @@ func EnqueuePackagesForImageConfig(kube client.Client, l v1.PackageList, log log
 
 		for _, pkg := range pl.GetPackages() {
 			for _, m := range ic.Spec.MatchImages {
-				if strings.HasPrefix(pkg.GetSource(), m.Prefix) || strings.HasPrefix(pkg.GetResolvedSource(), m.Prefix) {
+				if strings.HasPrefix(pkg.GetPackageSpec().Package, m.Prefix) || strings.HasPrefix(pkg.GetPackageStatus().ResolvedPackage, m.Prefix) {
 					log.Debug("Enqueuing package for image config",
 						"package-type", fmt.Sprintf("%T", pkg),
 						"package-name", pkg.GetName(),

@@ -78,12 +78,12 @@ func NewFunctionHooks(c client.Client, namespace, coreServiceAccount string) *Fu
 
 // Pre performs operations meant to happen before establishing objects.
 func (h *FunctionHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig) error {
-	if pr.GetDesiredState() != v1.PackageRevisionActive {
+	if pr.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
 		return nil
 	}
 
-	pr.SetObservedTLSServerSecretName(pr.GetTLSServerSecretName())
-	pr.SetObservedTLSClientSecretName(pr.GetTLSClientSecretName())
+	pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName = pr.GetPackageRevisionRuntimeSpec().TLSServerSecretName
+	pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName = pr.GetPackageRevisionRuntimeSpec().TLSClientSecretName
 
 	// Ensure Prerequisites
 	// Note(turkenh): We need certificates have generated when we get to the
@@ -129,7 +129,7 @@ func (h *FunctionHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntim
 
 // Post performs operations meant to happen after establishing objects.
 func (h *FunctionHooks) Post(ctx context.Context, pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig) error {
-	if pr.GetDesiredState() != v1.PackageRevisionActive {
+	if pr.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
 		return nil
 	}
 
@@ -146,7 +146,7 @@ func (h *FunctionHooks) Post(ctx context.Context, pr v1.PackageRevisionWithRunti
 	sa := h.serviceAccount(pr, rc, saPullSecrets)
 
 	// Determine the function's image.
-	image, err := name.ParseReference(pr.GetResolvedSource(), name.StrictValidation)
+	image, err := name.ParseReference(pr.GetPackageRevisionStatus().ResolvedPackage, name.StrictValidation)
 	if err != nil {
 		return errors.Wrap(err, errParseFunctionImage)
 	}
@@ -258,7 +258,7 @@ func (h *FunctionHooks) serviceAccount(pr v1.PackageRevisionWithRuntime, rc *v1b
 		// Overrides that we are opinionated about.
 		ServiceAccountWithNamespace(h.namespace),
 		ServiceAccountWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		ServiceAccountWithAdditionalPullSecrets(append(pr.GetPackagePullSecrets(), pullSecrets...)),
+		ServiceAccountWithAdditionalPullSecrets(append(pr.GetPackageRevisionSpec().PackagePullSecrets, pullSecrets...)),
 	} {
 		o(sa)
 	}
@@ -301,7 +301,7 @@ func (h *FunctionHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1
 		DeploymentWithNamespace(h.namespace),
 		DeploymentWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
 		DeploymentWithSelectors(h.podSelectors(pr)),
-		DeploymentWithImagePullSecrets(pr.GetPackagePullSecrets()),
+		DeploymentWithImagePullSecrets(pr.GetPackageRevisionSpec().PackagePullSecrets),
 		DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
 			{
 				Name:          MetricsPortName,
@@ -314,21 +314,21 @@ func (h *FunctionHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1
 		overrides = append(overrides, DeploymentWithAdditionalPullSecret(corev1.LocalObjectReference{Name: s}))
 	}
 
-	if pr.GetPackagePullPolicy() != nil {
+	if pr.GetPackageRevisionSpec().PackagePullPolicy != nil {
 		// If the package pull policy is set, it will override the default
 		// or whatever is set in the runtime config.
-		overrides = append(overrides, DeploymentRuntimeWithImagePullPolicy(*pr.GetPackagePullPolicy()))
+		overrides = append(overrides, DeploymentRuntimeWithImagePullPolicy(*pr.GetPackageRevisionSpec().PackagePullPolicy))
 	}
 
 	// NOTE(negz): We never build a TLS client secret for a function, but the
 	// package manager still names one on the revision, and functions have
 	// always mounted it.
-	if pr.GetObservedTLSClientSecretName() != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSClientSecret(*pr.GetObservedTLSClientSecretName()))
+	if pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName != nil {
+		overrides = append(overrides, DeploymentRuntimeWithTLSClientSecret(*pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName))
 	}
 
-	if pr.GetObservedTLSServerSecretName() != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSServerSecret(*pr.GetObservedTLSServerSecretName()))
+	if pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName != nil {
+		overrides = append(overrides, DeploymentRuntimeWithTLSServerSecret(*pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName))
 	}
 
 	// Function specific overrides. They go last so that they win.
@@ -424,7 +424,7 @@ func (h *FunctionHooks) service(pr v1.PackageRevisionWithRuntime, rc *v1beta1.De
 // tlsServerSecret builds the Secret holding a function revision's TLS server
 // certificate. It returns nil until the package manager has named the secret.
 func (h *FunctionHooks) tlsServerSecret(pr v1.PackageRevisionWithRuntime) *corev1.Secret {
-	if pr.GetObservedTLSServerSecretName() == nil {
+	if pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName == nil {
 		return nil
 	}
 
@@ -434,7 +434,7 @@ func (h *FunctionHooks) tlsServerSecret(pr v1.PackageRevisionWithRuntime) *corev
 			Kind:       "Secret",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            *pr.GetObservedTLSServerSecretName(),
+			Name:            *pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName,
 			Namespace:       h.namespace,
 			OwnerReferences: []metav1.OwnerReference{h.owner(pr)},
 		},

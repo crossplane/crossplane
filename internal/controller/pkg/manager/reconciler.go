@@ -186,9 +186,9 @@ func SetupProvider(mgr ctrl.Manager, o controller.Options) error {
 			pwr, pwok := p.(v1.PackageWithRuntime)
 			prwr, prok := pr.(v1.PackageRevisionWithRuntime)
 			if pwok && prok {
-				prwr.SetRuntimeConfigRef(pwr.GetRuntimeConfigRef())
-				prwr.SetTLSServerSecretName(v1.GetSecretNameWithSuffix(p.GetName(), v1.TLSServerSecretNameSuffix))
-				prwr.SetTLSClientSecretName(v1.GetSecretNameWithSuffix(p.GetName(), v1.TLSClientSecretNameSuffix))
+				prwr.GetPackageRevisionRuntimeSpec().RuntimeConfigReference = pwr.GetPackageRuntimeSpec().RuntimeConfigReference
+				prwr.GetPackageRevisionRuntimeSpec().TLSServerSecretName = v1.GetSecretNameWithSuffix(p.GetName(), v1.TLSServerSecretNameSuffix)
+				prwr.GetPackageRevisionRuntimeSpec().TLSClientSecretName = v1.GetSecretNameWithSuffix(p.GetName(), v1.TLSClientSecretNameSuffix)
 			}
 		}))
 	}
@@ -250,8 +250,8 @@ func SetupFunction(mgr ctrl.Manager, o controller.Options) error {
 			pwr, pwok := p.(v1.PackageWithRuntime)
 			prwr, prok := pr.(v1.PackageRevisionWithRuntime)
 			if pwok && prok {
-				prwr.SetRuntimeConfigRef(pwr.GetRuntimeConfigRef())
-				prwr.SetTLSServerSecretName(v1.GetSecretNameWithSuffix(pr.GetName(), v1.TLSServerSecretNameSuffix))
+				prwr.GetPackageRevisionRuntimeSpec().RuntimeConfigReference = pwr.GetPackageRuntimeSpec().RuntimeConfigReference
+				prwr.GetPackageRevisionRuntimeSpec().TLSServerSecretName = v1.GetSecretNameWithSuffix(pr.GetName(), v1.TLSServerSecretNameSuffix)
 				// Functions don't have a client certificate, so the client
 				// certificate name is intentionally unset.
 			}
@@ -339,7 +339,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// composition revision controller. In that case we don't manage revisions
 	// here; we only propagate the status of the externally-managed revisions
 	// back to the package.
-	if pe, ok := p.(v1.PackageWithExternalRevisions); ok && pe.GetSource() == "" {
+	if pe, ok := p.(v1.PackageWithExternalRevisions); ok && pe.GetPackageSpec().Package == "" {
 		return reconcile.Result{}, r.reconcileExternalRevisions(ctx, pe, externalRevisions(p, prs.GetRevisions()))
 	}
 
@@ -349,10 +349,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, nil
 	}
 
+	spec := p.GetPackageSpec()
+
 	// Fetch the package to get its digest and any applied ImageConfigs.
-	pkg, err := r.pkg.Get(ctx, p.GetSource(),
-		xpkg.WithPullSecrets(v1.RefNames(p.GetPackagePullSecrets())...),
-		xpkg.WithPullPolicy(ptr.Deref(p.GetPackagePullPolicy(), corev1.PullIfNotPresent)),
+	pkg, err := r.pkg.Get(ctx, spec.Package,
+		xpkg.WithPullSecrets(v1.RefNames(spec.PackagePullSecrets)...),
+		xpkg.WithPullPolicy(ptr.Deref(spec.PackagePullPolicy, corev1.PullIfNotPresent)),
 	)
 	if err != nil {
 		err = errors.Wrap(err, errUnpack)
@@ -368,17 +370,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// Clear previous ImageConfig refs and set the ones that were applied.
 	for _, reason := range xpkg.SupportedImageConfigs() {
-		p.ClearAppliedImageConfigRef(v1.ImageConfigRefReason(reason))
+		p.GetPackageStatus().ClearAppliedImageConfigRef(v1.ImageConfigRefReason(reason))
 	}
 
 	for _, cfg := range pkg.AppliedImageConfigs {
-		p.SetAppliedImageConfigRefs(v1.ImageConfigRef{
+		p.GetPackageStatus().SetAppliedImageConfigRefs(v1.ImageConfigRef{
 			Name:   cfg.Name,
 			Reason: v1.ImageConfigRefReason(cfg.Reason),
 		})
 	}
 
-	p.SetResolvedSource(pkg.ResolvedRef())
+	p.GetPackageStatus().ResolvedPackage = pkg.ResolvedRef()
 
 	// Calculate the revision ID from the package digest and package generation.
 	revisionID := packageRevisionID(pkg.DigestHex(), p.GetGeneration())
@@ -386,12 +388,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	revisionName := xpkg.FriendlyID(p.GetName(), revisionID)
 
 	// Set the current revision and identifier.
-	p.SetCurrentRevision(revisionName)
+	p.GetPackageStatus().CurrentRevision = revisionName
 	// Use the original source as the identifier, even if it was rewritten by
 	// ImageConfig. The revisioning and dependency resolution logic are all
 	// based on the original package sources, so it's important that we preserve
 	// the original until it's time to actually pull an image.
-	p.SetCurrentIdentifier(p.GetSource())
+	p.GetPackageStatus().CurrentIdentifier = spec.Package
 
 	pr := r.newPackageRevision()
 	maxRevision := int64(0)
@@ -411,7 +413,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// Check to see if revision already exists.
 	for index, rev := range revisions {
-		revisionNum := rev.GetRevision()
+		revisionNum := rev.GetPackageRevisionSpec().Revision
 
 		// Set max revision to the highest numbered existing revision.
 		if revisionNum > maxRevision {
@@ -426,18 +428,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 		// If revision name is same as current revision, then revision
 		// already exists.
-		if rev.GetName() == p.GetCurrentRevision() {
+		if rev.GetName() == p.GetPackageStatus().CurrentRevision {
 			pr = rev
 			// Finish iterating through all revisions to make sure
 			// all non-current revisions are inactive.
 			continue
 		}
 
-		if rev.GetDesiredState() == v1.PackageRevisionActive {
+		if rev.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
 			// If revision is not the current revision, set to
 			// inactive. This should always be done, regardless of
 			// the package's revision activation policy.
-			rev.SetDesiredState(v1.PackageRevisionInactive)
+			rev.GetPackageRevisionSpec().DesiredState = v1.PackageRevisionInactive
 
 			if err := r.kube.Applicator.Apply(ctx, rev, resource.MustBeControllableBy(p.GetUID())); err != nil {
 				if kerrors.IsConflict(err) {
@@ -453,14 +455,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// The current revision should always be the highest numbered revision.
-	if pr.GetRevision() < maxRevision || maxRevision == 0 {
-		pr.SetRevision(maxRevision + 1)
+	if pr.GetPackageRevisionSpec().Revision < maxRevision || maxRevision == 0 {
+		pr.GetPackageRevisionSpec().Revision = maxRevision + 1
 	}
 
 	// Check to see if there are revisions eligible for garbage collection.
-	if p.GetRevisionHistoryLimit() != nil &&
-		*p.GetRevisionHistoryLimit() != 0 &&
-		len(revisions) > (int(*p.GetRevisionHistoryLimit())+1) {
+	if spec.RevisionHistoryLimit != nil &&
+		*spec.RevisionHistoryLimit != 0 &&
+		len(revisions) > (int(*spec.RevisionHistoryLimit)+1) {
 		gcRev := revisions[oldestRevisionIndex]
 		// Find the oldest revision and delete it.
 		if err := r.kube.Delete(ctx, gcRev); err != nil {
@@ -483,17 +485,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// Create the non-existent package revision.
 	pr.SetName(revisionName)
 	pr.SetLabels(map[string]string{v1.LabelParentPackage: p.GetName()})
+	revSpec := pr.GetPackageRevisionSpec()
 	// Use the original source; the revision reconciler will rewrite it if
 	// needed. The revision reconciler also inserts packages into the dependency
 	// manager's lock, which must use the original source to ensure dependency
 	// packages have the expected names even when rewritten.
-	pr.SetSource(p.GetSource())
-	pr.SetPackagePullPolicy(p.GetPackagePullPolicy())
-	pr.SetPackagePullSecrets(p.GetPackagePullSecrets())
-	pr.SetIgnoreCrossplaneConstraints(p.GetIgnoreCrossplaneConstraints())
-	pr.SetSkipDependencyResolution(p.GetSkipDependencyResolution())
-	pr.SetCommonLabels(p.GetCommonLabels())
-	pr.SetCommonAnnotations(p.GetCommonAnnotations())
+	revSpec.Package = spec.Package
+	revSpec.PackagePullPolicy = spec.PackagePullPolicy
+	revSpec.PackagePullSecrets = spec.PackagePullSecrets
+	revSpec.IgnoreCrossplaneConstraints = spec.IgnoreCrossplaneConstraints
+	revSpec.SkipDependencyResolution = spec.SkipDependencyResolution
+	revSpec.CommonLabels = spec.CommonLabels
+	revSpec.CommonAnnotations = spec.CommonAnnotations
 
 	if r.setPackageRuntimeManagedFields != nil {
 		r.setPackageRuntimeManagedFields(p, pr)
@@ -501,8 +504,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// If the current revision is not active, and we have an automatic or
 	// undefined activation policy, always activate.
-	if pr.GetDesiredState() != v1.PackageRevisionActive && (p.GetActivationPolicy() == nil || *p.GetActivationPolicy() == v1.AutomaticActivation) {
-		pr.SetDesiredState(v1.PackageRevisionActive)
+	if revSpec.DesiredState != v1.PackageRevisionActive && (spec.RevisionActivationPolicy == nil || *spec.RevisionActivationPolicy == v1.AutomaticActivation) {
+		revSpec.DesiredState = v1.PackageRevisionActive
 	}
 
 	controlRef := meta.AsController(meta.TypedReferenceTo(p, p.GetObjectKind().GroupVersionKind()))
@@ -521,11 +524,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// Handle changes in labels or annotations
-	sameLabels := reflect.DeepEqual(pr.GetCommonLabels(), p.GetCommonLabels())
-	sameAnnotations := reflect.DeepEqual(pr.GetCommonAnnotations(), p.GetCommonAnnotations())
+	sameLabels := reflect.DeepEqual(revSpec.CommonLabels, spec.CommonLabels)
+	sameAnnotations := reflect.DeepEqual(revSpec.CommonAnnotations, spec.CommonAnnotations)
 	if !sameLabels || !sameAnnotations {
-		pr.SetCommonLabels(p.GetCommonLabels())
-		pr.SetCommonAnnotations(p.GetCommonAnnotations())
+		revSpec.CommonLabels = spec.CommonLabels
+		revSpec.CommonAnnotations = spec.CommonAnnotations
 
 		if err := r.kube.Update(ctx, pr); err != nil {
 			if kerrors.IsConflict(err) {
@@ -542,7 +545,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	status.MarkConditions(v1.Active())
 
 	// If current revision is still not active, the package is inactive.
-	if pr.GetDesiredState() != v1.PackageRevisionActive {
+	if revSpec.DesiredState != v1.PackageRevisionActive {
 		status.MarkConditions(v1.Inactive().WithMessage("Package is inactive"))
 	}
 
@@ -550,7 +553,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// package, the health of the package is not set until the revision reports
 	// its health. If updating from an existing revision, the package health
 	// will match the health of the old revision until the next reconcile.
-	return pullBasedRequeue(p.GetPackagePullPolicy()), errors.Wrap(r.kube.Status().Update(ctx, p), errUpdateStatus)
+	return pullBasedRequeue(spec.PackagePullPolicy), errors.Wrap(r.kube.Status().Update(ctx, p), errUpdateStatus)
 }
 
 // reconcileExternalRevisions handles packages whose revisions are managed only
@@ -564,7 +567,7 @@ func (r *Reconciler) reconcileExternalRevisions(ctx context.Context, p v1.Packag
 
 	// Packages with only external revisions don't have a "current" revision,
 	// since multiple revisions may be active.
-	p.SetCurrentRevision("")
+	p.GetPackageStatus().CurrentRevision = ""
 	p.SetExternalRevisionRefs(revisionRefs(revs))
 
 	// If there are no external revisions, the package is inactive. If there's

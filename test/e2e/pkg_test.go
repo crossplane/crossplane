@@ -535,12 +535,12 @@ func CurrentPackageRevisionHasConditionWithin(
 			return ctx
 		}
 
-		if pkg.GetCurrentRevision() == "" {
+		if pkg.GetPackageStatus().CurrentRevision == "" {
 			t.Errorf("package %q has an empty status.currentRevision", pkg.GetName())
 			return ctx
 		}
 
-		revision.SetName(pkg.GetCurrentRevision())
+		revision.SetName(pkg.GetPackageStatus().CurrentRevision)
 
 		return funcs.ResourceHasConditionWithin(
 			d,
@@ -1696,7 +1696,7 @@ func TestActivationPolicyManual(t *testing.T) {
 				return err
 			}
 
-			pr.SetDesiredState(pkgv1.PackageRevisionActive)
+			pr.Spec.DesiredState = pkgv1.PackageRevisionActive
 
 			return c.Client().Resources().Update(ctx, pr)
 		}); err != nil {
@@ -1739,7 +1739,7 @@ func TestActivationPolicyManual(t *testing.T) {
 			return err
 		}
 
-		if pr.GetDesiredState() == pkgv1.PackageRevisionActive {
+		if pr.Spec.DesiredState == pkgv1.PackageRevisionActive {
 			return errors.Errorf("revision %s is active", name)
 		}
 
@@ -1787,7 +1787,7 @@ func TestActivationPolicyManual(t *testing.T) {
 				funcs.ApplyResources(FieldManager, manifests, "provider-2.yaml"),
 				funcs.ResourceValidatedWithin(2*time.Minute, provider, func(o k8s.Object) bool {
 					p := o.(*pkgv1.Provider)
-					return p.GetCurrentRevision() != "" && p.GetCurrentRevision() != firstRevision
+					return p.Status.CurrentRevision != "" && p.Status.CurrentRevision != firstRevision
 				}),
 				funcs.ResourceHasConditionWithin(2*time.Minute, provider, pkgv1.Inactive()),
 			)).
@@ -1813,11 +1813,11 @@ func currentRevision(ctx context.Context, c *envconf.Config, pkg pkgv1.Package) 
 		return "", errors.Wrapf(err, "cannot get package %s", pkg.GetName())
 	}
 
-	if pkg.GetCurrentRevision() == "" {
+	if pkg.GetPackageStatus().CurrentRevision == "" {
 		return "", errors.Errorf("package %s has no current revision", pkg.GetName())
 	}
 
-	return pkg.GetCurrentRevision(), nil
+	return pkg.GetPackageStatus().CurrentRevision, nil
 }
 
 // TestCompositionFunctionUpgradeFromDependency tests the upgrade path where a
@@ -2049,7 +2049,7 @@ func TestPackageConditionsDuringUpgrade(t *testing.T) {
 				funcs.ApplyResources(FieldManager, manifests, "provider-upgrade.yaml"),
 				funcs.ResourceValidatedWithin(2*time.Minute, provider, func(o k8s.Object) bool {
 					p := o.(*pkgv1.Provider)
-					return p.GetCurrentRevision() != "" && p.GetCurrentRevision() != initialRevision
+					return p.Status.CurrentRevision != "" && p.Status.CurrentRevision != initialRevision
 				}),
 				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
 				CurrentProviderRevisionHasFieldValueWithin(1*time.Minute, providerName, "status.resolvedImage", "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0"),
