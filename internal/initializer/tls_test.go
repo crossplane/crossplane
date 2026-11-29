@@ -19,6 +19,7 @@ package initializer
 import (
 	"context"
 	"crypto/x509"
+	"encoding/pem"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -772,6 +773,91 @@ func TestTLSCertificateGeneratorRun(t *testing.T) {
 			err := e.Run(context.Background(), tc.args.kube)
 			if diff := cmp.Diff(tc.want.err, err, test.EquateErrors()); diff != "" {
 				t.Errorf("\n%sch\nRun(...): -want err, +got err:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestTLSCertificateGeneratorLeafSubject(t *testing.T) {
+	type want struct {
+		commonName string
+	}
+
+	cases := map[string]struct {
+		reason     string
+		secretName string
+		opts       []TLSCertificateGeneratorOption
+		want       want
+	}{
+		"ServerCertificate": {
+			reason:     "The server certificate's subject should differ from the CA's.",
+			secretName: tlsServerSecretName,
+			opts: []TLSCertificateGeneratorOption{
+				TLSCertificateGeneratorWithServerSecretName(tlsServerSecretName, DNSNamesForService("function-example", secretNS)),
+			},
+			want: want{
+				commonName: "function-example",
+			},
+		},
+		"ClientCertificate": {
+			reason:     "The client certificate's subject should differ from the CA's.",
+			secretName: tlsClientSecretName,
+			opts: []TLSCertificateGeneratorOption{
+				TLSCertificateGeneratorWithClientSecretName(tlsClientSecretName, []string{"crossplane.crossplane-system"}),
+			},
+			want: want{
+				commonName: "crossplane.crossplane-system",
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var crt []byte
+
+			kube := &test.MockClient{
+				MockGet: func(_ context.Context, key client.ObjectKey, obj client.Object) error {
+					if key.Name == caCertSecretName {
+						s := &corev1.Secret{
+							Data: map[string][]byte{
+								corev1.TLSCertKey:       []byte(caCert),
+								corev1.TLSPrivateKeyKey: []byte(caKey),
+							},
+						}
+						s.DeepCopyInto(obj.(*corev1.Secret))
+					}
+
+					return nil
+				},
+				MockUpdate: func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
+					if obj.GetName() == tc.secretName {
+						crt = obj.(*corev1.Secret).Data[corev1.TLSCertKey]
+					}
+
+					return nil
+				},
+			}
+
+			e := NewTLSCertificateGenerator(secretNS, caCertSecretName, tc.opts...)
+			if err := e.Run(context.Background(), kube); err != nil {
+				t.Fatalf("\n%s\nRun(...): unexpected error: %v", tc.reason, err)
+			}
+
+			block, _ := pem.Decode(crt)
+			if block == nil {
+				t.Fatalf("\n%s\nRun(...): no PEM certificate written to secret %s", tc.reason, tc.secretName)
+			}
+
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatalf("\n%s\nParseCertificate(...): %v", tc.reason, err)
+			}
+
+			if diff := cmp.Diff(tc.want.commonName, cert.Subject.CommonName); diff != "" {
+				t.Errorf("\n%s\nRun(...): -want common name, +got common name:\n%s", tc.reason, diff)
+			}
+
+			if cert.Subject.String() == cert.Issuer.String() {
+				t.Errorf("\n%s\nRun(...): subject %q must differ from issuer", tc.reason, cert.Subject)
 			}
 		})
 	}
