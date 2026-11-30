@@ -38,6 +38,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 
 	"github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 )
 
 // Helper functions for creating test objects.
@@ -428,6 +429,50 @@ func TestReconcile(t *testing.T) {
 				r: reconcile.Result{},
 			},
 		},
+		"ActivatedIsSorted": {
+			reason: "We should record activated MRDs in sorted order regardless of the order in which they are listed.",
+			args: args{
+				c: &test.MockClient{
+					MockGet: WithMRAP(t, NewMRAP(WithMRAPActivations("*.aws.crossplane.io"))),
+					MockList: WithMRDList(t,
+						NewMRD("instance.aws.crossplane.io", WithMRDState(v1alpha1.ManagedResourceDefinitionActive)),
+						NewMRD("bucket.aws.crossplane.io", WithMRDState(v1alpha1.ManagedResourceDefinitionActive)),
+						NewMRD("alb.aws.crossplane.io", WithMRDState(v1alpha1.ManagedResourceDefinitionActive)),
+					),
+					MockStatusUpdate: WantMRAP(t, NewMRAP(func(mrap *v1alpha1.ManagedResourceActivationPolicy) {
+						mrap.Spec.Activations = []v1alpha1.ActivationPolicy{"*.aws.crossplane.io"}
+						mrap.Status.Activated = []string{"alb.aws.crossplane.io", "bucket.aws.crossplane.io", "instance.aws.crossplane.io"}
+						mrap.SetConditions(v1alpha1.Healthy())
+					})),
+				},
+			},
+			want: want{
+				r: reconcile.Result{},
+			},
+		},
+		"NoStatusUpdateWhenUnchanged": {
+			reason: "We should not update status when the activated MRDs and conditions are unchanged.",
+			args: args{
+				c: &test.MockClient{
+					MockGet: WithMRAP(t, NewMRAP(func(mrap *v1alpha1.ManagedResourceActivationPolicy) {
+						mrap.Spec.Activations = []v1alpha1.ActivationPolicy{"*.aws.crossplane.io"}
+						mrap.Status.Activated = []string{"bucket.aws.crossplane.io", "instance.aws.crossplane.io"}
+						mrap.SetConditions(v1alpha1.Healthy())
+					})),
+					MockList: WithMRDList(t,
+						NewMRD("instance.aws.crossplane.io", WithMRDState(v1alpha1.ManagedResourceDefinitionActive)),
+						NewMRD("bucket.aws.crossplane.io", WithMRDState(v1alpha1.ManagedResourceDefinitionActive)),
+					),
+					MockStatusUpdate: func(_ context.Context, _ client.Object, _ ...client.SubResourceUpdateOption) error {
+						t.Errorf("Status().Update(...): unexpected call; status did not change")
+						return nil
+					},
+				},
+			},
+			want: want{
+				r: reconcile.Result{},
+			},
+		},
 		"PartialActivationFailure": {
 			reason: "We should set unhealthy status when some MRDs fail to activate.",
 			args: args{
@@ -533,6 +578,64 @@ func TestReconcile(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.want.r, got, test.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nr.Reconcile(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestStatusEqual(t *testing.T) {
+	healthy := v1alpha1.Healthy()
+	unhealthy := v1alpha1.Unhealthy()
+	blocked := v1alpha1.BlockedActivationPolicy()
+
+	status := func(activated []string, c ...xpv2.Condition) *v1alpha1.ManagedResourceActivationPolicyStatus {
+		s := &v1alpha1.ManagedResourceActivationPolicyStatus{Activated: activated}
+		s.SetConditions(c...)
+
+		return s
+	}
+
+	cases := map[string]struct {
+		reason string
+		a, b   *v1alpha1.ManagedResourceActivationPolicyStatus
+		want   bool
+	}{
+		"Identical": {
+			reason: "Identical statuses are equal.",
+			a:      status([]string{"a", "b"}, healthy),
+			b:      status([]string{"a", "b"}, healthy),
+			want:   true,
+		},
+		"NilVersusEmptyActivated": {
+			reason: "A nil activated list is equal to an empty one.",
+			a:      status(nil, healthy),
+			b:      status([]string{}, healthy),
+			want:   true,
+		},
+		"ConditionOrder": {
+			reason: "Conditions are equal regardless of their order.",
+			a:      &v1alpha1.ManagedResourceActivationPolicyStatus{ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{healthy, blocked}}},
+			b:      &v1alpha1.ManagedResourceActivationPolicyStatus{ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{blocked, healthy}}},
+			want:   true,
+		},
+		"DifferentActivated": {
+			reason: "Different activated lists are not equal.",
+			a:      status([]string{"a"}, healthy),
+			b:      status([]string{"a", "b"}, healthy),
+			want:   false,
+		},
+		"DifferentConditions": {
+			reason: "Different conditions are not equal.",
+			a:      status([]string{"a"}, healthy),
+			b:      status([]string{"a"}, unhealthy),
+			want:   false,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := statusEqual(tc.a, tc.b); got != tc.want {
+				t.Errorf("\n%s\nstatusEqual(...): want %t, got %t", tc.reason, tc.want, got)
 			}
 		})
 	}

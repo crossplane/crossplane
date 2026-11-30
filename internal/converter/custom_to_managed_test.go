@@ -17,6 +17,8 @@ limitations under the License.
 package converter
 
 import (
+	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -814,5 +816,261 @@ func TestConvertCRDToMRD(t *testing.T) {
 				t.Errorf("\n%s\nconvertCRDToMRD(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
+	}
+}
+
+// richCRD returns a typed CRD that sets every field the MRD spec carries over.
+func richCRD(kind string) *extv1.CustomResourceDefinition {
+	return &extv1.CustomResourceDefinition{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: extv1.SchemeGroupVersion.String(),
+			Kind:       customResourceDefinition,
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "things.example.org",
+			Labels:      map[string]string{"cool": "label"},
+			Annotations: map[string]string{"cool": "annotation"},
+			Finalizers:  []string{"example.org/finalizer"},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "pkg.crossplane.io/v1",
+				Kind:       "ProviderRevision",
+				Name:       "cool-revision",
+				UID:        "cool-uid",
+				Controller: new(true),
+			}},
+		},
+		Spec: extv1.CustomResourceDefinitionSpec{
+			Group: "example.org",
+			Names: extv1.CustomResourceDefinitionNames{
+				Kind:       kind,
+				ListKind:   kind + "List",
+				Plural:     "things",
+				Singular:   "thing",
+				ShortNames: []string{"th"},
+				Categories: []string{"crossplane", "managed"},
+			},
+			Scope:                 extv1.ClusterScoped,
+			PreserveUnknownFields: true,
+			Conversion: &extv1.CustomResourceConversion{
+				Strategy: extv1.WebhookConverter,
+				Webhook: &extv1.WebhookConversion{
+					ClientConfig: &extv1.WebhookClientConfig{
+						URL:      new("https://example.org/convert"),
+						CABundle: []byte("cool-bundle"),
+					},
+					ConversionReviewVersions: []string{"v1"},
+				},
+			},
+			Versions: []extv1.CustomResourceDefinitionVersion{
+				{
+					Name:               "v1",
+					Served:             true,
+					Storage:            true,
+					Deprecated:         true,
+					DeprecationWarning: new("use v2"),
+					Subresources: &extv1.CustomResourceSubresources{
+						Status: &extv1.CustomResourceSubresourceStatus{},
+						Scale: &extv1.CustomResourceSubresourceScale{
+							SpecReplicasPath:   ".spec.replicas",
+							StatusReplicasPath: ".status.replicas",
+						},
+					},
+					AdditionalPrinterColumns: []extv1.CustomResourceColumnDefinition{{
+						Name:     "Ready",
+						Type:     "string",
+						JSONPath: ".status.conditions[?(@.type=='Ready')].status",
+						Priority: 1,
+					}},
+					SelectableFields: []extv1.SelectableField{{JSONPath: ".spec.region"}},
+					Schema: &extv1.CustomResourceValidation{
+						OpenAPIV3Schema: &extv1.JSONSchemaProps{
+							Type:     "object",
+							Required: []string{"spec"},
+							Properties: map[string]extv1.JSONSchemaProps{
+								"spec": {
+									Type: "object",
+									Properties: map[string]extv1.JSONSchemaProps{
+										"region": {Type: "string", Default: &extv1.JSON{Raw: []byte(`"eu-west-1"`)}},
+										"count":  {Type: "integer", Maximum: new(float64(10))},
+									},
+								},
+							},
+						},
+					},
+				},
+				{
+					Name:   "v2",
+					Served: true,
+					Schema: &extv1.CustomResourceValidation{},
+				},
+				{Name: "v3"},
+			},
+		},
+	}
+}
+
+// legacyConversion is the JSON round-trip path that typedCRDToMRD must match.
+func legacyConversion(t *testing.T, defaultActive bool, crd *extv1.CustomResourceDefinition) *v1alpha1.ManagedResourceDefinition {
+	t.Helper()
+
+	b, err := json.Marshal(crd.DeepCopy())
+	if err != nil {
+		t.Fatalf("cannot marshal CRD: %v", err)
+	}
+
+	u := &unstructured.Unstructured{}
+	if err := json.Unmarshal(b, u); err != nil {
+		t.Fatalf("cannot unmarshal CRD: %v", err)
+	}
+
+	mrd, err := convertCRDToMRD(defaultActive, u.Object)
+	if err != nil {
+		t.Fatalf("cannot convert CRD: %v", err)
+	}
+
+	return mrd
+}
+
+// normalizeSchemas decodes each schema so comparisons ignore JSON key order.
+func normalizeSchemas(t *testing.T, mrd *v1alpha1.ManagedResourceDefinition) map[string]any {
+	t.Helper()
+
+	out := map[string]any{}
+
+	for i := range mrd.Spec.Versions {
+		v := &mrd.Spec.Versions[i]
+		if v.Schema == nil || v.Schema.OpenAPIV3Schema.Raw == nil {
+			continue
+		}
+
+		var decoded any
+		if err := json.Unmarshal(v.Schema.OpenAPIV3Schema.Raw, &decoded); err != nil {
+			t.Fatalf("cannot unmarshal schema of version %q: %v", v.Name, err)
+		}
+
+		out[v.Name] = decoded
+		v.Schema.OpenAPIV3Schema.Raw = nil
+	}
+
+	return out
+}
+
+func TestCustomToManagedResourceDefinitionsTypedMatchesLegacy(t *testing.T) {
+	for _, defaultActive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("DefaultActive=%t", defaultActive), func(t *testing.T) {
+			crd := richCRD("Thing")
+
+			got, err := CustomToManagedResourceDefinitions(defaultActive, crd)
+			if err != nil {
+				t.Fatalf("CustomToManagedResourceDefinitions(...): unexpected error: %v", err)
+			}
+
+			gotMRD, ok := got[0].(*v1alpha1.ManagedResourceDefinition)
+			if !ok {
+				t.Fatalf("CustomToManagedResourceDefinitions(...): want *ManagedResourceDefinition, got %T", got[0])
+			}
+
+			want := legacyConversion(t, defaultActive, richCRD("Thing"))
+
+			wantSchemas := normalizeSchemas(t, want)
+			gotSchemas := normalizeSchemas(t, gotMRD)
+
+			if diff := cmp.Diff(want, gotMRD); diff != "" {
+				t.Errorf("CustomToManagedResourceDefinitions(...): -legacy, +typed:\n%s", diff)
+			}
+
+			if diff := cmp.Diff(wantSchemas, gotSchemas); diff != "" {
+				t.Errorf("CustomToManagedResourceDefinitions(...): -legacy schemas, +typed schemas:\n%s", diff)
+			}
+
+			if len(gotSchemas) != 1 {
+				t.Errorf("CustomToManagedResourceDefinitions(...): want exactly one version with a schema, got %d", len(gotSchemas))
+			}
+
+			if gotMRD.Spec.State.IsActive() != defaultActive {
+				t.Errorf("CustomToManagedResourceDefinitions(...): want active=%t, got state %q", defaultActive, gotMRD.Spec.State)
+			}
+		})
+	}
+}
+
+func TestCustomToManagedResourceDefinitionsTypedDoesNotAlias(t *testing.T) {
+	crd := richCRD("Thing")
+
+	got, err := CustomToManagedResourceDefinitions(false, crd)
+	if err != nil {
+		t.Fatalf("CustomToManagedResourceDefinitions(...): unexpected error: %v", err)
+	}
+
+	mrd, ok := got[0].(*v1alpha1.ManagedResourceDefinition)
+	if !ok {
+		t.Fatalf("CustomToManagedResourceDefinitions(...): want *ManagedResourceDefinition, got %T", got[0])
+	}
+
+	want := mrd.DeepCopy()
+
+	crd.Labels["cool"] = "mutated"
+	crd.Finalizers[0] = "mutated"
+	crd.OwnerReferences[0].Name = "mutated"
+	crd.Spec.Names.ShortNames[0] = "mutated"
+	crd.Spec.Names.Categories[0] = "mutated"
+	*crd.Spec.Conversion.Webhook.ClientConfig.URL = "mutated"
+	crd.Spec.Conversion.Webhook.ClientConfig.CABundle[0] = 'X'
+	crd.Spec.Conversion.Webhook.ConversionReviewVersions[0] = "mutated"
+	*crd.Spec.Versions[0].DeprecationWarning = "mutated"
+	crd.Spec.Versions[0].Subresources.Scale.SpecReplicasPath = "mutated"
+	crd.Spec.Versions[0].AdditionalPrinterColumns[0].Name = "mutated"
+	crd.Spec.Versions[0].SelectableFields[0].JSONPath = "mutated"
+	crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Type = "mutated"
+
+	if diff := cmp.Diff(want, mrd); diff != "" {
+		t.Errorf("CustomToManagedResourceDefinitions(...): output aliases input: -want, +got:\n%s", diff)
+	}
+
+	input := richCRD("Thing")
+	if _, err := CustomToManagedResourceDefinitions(true, input); err != nil {
+		t.Fatalf("CustomToManagedResourceDefinitions(...): unexpected error: %v", err)
+	}
+
+	if diff := cmp.Diff(richCRD("Thing"), input); diff != "" {
+		t.Errorf("CustomToManagedResourceDefinitions(...): mutated its input: -want, +got:\n%s", diff)
+	}
+}
+
+func TestCustomToManagedResourceDefinitionsTypedNonManaged(t *testing.T) {
+	for _, kind := range []string{kindProviderConfig, kindClusterProviderConfig, kindProviderConfigUsage, kindClusterProviderConfigUsage} {
+		t.Run(kind, func(t *testing.T) {
+			crd := richCRD(kind)
+
+			got, err := CustomToManagedResourceDefinitions(true, crd)
+			if err != nil {
+				t.Fatalf("CustomToManagedResourceDefinitions(...): unexpected error: %v", err)
+			}
+
+			gotCRD, ok := got[0].(*extv1.CustomResourceDefinition)
+			if !ok {
+				t.Fatalf("CustomToManagedResourceDefinitions(...): want *CustomResourceDefinition, got %T", got[0])
+			}
+
+			if diff := cmp.Diff(richCRD(kind), gotCRD); diff != "" {
+				t.Errorf("CustomToManagedResourceDefinitions(...): -want, +got:\n%s", diff)
+			}
+
+			if gotCRD == crd {
+				t.Errorf("CustomToManagedResourceDefinitions(...): returned the input CRD rather than a copy")
+			}
+		})
+	}
+}
+
+func TestCustomToManagedResourceDefinitionsTypedSchemaError(t *testing.T) {
+	crd := richCRD("Thing")
+	// An invalid raw JSON default can't be marshaled.
+	crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"] = extv1.JSONSchemaProps{
+		Default: &extv1.JSON{Raw: []byte(`{not json`)},
+	}
+
+	if _, err := CustomToManagedResourceDefinitions(false, crd); err == nil {
+		t.Errorf("CustomToManagedResourceDefinitions(...): want error for unmarshalable schema, got nil")
 	}
 }

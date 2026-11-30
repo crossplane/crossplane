@@ -139,6 +139,9 @@ type FunctionComposer struct {
 
 	// Whether function-controlled deletion is enabled.
 	functionControlledDeletion bool
+
+	// Whether to tag each request with a hash of its content.
+	requestTags bool
 }
 
 type xr struct {
@@ -273,6 +276,13 @@ func WithFunctionControlledDeletion(enabled bool) FunctionComposerOption {
 		}
 
 		p.functionControlledDeletion = true
+	}
+}
+
+// WithRequestTags configures whether requests are tagged. Hashing each request is costly, so tagging is off by default.
+func WithRequestTags(enabled bool) FunctionComposerOption {
+	return func(p *FunctionComposer) {
+		p.requestTags = enabled
 	}
 }
 
@@ -480,7 +490,12 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		// invalidate a cached response until its TTL expires. Bootstrap
 		// schemas (fetched above) are in the tag. Schemas change rarely
 		// and aren't watched, so we accept this.
-		fnreq.Meta = &fnv1.RequestMeta{Tag: Tag(fnreq), Capabilities: xfn.SupportedCapabilities()}
+		var tag string
+		if c.requestTags {
+			tag = Tag(fnreq)
+		}
+
+		fnreq.Meta = &fnv1.RequestMeta{Tag: tag, Capabilities: xfn.SupportedCapabilities()}
 
 		// Add step metadata to context for use by downstream components like InspectedRunner.
 		stepCtx := step.ContextWithStepMetaForCompositions(ctx, traceID, fn.Step, int32(stepIndex), compositionName)
