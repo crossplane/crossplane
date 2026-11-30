@@ -160,6 +160,8 @@ jobs:
           - test-area: pkg
             test-suite: package-signature-verification
           - test-area: pkg
+            test-suite: lock-revisions
+          - test-area: pkg
             test-suite: pipeline-oci-references
           - test-area: ops
             test-suite: ops

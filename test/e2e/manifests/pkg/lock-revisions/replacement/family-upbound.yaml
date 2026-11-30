@@ -1,0 +1,16 @@
+# The family provider the package manager would install for
+# provider-aws-account. The family's Crossplane constraint excludes the
+# development builds E2E tests run, so the test creates it as the package
+# manager would, but set to ignore that constraint. The provider that replaces
+# it inherits the setting.
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: upbound-provider-family-aws
+  labels:
+    pkg.crossplane.io/installed-by: PackageManager
+  annotations:
+    pkg.crossplane.io/installed-package: xpkg.upbound.io/upbound/provider-family-aws:v2.9.0
+spec:
+  package: xpkg.upbound.io/upbound/provider-family-aws:v2.9.0
+  ignoreCrossplaneConstraints: true

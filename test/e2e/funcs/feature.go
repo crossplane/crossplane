@@ -34,6 +34,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -377,7 +378,7 @@ func ResourcesDeletedWithin(d time.Duration, dir, pattern string, options ...dec
 
 		start := time.Now()
 
-		if err := wait.For(conditions.New(c.Client().Resources()).ResourcesDeleted(list), wait.WithTimeout(d), wait.WithInterval(DefaultPollInterval)); err != nil {
+		if err := wait.For(resourcesDeleted(c, list), wait.WithTimeout(d), wait.WithInterval(DefaultPollInterval)); err != nil {
 			objs := itemsToObjects(list.Items)
 			related, _ := RelatedObjects(ctx, t, c.Client().RESTConfig(), objs...)
 			events := valueOrError(eventString(ctx, c.Client().RESTConfig(), append(objs, related...)...))
@@ -390,6 +391,26 @@ func ResourcesDeletedWithin(d time.Duration, dir, pattern string, options ...dec
 		t.Logf("%d resources deleted after %s", len(rs), since(start))
 
 		return ctx
+	}
+}
+
+// resourcesDeleted returns a condition that's true once none of the listed
+// objects exist. An object whose kind the API server no longer serves, for
+// example because its CRD was deleted too, doesn't exist.
+func resourcesDeleted(c *envconf.Config, list *unstructured.UnstructuredList) apimachinerywait.ConditionWithContextFunc {
+	return func(ctx context.Context) (bool, error) {
+		for i := range list.Items {
+			o := list.Items[i].DeepCopy()
+			err := c.Client().Resources().Get(ctx, o.GetName(), o.GetNamespace(), o)
+			if kerrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+		return true, nil
 	}
 }
 
@@ -1377,8 +1398,8 @@ func PackageRevisionsDeletedWithin(d time.Duration, list k8s.ObjectList, pkg str
 
 // PackageRevisionObjects returns the revisions of the named package, the
 // objects they installed, and the Deployments, Services, Secrets and
-// ServiceAccounts in the supplied namespace that they own. The supplied list
-// sets the kind of revision, for example a ProviderRevisionList.
+// ServiceAccounts in the supplied namespace that they or the package own. The
+// supplied list sets the kind of revision, for example a ProviderRevisionList.
 func PackageRevisionObjects(ctx context.Context, c *envconf.Config, list pkgv1.PackageRevisionList, pkg, namespace string) ([]k8s.Object, error) {
 	if err := c.Client().Resources().List(ctx, list, resources.WithLabelSelector(pkgv1.LabelParentPackage+"="+pkg)); err != nil {
 		return nil, errors.Wrapf(err, "cannot list revisions of package %s", pkg)
@@ -1391,6 +1412,14 @@ func PackageRevisionObjects(ctx context.Context, c *envconf.Config, list pkgv1.P
 	for _, rev := range list.GetRevisions() {
 		objs = append(objs, rev)
 		owner[rev.GetUID()] = true
+
+		// A package may own runtime objects its revisions share, like a
+		// provider's Service.
+		for _, ref := range rev.GetOwnerReferences() {
+			if ref.Controller != nil && *ref.Controller {
+				owner[ref.UID] = true
+			}
+		}
 
 		for _, ref := range rev.GetPackageRevisionStatus().ObjectRefs {
 			u := &unstructured.Unstructured{}

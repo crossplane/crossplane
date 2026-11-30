@@ -109,6 +109,7 @@ type testSuite struct {
 	helmInstallOpts      []helm.Option
 	additionalSetupFuncs []conditionalSetupFunc
 	labelsToSelect       features.Labels
+	packageManager       string
 }
 
 // conditionalSetupFunc wraps a list of env.Func and a condition that will be
@@ -327,6 +328,15 @@ func WithoutBaseDefaultTestSuite() TestSuiteOpt {
 	}
 }
 
+// WithPackageManager sets the package manager a suite installs, as a value of
+// LabelPackageManager. The suite skips features only the other package manager
+// should pass. Suites install the current package manager by default.
+func WithPackageManager(pm string) TestSuiteOpt {
+	return func(suite *testSuite) {
+		suite.packageManager = pm
+	}
+}
+
 // WithLabelsToSelect sets the provided testSuite to include the provided
 // labels, if not already specified by the user.
 func WithLabelsToSelect(labels features.Labels) TestSuiteOpt {
@@ -436,17 +446,21 @@ func (e *Environment) EnrichLabels(labels features.Labels) features.Labels {
 }
 
 // EnrichSkipLabels returns the provided skip labels enriched to skip features
-// that only the LockRevision package manager should pass. No suite installs
-// the LockRevision package manager yet. A user who sets their own
-// LabelPackageManager skip label, for example -skip-labels
-// package-manager=none, overrides this to run those features anyway.
+// that only the package manager the selected suite doesn't install should
+// pass. A user who sets their own LabelPackageManager skip label, for example
+// -skip-labels package-manager=none, overrides this to run those features
+// anyway.
 func (e *Environment) EnrichSkipLabels(labels features.Labels) features.Labels {
 	if labels == nil {
 		labels = make(features.Labels)
 	}
 
 	if _, ok := labels[LabelPackageManager]; !ok {
-		labels[LabelPackageManager] = []string{PackageManagerLockRevisions}
+		skip := PackageManagerLockRevisions
+		if s, ok := e.suites[e.selectedTestSuite.String()]; ok && s.packageManager == PackageManagerLockRevisions {
+			skip = PackageManagerCurrent
+		}
+		labels[LabelPackageManager] = []string{skip}
 	}
 
 	return labels
