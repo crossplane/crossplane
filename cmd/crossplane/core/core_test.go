@@ -19,6 +19,7 @@ package core
 import (
 	"testing"
 
+	"github.com/alecthomas/kong"
 	"github.com/google/go-cmp/cmp"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -96,5 +97,59 @@ func hasSchema(t *testing.T, obj any) bool {
 	default:
 		t.Fatalf("unexpected type %T", obj)
 		return false
+	}
+}
+
+func TestStartCommandOTelEndpointExplicit(t *testing.T) {
+	cases := map[string]struct {
+		reason       string
+		env          string
+		args         []string
+		wantEndpoint string
+		wantExplicit bool
+	}{
+		"Unset": {
+			reason:       "When neither --otel-endpoint nor OTEL_EXPORTER_OTLP_ENDPOINT is set, endpoint is empty and not explicit.",
+			args:         []string{"start"},
+			wantEndpoint: "",
+			wantExplicit: false,
+		},
+		"FromEnvOnly": {
+			reason:       "When populated from OTEL_EXPORTER_OTLP_ENDPOINT without --otel-endpoint, otelEndpointExplicit must be false.",
+			env:          "http://generic:4317",
+			args:         []string{"start"},
+			wantEndpoint: "http://generic:4317",
+			wantExplicit: false,
+		},
+		"ExplicitCLIFlagMatchingEnv": {
+			reason:       "When --otel-endpoint is passed on CLI, otelEndpointExplicit must be true even if its value matches OTEL_EXPORTER_OTLP_ENDPOINT.",
+			env:          "http://generic:4317",
+			args:         []string{"start", "--otel-endpoint=http://generic:4317"},
+			wantEndpoint: "http://generic:4317",
+			wantExplicit: true,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", tc.env)
+
+			var cmd Command
+			parser, err := kong.New(&cmd, KongVars)
+			if err != nil {
+				t.Fatalf("\n%s\nkong.New(...): unexpected error: %v", tc.reason, err)
+			}
+
+			if _, err := parser.Parse(tc.args); err != nil {
+				t.Fatalf("\n%s\nparser.Parse(...): unexpected error: %v", tc.reason, err)
+			}
+
+			if diff := cmp.Diff(tc.wantEndpoint, cmd.Start.OTelEndpoint); diff != "" {
+				t.Errorf("\n%s\nOTelEndpoint: -want, +got:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.wantExplicit, cmd.Start.otelEndpointExplicit); diff != "" {
+				t.Errorf("\n%s\notelEndpointExplicit: -want, +got:\n%s", tc.reason, diff)
+			}
+		})
 	}
 }

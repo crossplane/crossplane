@@ -170,6 +170,21 @@ type startCommand struct {
 	EnableCompositionWebhookSchemaValidation bool   `hidden:""`
 	EnableExternalSecretStores               bool   `hidden:""`
 	Registry                                 string `hidden:""`
+
+	otelEndpointExplicit bool
+}
+
+// AfterApply records whether --otel-endpoint was passed explicitly on the CLI.
+func (c *startCommand) AfterApply(kctx *kong.Context) error { //nolint:unparam // AfterApply requires this signature.
+	c.otelEndpointExplicit = false
+	for _, p := range kctx.Path {
+		if p.Flag != nil && !p.Resolved && p.Flag.Name == "otel-endpoint" {
+			c.otelEndpointExplicit = true
+			break
+		}
+	}
+
+	return nil
 }
 
 // Run core Crossplane controllers.
@@ -198,9 +213,10 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 
 	if c.EnableOTelTracing {
 		shutdown, err := tracing.Setup(ctx, tracing.Config{
-			Endpoint:      c.OTelEndpoint,
-			SamplingRatio: c.OTelSamplingRatio,
-			Namespace:     c.Namespace,
+			Endpoint:         c.OTelEndpoint,
+			EndpointExplicit: c.otelEndpointExplicit,
+			SamplingRatio:    c.OTelSamplingRatio,
+			Namespace:        c.Namespace,
 		})
 		if err != nil {
 			return errors.Wrap(err, "cannot setup OpenTelemetry tracing")

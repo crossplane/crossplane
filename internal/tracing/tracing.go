@@ -44,6 +44,9 @@ type Config struct {
 	// Endpoint is an OTLP gRPC collector address. When empty, OTEL_EXPORTER_OTLP_* env vars apply.
 	Endpoint string
 
+	// EndpointExplicit lets Endpoint take precedence over OTEL_EXPORTER_OTLP_TRACES_ENDPOINT.
+	EndpointExplicit bool
+
 	// SamplingRatio is the root span sampling ratio in [0.0, 1.0].
 	SamplingRatio float64
 
@@ -54,13 +57,6 @@ type Config struct {
 
 // Setup sets the global TracerProvider and propagator and returns its shutdown function.
 func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error) {
-	opts := exporterOptions(cfg.Endpoint)
-
-	exp, err := otlptracegrpc.New(ctx, opts...)
-	if err != nil {
-		return nil, errors.Wrap(err, "cannot create OTLP gRPC trace exporter")
-	}
-
 	svcName := cfg.ServiceName
 	if svcName == "" {
 		svcName = DefaultServiceName
@@ -86,7 +82,14 @@ func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error)
 		sdkresource.WithFromEnv(),
 	)
 	if err != nil {
-		return nil, errors.Wrap(err, "cannot build OpenTelemetry resource")
+		return nil, errors.Wrap(err, "cannot configure tracing service attributes (check OTEL_RESOURCE_ATTRIBUTES)")
+	}
+
+	opts := exporterOptions(cfg.Endpoint, cfg.EndpointExplicit)
+
+	exp, err := otlptracegrpc.New(ctx, opts...)
+	if err != nil {
+		return nil, errors.Wrap(err, "cannot create OTLP gRPC trace exporter")
 	}
 
 	tp := sdktrace.NewTracerProvider(
@@ -104,36 +107,18 @@ func Setup(ctx context.Context, cfg Config) (func(context.Context) error, error)
 	return tp.Shutdown, nil
 }
 
-func exporterOptions(endpoint string) []otlptracegrpc.Option {
+func exporterOptions(endpoint string, explicit bool) []otlptracegrpc.Option {
 	if endpoint == "" {
 		return nil
 	}
 
-	// Defer to OTEL_EXPORTER_OTLP_TRACES_ENDPOINT when set alongside OTEL_EXPORTER_OTLP_ENDPOINT.
-	if os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != "" && endpoint == os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") {
+	if !explicit && strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")) != "" {
 		return nil
 	}
 
-	if strings.Contains(endpoint, "://") {
+	if strings.HasPrefix(endpoint, "http://") || strings.HasPrefix(endpoint, "https://") {
 		return []otlptracegrpc.Option{otlptracegrpc.WithEndpointURL(endpoint)}
 	}
 
-	opts := []otlptracegrpc.Option{otlptracegrpc.WithEndpoint(endpoint)}
-	if !explicitlySecureEnv() {
-		opts = append(opts, otlptracegrpc.WithInsecure())
-	}
-
-	return opts
-}
-
-func explicitlySecureEnv() bool {
-	if v, ok := os.LookupEnv("OTEL_EXPORTER_OTLP_TRACES_INSECURE"); ok {
-		return strings.EqualFold(v, "false")
-	}
-
-	if v, ok := os.LookupEnv("OTEL_EXPORTER_OTLP_INSECURE"); ok {
-		return strings.EqualFold(v, "false")
-	}
-
-	return false
+	return []otlptracegrpc.Option{otlptracegrpc.WithEndpoint(endpoint)}
 }

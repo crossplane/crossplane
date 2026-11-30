@@ -825,6 +825,8 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 				// We mark the resource as not synced, so that once we get to
 				// decide the XR's Synced condition, we can set it to false if
 				// any of the resources didn't sync successfully.
+				applySpan.RecordError(err)
+				applySpan.SetStatus(codes.Error, err.Error())
 				events = append(events, TargetedEvent{
 					Event:  event.Warning(reasonCompose, errors.Wrapf(err, errFmtApplyCD, name)),
 					Target: CompositionTargetComposite,

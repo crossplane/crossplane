@@ -19,16 +19,19 @@ package tracing
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
+	sdkresource "go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -271,8 +274,8 @@ func TestNewKubernetesRoundTripper(t *testing.T) {
 			if resp != nil {
 				_ = resp.Body.Close()
 			}
-			if tc.transportErr == nil && err != nil {
-				t.Fatalf("\n%s\nRoundTrip(...): unexpected error: %v", tc.reason, err)
+			if diff := cmp.Diff(tc.transportErr, err, cmpopts.EquateErrors()); diff != "" {
+				t.Fatalf("\n%s\nRoundTrip(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
 
 			if tc.wantOriginalUntchd && req.Header.Get("Traceparent") != "" {
@@ -470,6 +473,213 @@ func TestSetup(t *testing.T) {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = shutdown(shutdownCtx)
+}
+
+func startByteProbeListener(t *testing.T, onByte func()) (addr string, firstByte <-chan byte) {
+	t.Helper()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	ch := make(chan byte, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var b [1]byte
+		if n, _ := conn.Read(b[:]); n == 1 {
+			ch <- b[0]
+			if onByte != nil {
+				onByte()
+			}
+		}
+	}()
+
+	return ln.Addr().String(), ch
+}
+
+func TestSetupEndpointAndTLSBehavior(t *testing.T) {
+	const (
+		tlsHandshakeRecord byte = 0x16
+		http2PrefaceStart  byte = 'P' // "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+	)
+
+	cases := map[string]struct {
+		reason        string
+		formatEndpt   func(addr string) string
+		env           map[string]string
+		wantFirstByte byte
+	}{
+		"SchemeLessDefaultsToTLS": {
+			reason:        "A scheme-less host:port endpoint must preserve TLS by default.",
+			formatEndpt:   func(addr string) string { return addr },
+			wantFirstByte: tlsHandshakeRecord,
+		},
+		"SchemeLessHonorsOTelInsecureEnv": {
+			reason:        "A scheme-less host:port endpoint must honor OTEL_EXPORTER_OTLP_INSECURE=true.",
+			formatEndpt:   func(addr string) string { return addr },
+			env:           map[string]string{"OTEL_EXPORTER_OTLP_INSECURE": "true"},
+			wantFirstByte: http2PrefaceStart,
+		},
+		"HTTPURLUsesPlaintext": {
+			reason:        "An explicit http:// endpoint URL must use plaintext HTTP/2.",
+			formatEndpt:   func(addr string) string { return "http://" + addr },
+			wantFirstByte: http2PrefaceStart,
+		},
+		"HTTPSURLUsesTLS": {
+			reason:        "An explicit https:// endpoint URL must use TLS.",
+			formatEndpt:   func(addr string) string { return "https://" + addr },
+			wantFirstByte: tlsHandshakeRecord,
+		},
+		"DNSResolverTargetUsesWithEndpointAndTLSDefault": {
+			reason:        "A dns:/// gRPC resolver target must be passed via WithEndpoint (not WithEndpointURL) and keep TLS by default.",
+			formatEndpt:   func(addr string) string { return "dns:///" + addr },
+			wantFirstByte: tlsHandshakeRecord,
+		},
+		"DNSResolverTargetHonorsInsecureEnv": {
+			reason:        "A dns:/// gRPC resolver target must resolve via gRPC and honor OTEL_EXPORTER_OTLP_TRACES_INSECURE=true.",
+			formatEndpt:   func(addr string) string { return "dns:///" + addr },
+			env:           map[string]string{"OTEL_EXPORTER_OTLP_TRACES_INSECURE": "true"},
+			wantFirstByte: http2PrefaceStart,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			prevTP := otel.GetTracerProvider()
+			prevProp := otel.GetTextMapPropagator()
+			t.Cleanup(func() {
+				otel.SetTracerProvider(prevTP)
+				otel.SetTextMapPropagator(prevProp)
+			})
+
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+			t.Setenv("OTEL_EXPORTER_OTLP_INSECURE", "")
+			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_INSECURE", "")
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+
+			addr, firstByteCh := startByteProbeListener(t, cancel)
+
+			shutdown, err := Setup(context.Background(), Config{
+				Endpoint:      tc.formatEndpt(addr),
+				SamplingRatio: 1.0,
+			})
+			if err != nil {
+				t.Fatalf("\n%s\nSetup(...): unexpected error: %v", tc.reason, err)
+			}
+
+			_, span := otel.Tracer(TracerName).Start(context.Background(), "probe")
+			span.End()
+
+			_ = shutdown(shutdownCtx)
+
+			select {
+			case got := <-firstByteCh:
+				if diff := cmp.Diff(tc.wantFirstByte, got); diff != "" {
+					t.Errorf("\n%s\nfirst wire byte: -want, +got:\n%s", tc.reason, diff)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("\n%s\ntimed out waiting for exporter connection to %s", tc.reason, addr)
+			}
+		})
+	}
+}
+
+func TestSetupEndpointPrecedence(t *testing.T) {
+	cases := map[string]struct {
+		reason     string
+		explicit   bool
+		wantTarget string
+	}{
+		"EnvFallbackDefersToTracesEndpoint": {
+			reason:     "When Endpoint comes from OTEL_EXPORTER_OTLP_ENDPOINT (EndpointExplicit=false), OTEL_EXPORTER_OTLP_TRACES_ENDPOINT must win.",
+			explicit:   false,
+			wantTarget: "traces",
+		},
+		"ExplicitCLIFlagOverridesTracesEndpoint": {
+			reason:     "When --otel-endpoint is explicitly passed (EndpointExplicit=true), it must win over OTEL_EXPORTER_OTLP_TRACES_ENDPOINT even when matching OTEL_EXPORTER_OTLP_ENDPOINT.",
+			explicit:   true,
+			wantTarget: "generic",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			prevTP := otel.GetTracerProvider()
+			prevProp := otel.GetTextMapPropagator()
+			t.Cleanup(func() {
+				otel.SetTracerProvider(prevTP)
+				otel.SetTextMapPropagator(prevProp)
+			})
+
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+
+			genericAddr, genericCh := startByteProbeListener(t, cancel)
+			tracesAddr, tracesCh := startByteProbeListener(t, cancel)
+
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://"+genericAddr)
+			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://"+tracesAddr)
+
+			shutdown, err := Setup(context.Background(), Config{
+				Endpoint:         "http://" + genericAddr,
+				EndpointExplicit: tc.explicit,
+				SamplingRatio:    1.0,
+			})
+			if err != nil {
+				t.Fatalf("\n%s\nSetup(...): unexpected error: %v", tc.reason, err)
+			}
+
+			_, span := otel.Tracer(TracerName).Start(context.Background(), "probe")
+			span.End()
+
+			_ = shutdown(shutdownCtx)
+
+			var gotTarget string
+			select {
+			case <-tracesCh:
+				gotTarget = "traces"
+			case <-genericCh:
+				gotTarget = "generic"
+			case <-time.After(2 * time.Second):
+				t.Fatalf("\n%s\ntimed out waiting for exporter connection", tc.reason)
+			}
+
+			if diff := cmp.Diff(tc.wantTarget, gotTarget); diff != "" {
+				t.Errorf("\n%s\nconnected target: -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestSetupInvalidResourceAttributesError(t *testing.T) {
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "invalid-pair-without-equals")
+
+	_, err := Setup(context.Background(), Config{
+		SamplingRatio: 1.0,
+	})
+	if err == nil {
+		t.Fatal("Setup(...): expected error for malformed OTEL_RESOURCE_ATTRIBUTES, got nil")
+	}
+	if !errors.Is(err, sdkresource.ErrPartialResource) {
+		t.Errorf("Setup(...): want wrapped sdkresource.ErrPartialResource, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "OTEL_RESOURCE_ATTRIBUTES") {
+		t.Errorf("Setup(...): want error message suggesting OTEL_RESOURCE_ATTRIBUTES, got %q", err.Error())
+	}
 }
 
 func TestNoopTracerDoesNotRecord(t *testing.T) {
