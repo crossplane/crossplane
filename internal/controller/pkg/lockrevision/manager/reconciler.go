@@ -166,6 +166,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		return reconcile.Result{}, err
 	}
 
+	adopted, err := r.adopt(ctx, s)
+	if err != nil {
+		return reconcile.Result{}, errors.Wrap(err, "cannot adopt packages installed without LockRevisions")
+	}
+	if adopted {
+		// Plan relative to the LockRevision we just created.
+		return reconcile.Result{Requeue: true}, nil
+	}
 	if err := r.release(ctx, s); err != nil {
 		return reconcile.Result{}, err
 	}
@@ -511,6 +519,9 @@ func (r *Reconciler) reuse(ctx context.Context, s *snapshot, lr *v1alpha1.LockRe
 	}
 	lr.Spec.Revision = history.MaxRevision(s.lrs) + 1
 	lr.Spec.DesiredState = v1alpha1.LockRevisionActive
+	// Returning to an adopted LockRevision changes what runs, so it can
+	// abort like any other.
+	meta.RemoveAnnotations(lr, history.AnnotationAdopted)
 	if err := r.client.Update(ctx, lr); err != nil {
 		return errors.Wrapf(err, "cannot reuse LockRevision %s", lr.GetName())
 	}
@@ -624,6 +635,8 @@ func (r *Reconciler) ensureLR(ctx context.Context, s *snapshot, name string, rev
 		lr.Spec.DesiredState = ds
 		if adopted {
 			meta.AddAnnotations(lr, map[string]string{history.AnnotationAdopted: "true"})
+		} else {
+			meta.RemoveAnnotations(lr, history.AnnotationAdopted)
 		}
 		if err := r.client.Update(ctx, lr); err != nil {
 			return errors.Wrapf(err, "cannot reuse LockRevision %s", name)
