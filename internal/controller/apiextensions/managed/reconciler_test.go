@@ -1101,6 +1101,10 @@ func TestCRDChangedPredicate(t *testing.T) {
 			Name:            "databases.example.com",
 			Generation:      1,
 			ResourceVersion: "10",
+			ManagedFields: []metav1.ManagedFieldsEntry{{
+				Manager:   FieldOwnerMRD,
+				Operation: metav1.ManagedFieldsOperationApply,
+			}},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: "apiextensions.crossplane.io/v1alpha1",
 				Kind:       "ManagedResourceDefinition",
@@ -1135,12 +1139,23 @@ func TestCRDChangedPredicate(t *testing.T) {
 			mutate: func(c *extv1.CustomResourceDefinition) {
 				c.ResourceVersion = "11"
 				c.Annotations = map[string]string{"foo": "bar"}
+				c.ManagedFields = append(c.ManagedFields, metav1.ManagedFieldsEntry{
+					Manager:     "kube-apiserver",
+					Operation:   metav1.ManagedFieldsOperationUpdate,
+					Subresource: "status",
+				})
 				c.Status.Conditions = append(c.Status.Conditions, extv1.CustomResourceDefinitionCondition{
 					Type:   extv1.NamesAccepted,
 					Status: extv1.ConditionTrue,
 				})
 			},
 			want: false,
+		},
+		"ManagedFieldsReset": {
+			mutate: func(c *extv1.CustomResourceDefinition) {
+				c.ManagedFields = nil
+			},
+			want: true,
 		},
 		"GenerationChanged": {
 			mutate: func(c *extv1.CustomResourceDefinition) {

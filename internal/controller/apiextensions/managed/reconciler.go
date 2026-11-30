@@ -323,10 +323,13 @@ func unstructuredCRDStatus(u *kunstructured.Unstructured, out *extv1.CustomResou
 	}
 	m, ok := raw.(map[string]any)
 	if !ok {
-		return errors.Errorf("unexpected status type %T", raw)
+		return errors.Errorf("cannot read readiness status of CustomResourceDefinition %q: unexpected status type %T", u.GetName(), raw)
 	}
 	*out = extv1.CustomResourceDefinitionStatus{}
-	return runtime.DefaultUnstructuredConverter.FromUnstructured(m, out)
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(m, out); err != nil {
+		return errors.Wrapf(err, "cannot read readiness status of CustomResourceDefinition %q", u.GetName())
+	}
+	return nil
 }
 
 // handOverControl lets the CRD we are about to apply take control from the

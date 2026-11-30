@@ -17,10 +17,12 @@ limitations under the License.
 package managed
 
 import (
+	"slices"
 	"strings"
 
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	kevent "sigs.k8s.io/controller-runtime/pkg/event"
@@ -94,9 +96,18 @@ func crdChanged() predicate.Funcs {
 			if xcrd.IsEstablished(oldCRD.Status) != xcrd.IsEstablished(newCRD.Status) {
 				return true
 			}
+			if hasFieldOwner(oldCRD, FieldOwnerMRD) != hasFieldOwner(newCRD, FieldOwnerMRD) {
+				return true
+			}
 			return !apiequality.Semantic.DeepEqual(oldCRD.GetOwnerReferences(), newCRD.GetOwnerReferences())
 		},
 	}
+}
+
+func hasFieldOwner(obj metav1.Object, owner string) bool {
+	return slices.ContainsFunc(obj.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool {
+		return e.Manager == owner
+	})
 }
 
 // ReconcilerOption is used to configure the Reconciler.
