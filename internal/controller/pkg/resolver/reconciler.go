@@ -50,6 +50,7 @@ import (
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/statusguard"
 	internaldag "github.com/crossplane/crossplane/v2/internal/dag"
 	"github.com/crossplane/crossplane/v2/internal/features"
 )
@@ -216,6 +217,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	status := r.conditions.For(lock)
 
+	statusBefore := statusguard.Take(lock)
+
 	// If no packages exist in Lock then we remove finalizer and wait until
 	// a package is added to reconcile again. This allows for cleanup of the
 	// Lock when uninstalling Crossplane after all packages have already
@@ -299,7 +302,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	if len(implied) == 0 {
 		status.MarkConditions(v1beta1.ResolutionSucceeded())
-		return reconcile.Result{}, errors.Wrap(r.kube.Status().Update(ctx, lock), errCannotUpdateStatus)
+		return reconcile.Result{}, errors.Wrap(r.updateStatus(ctx, lock, statusBefore), errCannotUpdateStatus)
 	}
 
 	// If we are missing a node, we want to create it. The resolver never
@@ -431,7 +434,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		status.MarkConditions(v1beta1.ResolutionSucceeded())
 
-		return reconcile.Result{}, errors.Wrap(r.kube.Status().Update(ctx, lock), errCannotUpdateStatus)
+		return reconcile.Result{}, errors.Wrap(r.updateStatus(ctx, lock, statusBefore), errCannotUpdateStatus)
 	}
 
 	if !r.features.Enabled(features.EnableAlphaDependencyVersionUpgrades) {
@@ -481,7 +484,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	status.MarkConditions(v1beta1.ResolutionSucceeded())
 
-	return reconcile.Result{}, errors.Wrap(r.kube.Status().Update(ctx, lock), errCannotUpdateStatus)
+	return reconcile.Result{}, errors.Wrap(r.updateStatus(ctx, lock, statusBefore), errCannotUpdateStatus)
+}
+
+func (r *Reconciler) updateStatus(ctx context.Context, lock *v1beta1.Lock, before statusguard.Snapshot) error {
+	if !before.Changed(lock) {
+		return nil
+	}
+
+	return r.kube.Status().Update(ctx, lock)
 }
 
 func (r *Reconciler) findDependencyVersionToInstall(ctx context.Context, dep *v1beta1.Dependency, log logging.Logger, ref name.Reference) (string, error) {

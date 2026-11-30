@@ -57,6 +57,7 @@ import (
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/statusguard"
 	"github.com/crossplane/crossplane/v2/internal/converter"
 	"github.com/crossplane/crossplane/v2/internal/dag"
 	"github.com/crossplane/crossplane/v2/internal/features"
@@ -381,6 +382,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	status := r.conditions.For(pr)
 
+	statusBefore := statusguard.Take(pr)
+
 	log = log.WithValues(
 		"uid", pr.GetUID(),
 		"version", pr.GetResourceVersion(),
@@ -491,7 +494,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			status.MarkConditions(v1.RevisionHealthy())
 
-			return reconcile.Result{Requeue: false}, errors.Wrap(r.kube.Status().Update(ctx, pr), errUpdateStatus)
+			return reconcile.Result{Requeue: false}, errors.Wrap(r.updateStatus(ctx, pr, statusBefore, false), errUpdateStatus)
 		}
 	}
 
@@ -579,7 +582,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	meta.AddLabels(pr, pkgMeta.GetLabels())
 	meta.AddAnnotations(pr, pkgMeta.GetAnnotations())
 
+	// Update overwrites pr's status with the server's response, so write it regardless.
+	metaUpdated := false
+
 	if !maps.Equal(labelsBefore, pr.GetLabels()) || !maps.Equal(annotationsBefore, pr.GetAnnotations()) {
+		metaUpdated = true
+
 		if err := r.kube.Update(ctx, pr); err != nil {
 			if kerrors.IsConflict(err) {
 				return reconcile.Result{Requeue: true}, nil
@@ -709,7 +717,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	status.MarkConditions(v1.RevisionHealthy())
 
-	return reconcile.Result{Requeue: false}, errors.Wrap(r.kube.Status().Update(ctx, pr), errUpdateStatus)
+	return reconcile.Result{Requeue: false}, errors.Wrap(r.updateStatus(ctx, pr, statusBefore, metaUpdated), errUpdateStatus)
+}
+
+func (r *Reconciler) updateStatus(ctx context.Context, pr v1.PackageRevision, before statusguard.Snapshot, force bool) error {
+	if !force && !before.Changed(pr) {
+		return nil
+	}
+
+	return r.kube.Status().Update(ctx, pr)
 }
 
 func (r *Reconciler) deactivateRevision(ctx context.Context, pr v1.PackageRevision) error {

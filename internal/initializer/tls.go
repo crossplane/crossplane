@@ -318,6 +318,12 @@ func (e *TLSCertificateGenerator) Run(ctx context.Context, kube client.Client) e
 		return nil
 	}
 
+	// Any error reading the secrets falls through to the slow path, which reports it.
+	if e.certificatesComplete(ctx, kube) {
+		e.log.Debug("TLS secrets are complete, skipping CA load.")
+		return nil
+	}
+
 	signer, err := e.loadOrGenerateCA(ctx, kube, types.NamespacedName{
 		Name:      e.caSecretName,
 		Namespace: e.namespace,
@@ -345,6 +351,25 @@ func (e *TLSCertificateGenerator) Run(ctx context.Context, kube client.Client) e
 	}
 
 	return nil
+}
+
+func (e *TLSCertificateGenerator) certificatesComplete(ctx context.Context, kube client.Client) bool {
+	for _, name := range []*string{e.tlsServerSecretName, e.tlsClientSecretName} {
+		if name == nil {
+			continue
+		}
+
+		sec := &corev1.Secret{}
+		if err := kube.Get(ctx, types.NamespacedName{Name: *name, Namespace: e.namespace}, sec); err != nil {
+			return false
+		}
+
+		if len(sec.Data[corev1.TLSCertKey]) == 0 || len(sec.Data[corev1.TLSPrivateKeyKey]) == 0 {
+			return false
+		}
+	}
+
+	return true
 }
 
 func parseCertificateSigner(key, cert []byte) (*CertificateSigner, error) {

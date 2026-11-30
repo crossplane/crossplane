@@ -27,7 +27,6 @@ import (
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -852,6 +851,7 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 			reason: "Should return an error if we cannot get the owned object.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
+					MockScheme: test.NewMockSchemeFn(releaseScheme(t)),
 					MockGet: func(_ context.Context, _ client.ObjectKey, _ client.Object) error {
 						return errBoom
 					},
@@ -881,6 +881,7 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 			reason: "Should ignore if we the owned object does not exist.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
+					MockScheme: test.NewMockSchemeFn(releaseScheme(t)),
 					MockGet: func(_ context.Context, _ client.ObjectKey, _ client.Object) error {
 						return kerrors.NewNotFound(schema.GroupResource{}, "")
 					},
@@ -906,12 +907,13 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 				err: nil,
 			},
 		},
-		"CannotUpdate": {
-			reason: "Should return an error if we cannot update the owned object.",
+		"CannotPatch": {
+			reason: "Should return an error if we cannot patch the owned object.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
+					MockScheme: test.NewMockSchemeFn(releaseScheme(t)),
 					MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
-						o := obj.(*unstructured.Unstructured)
+						o := obj.(*extv1.CustomResourceDefinition)
 						o.SetOwnerReferences([]metav1.OwnerReference{
 							{
 								APIVersion: "pkg.crossplane.io/v1",
@@ -930,7 +932,7 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 						})
 						return nil
 					},
-					MockUpdate: func(_ context.Context, _ client.Object, _ ...client.UpdateOption) error {
+					MockPatch: func(_ context.Context, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
 						return errBoom
 					},
 				}),
@@ -959,10 +961,11 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 			reason: "Should not return an error if there are no objects in the status.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
+					MockScheme: test.NewMockSchemeFn(releaseScheme(t)),
 					MockGet: func(_ context.Context, _ client.ObjectKey, _ client.Object) error {
 						return nil
 					},
-					MockUpdate: func(_ context.Context, _ client.Object, _ ...client.UpdateOption) error {
+					MockPatch: func(_ context.Context, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
 						return nil
 					},
 				}),
@@ -980,8 +983,9 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 			reason: "ReleaseObjects should make no updates if the object is already released.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
+					MockScheme: test.NewMockSchemeFn(releaseScheme(t)),
 					MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
-						o := obj.(*unstructured.Unstructured)
+						o := obj.(*extv1.CustomResourceDefinition)
 						o.SetOwnerReferences([]metav1.OwnerReference{
 							{
 								APIVersion: "pkg.crossplane.io/v1",
@@ -1000,8 +1004,8 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 						})
 						return nil
 					},
-					MockUpdate: func(_ context.Context, _ client.Object, _ ...client.UpdateOption) error {
-						t.Errorf("should not have called update")
+					MockPatch: func(_ context.Context, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
+						t.Errorf("should not have called patch")
 						return nil
 					},
 				}),
@@ -1030,8 +1034,9 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 			reason: "ReleaseObjects must not establish ownership from a status reference alone.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
+					MockScheme: test.NewMockSchemeFn(releaseScheme(t)),
 					MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
-						o := obj.(*unstructured.Unstructured)
+						o := obj.(*extv1.CustomResourceDefinition)
 						o.SetOwnerReferences([]metav1.OwnerReference{
 							{
 								APIVersion: "pkg.crossplane.io/v1",
@@ -1043,7 +1048,7 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 						})
 						return nil
 					},
-					MockUpdate: func(_ context.Context, _ client.Object, _ ...client.UpdateOption) error {
+					MockPatch: func(_ context.Context, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
 						t.Error("must not change an object the revision does not own")
 						return nil
 					},
@@ -1076,8 +1081,9 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 			reason: "ReleaseObjects should be successful if we can release control of existing objects",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
+					MockScheme: test.NewMockSchemeFn(releaseScheme(t)),
 					MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
-						o := obj.(*unstructured.Unstructured)
+						o := obj.(*extv1.CustomResourceDefinition)
 						o.SetOwnerReferences([]metav1.OwnerReference{
 							{
 								APIVersion: "pkg.crossplane.io/v1",
@@ -1096,8 +1102,8 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 						})
 						return nil
 					},
-					MockUpdate: func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
-						o := obj.(*unstructured.Unstructured)
+					MockPatch: func(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+						o := obj.(*extv1.CustomResourceDefinition)
 						if len(o.GetOwnerReferences()) != 2 {
 							t.Errorf("expected 2 owner references, got %d", len(o.GetOwnerReferences()))
 						}
@@ -1137,6 +1143,133 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 			err := tc.args.est.ReleaseObjects(context.TODO(), tc.args.parent)
 			if diff := cmp.Diff(tc.want.err, err, test.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\ne.Check(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func releaseScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+
+	s := runtime.NewScheme()
+	if err := extv1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+
+	return s
+}
+
+func TestAPIEstablisherReleaseObjectsReadsFromCache(t *testing.T) {
+	controls := true
+
+	owner := func() []metav1.OwnerReference {
+		return []metav1.OwnerReference{{
+			APIVersion: "pkg.crossplane.io/v1",
+			Kind:       "ProviderRevision",
+			Name:       "provider-helm-ce18dd03e6e4",
+			UID:        "some-unique-uid-2312",
+			Controller: &controls,
+		}}
+	}
+
+	parent := func(ref xpv2.TypedReference) *v1.ProviderRevision {
+		return &v1.ProviderRevision{
+			ObjectMeta: metav1.ObjectMeta{UID: "some-unique-uid-2312"},
+			Status: v1.ProviderRevisionStatus{
+				PackageRevisionStatus: v1.PackageRevisionStatus{ObjectRefs: []xpv2.TypedReference{ref}},
+			},
+		}
+	}
+
+	cases := map[string]struct {
+		reason string
+		ref    xpv2.TypedReference
+		get    func(t *testing.T, obj client.Object)
+	}{
+		"RegisteredKind": {
+			reason: "A kind that is registered in the scheme should be read as a typed object.",
+			ref:    xpv2.TypedReference{APIVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition", Name: "things.example.org"},
+			get: func(t *testing.T, obj client.Object) {
+				t.Helper()
+
+				crd, ok := obj.(*extv1.CustomResourceDefinition)
+				if !ok {
+					t.Fatalf("want *extv1.CustomResourceDefinition, got %T", obj)
+				}
+
+				crd.SetResourceVersion("42")
+				crd.SetOwnerReferences(owner())
+			},
+		},
+		"UnregisteredKind": {
+			reason: "A kind that isn't registered in the scheme should be read as PartialObjectMetadata, not unstructured.",
+			ref:    xpv2.TypedReference{APIVersion: "example.org/v1", Kind: "Thing", Name: "thing"},
+			get: func(t *testing.T, obj client.Object) {
+				t.Helper()
+
+				pom, ok := obj.(*metav1.PartialObjectMetadata)
+				if !ok {
+					t.Fatalf("want *metav1.PartialObjectMetadata, got %T", obj)
+				}
+
+				if diff := cmp.Diff(schema.GroupVersionKind{Group: "example.org", Version: "v1", Kind: "Thing"}, pom.GroupVersionKind()); diff != "" {
+					t.Errorf("-want GVK, +got GVK:\n%s", diff)
+				}
+
+				pom.SetResourceVersion("42")
+				pom.SetOwnerReferences(owner())
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			patched := false
+
+			est := newAPIEstablisher(&test.MockClient{
+				MockScheme: test.NewMockSchemeFn(releaseScheme(t)),
+				MockGet: func(_ context.Context, key client.ObjectKey, obj client.Object) error {
+					if key.Name != tc.ref.Name {
+						t.Errorf("Get: want name %q, got %q", tc.ref.Name, key.Name)
+					}
+
+					tc.get(t, obj)
+
+					return nil
+				},
+				MockUpdate: func(_ context.Context, _ client.Object, _ ...client.UpdateOption) error {
+					t.Errorf("\n%s\nmust not Update an object that was read from a cache", tc.reason)
+					return nil
+				},
+				MockPatch: func(_ context.Context, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
+					patched = true
+
+					for _, o := range obj.GetOwnerReferences() {
+						if o.Controller != nil && *o.Controller {
+							t.Errorf("want controller to be released, got %v", o)
+						}
+					}
+
+					data, err := patch.Data(obj)
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					want := `{"metadata":{"ownerReferences":[{"apiVersion":"pkg.crossplane.io/v1","controller":false,"kind":"ProviderRevision","name":"provider-helm-ce18dd03e6e4","uid":"some-unique-uid-2312"}],"resourceVersion":"42"}}`
+					if diff := cmp.Diff(want, string(data)); diff != "" {
+						t.Errorf("\n%s\n-want patch, +got patch:\n%s", tc.reason, diff)
+					}
+
+					return nil
+				},
+			})
+
+			if err := est.ReleaseObjects(context.TODO(), parent(tc.ref)); err != nil {
+				t.Fatalf("\n%s\nReleaseObjects(...): unexpected error: %v", tc.reason, err)
+			}
+
+			if !patched {
+				t.Errorf("\n%s\nReleaseObjects(...): want a patch", tc.reason)
 			}
 		})
 	}

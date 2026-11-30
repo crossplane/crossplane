@@ -45,6 +45,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
 	fakexpkg "github.com/crossplane/crossplane-runtime/v2/pkg/xpkg/fake"
 
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/dag"
@@ -1989,6 +1990,72 @@ func TestReconcileAdoptExternalFunction(t *testing.T) {
 
 			if diff := cmp.Diff(tc.want.owners, updated.GetOwnerReferences()); diff != "" {
 				t.Errorf("\n%s\nowner references: -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestReconcileStatusWrites(t *testing.T) {
+	cases := map[string]struct {
+		reason           string
+		conditions       []xpv2.Condition
+		wantStatusUpdate bool
+	}{
+		"AlreadyResolved": {
+			reason:     "A lock that's already marked as resolved should not have its status rewritten.",
+			conditions: []xpv2.Condition{v1beta1.ResolutionSucceeded()},
+		},
+		"NotYetResolved": {
+			reason:           "A lock that hasn't been marked as resolved should have its status written.",
+			wantStatusUpdate: true,
+		},
+		"PreviouslyFailed": {
+			reason:           "A lock that was marked as failed should have its status written once resolution succeeds.",
+			conditions:       []xpv2.Condition{v1beta1.ResolutionFailed(errBoom)},
+			wantStatusUpdate: true,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			statusUpdates := 0
+
+			r := NewReconciler(&fake.Manager{
+				Client: &test.MockClient{
+					MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
+						l := o.(*v1beta1.Lock)
+						l.Packages = []v1beta1.LockPackage{{
+							Name:    "cool-package",
+							Type:    ptr.To(v1beta1.ProviderPackageType),
+							Source:  "cool-repo/cool-image",
+							Version: "v0.0.1",
+						}}
+						l.SetConditions(tc.conditions...)
+
+						return nil
+					}),
+					MockUpdate: test.NewMockUpdateFn(nil),
+					MockStatusUpdate: func(_ context.Context, _ client.Object, _ ...client.SubResourceUpdateOption) error {
+						statusUpdates++
+						return nil
+					},
+				},
+			},
+				WithLogger(testLog),
+				WithNewDagFn(func() dag.DAG {
+					return &fakedag.MockDag{
+						MockInit: func(_ []dag.Node) ([]dag.Node, error) { return nil, nil },
+						MockSort: func() ([]string, error) { return nil, nil },
+					}
+				}),
+			)
+
+			if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "test"}}); err != nil {
+				t.Fatalf("\n%s\nr.Reconcile(...): unexpected error: %v", tc.reason, err)
+			}
+
+			if got := statusUpdates > 0; got != tc.wantStatusUpdate {
+				t.Errorf("\n%s\nr.Reconcile(...): Status().Update called = %t, want %t", tc.reason, got, tc.wantStatusUpdate)
 			}
 		})
 	}

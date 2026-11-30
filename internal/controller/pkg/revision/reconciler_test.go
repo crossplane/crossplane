@@ -1018,3 +1018,120 @@ func TestReconcile(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileStatusWrites(t *testing.T) {
+	testLog := logging.NewLogrLogger(zap.New(zap.UseDevMode(true), zap.WriteTo(io.Discard)).WithName("testlog"))
+
+	refs := []xpv2.TypedReference{{
+		APIVersion: "apiextensions.k8s.io/v1",
+		Kind:       "CustomResourceDefinition",
+		Name:       "releases.helm.crossplane.io",
+	}}
+
+	settled := func(state v1.PackageRevisionDesiredState, annotations map[string]string) func(o client.Object) error {
+		return func(o client.Object) error {
+			pr := o.(*v1.ProviderRevision)
+			pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
+			pr.SetDesiredState(state)
+			pr.SetAnnotations(annotations)
+			pr.SetResolvedSource("xpkg.crossplane.io/test:v1.0.0")
+			pr.SetObjects(refs)
+			pr.SetConditions(v1.RevisionHealthy())
+
+			return nil
+		}
+	}
+
+	cases := map[string]struct {
+		reason           string
+		get              func(o client.Object) error
+		wantUpdate       bool
+		wantStatusUpdate bool
+	}{
+		"InactiveSteadyState": {
+			reason: "An inactive revision whose status is already up to date should not write its status.",
+			get:    settled(v1.PackageRevisionInactive, nil),
+		},
+		"InactiveStatusChanged": {
+			reason: "An inactive revision that isn't yet marked healthy should write its status.",
+			get: func(o client.Object) error {
+				pr := o.(*v1.ProviderRevision)
+				pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
+				pr.SetDesiredState(v1.PackageRevisionInactive)
+				pr.SetObjects(refs)
+
+				return nil
+			},
+			wantStatusUpdate: true,
+		},
+		"ActiveSteadyState": {
+			reason: "An active revision whose status is already up to date should not write its status.",
+			get:    settled(v1.PackageRevisionActive, map[string]string{"author": "crossplane"}),
+		},
+		"ActiveStatusChanged": {
+			reason: "An active revision that isn't yet marked healthy should write its status.",
+			get: func(o client.Object) error {
+				pr := o.(*v1.ProviderRevision)
+				pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
+				pr.SetDesiredState(v1.PackageRevisionActive)
+				pr.SetAnnotations(map[string]string{"author": "crossplane"})
+
+				return nil
+			},
+			wantStatusUpdate: true,
+		},
+		"ActiveMetadataUpdated": {
+			reason:           "An active revision whose metadata was updated must write its status, because Update overwrites it.",
+			get:              settled(v1.PackageRevisionActive, nil),
+			wantUpdate:       true,
+			wantStatusUpdate: true,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var updates, statusUpdates int
+
+			r := NewReconciler(&fake.Manager{},
+				WithLogger(testLog),
+				WithNewPackageRevisionFn(func() v1.PackageRevision { return &v1.ProviderRevision{} }),
+				WithClientApplicator(resource.ClientApplicator{
+					Client: &test.MockClient{
+						MockGet: test.NewMockGetFn(nil, tc.get),
+						MockUpdate: func(_ context.Context, _ client.Object, _ ...client.UpdateOption) error {
+							updates++
+							return nil
+						},
+						MockStatusUpdate: func(_ context.Context, _ client.Object, _ ...client.SubResourceUpdateOption) error {
+							statusUpdates++
+							return nil
+						},
+					},
+				}),
+				WithDependencyManager(&MockDependencyManager{MockRemoveSelf: NewMockRemoveSelfFn(nil)}),
+				WithFinalizer(resource.FinalizerFns{AddFinalizerFn: func(_ context.Context, _ resource.Object) error {
+					return nil
+				}}),
+				WithEstablisher(&MockEstablisher{
+					MockEstablish:  NewMockEstablishFn(refs, nil),
+					MockRelinquish: NewMockRelinquishFn(nil),
+				}),
+				WithClient(&xpkgfake.MockClient{MockGet: xpkgfake.NewMockGetFn(mockPackage(), nil)}),
+				WithLinter(&MockLinter{MockLint: NewMockLintFn(nil)}),
+				WithVersioner(&verfake.MockVersioner{MockInConstraints: verfake.NewMockInConstraintsFn(true, nil)}),
+			)
+
+			if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err != nil {
+				t.Fatalf("\n%s\nr.Reconcile(...): unexpected error: %v", tc.reason, err)
+			}
+
+			if got := updates > 0; got != tc.wantUpdate {
+				t.Errorf("\n%s\nr.Reconcile(...): Update called = %t, want %t", tc.reason, got, tc.wantUpdate)
+			}
+
+			if got := statusUpdates > 0; got != tc.wantStatusUpdate {
+				t.Errorf("\n%s\nr.Reconcile(...): Status().Update called = %t, want %t", tc.reason, got, tc.wantStatusUpdate)
+			}
+		})
+	}
+}

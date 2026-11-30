@@ -895,3 +895,112 @@ func flagsWithFeatures(features ...feature.Flag) *feature.Flags {
 
 	return flags
 }
+
+func TestReconcileStatusWrites(t *testing.T) {
+	testLog := logging.NewLogrLogger(zap.New(zap.UseDevMode(true), zap.WriteTo(io.Discard)).WithName("testlog"))
+
+	notHealthyYet := v1.RuntimeUnhealthy().WithMessage("Package revision is not healthy yet")
+
+	cases := map[string]struct {
+		reason           string
+		get              func(pr *v1.ProviderRevision)
+		post             func(pr v1.PackageRevisionWithRuntime)
+		wantStatusUpdate bool
+	}{
+		"InactiveSteadyState": {
+			reason: "An inactive revision whose runtime is already marked healthy should not write its status.",
+			get: func(pr *v1.ProviderRevision) {
+				pr.SetDesiredState(v1.PackageRevisionInactive)
+				pr.SetConditions(v1.RuntimeHealthy())
+			},
+		},
+		"InactiveStatusChanged": {
+			reason: "An inactive revision whose runtime isn't yet marked healthy should write its status.",
+			get: func(pr *v1.ProviderRevision) {
+				pr.SetDesiredState(v1.PackageRevisionInactive)
+			},
+			wantStatusUpdate: true,
+		},
+		"ActiveSteadyState": {
+			reason: "An active, healthy revision whose runtime is already marked healthy should not write its status.",
+			get: func(pr *v1.ProviderRevision) {
+				pr.SetDesiredState(v1.PackageRevisionActive)
+				pr.SetConditions(v1.RevisionHealthy(), v1.RuntimeHealthy())
+			},
+			post: func(pr v1.PackageRevisionWithRuntime) { pr.SetConditions(v1.RuntimeHealthy()) },
+		},
+		"ActiveStatusChanged": {
+			reason: "An active revision whose runtime has just become healthy should write its status.",
+			get: func(pr *v1.ProviderRevision) {
+				pr.SetDesiredState(v1.PackageRevisionActive)
+				pr.SetConditions(v1.RevisionHealthy())
+			},
+			post:             func(pr v1.PackageRevisionWithRuntime) { pr.SetConditions(v1.RuntimeHealthy()) },
+			wantStatusUpdate: true,
+		},
+		"WaitingForHealthySteadyState": {
+			reason: "A revision that's still waiting to be healthy should not rewrite an unchanged status.",
+			get: func(pr *v1.ProviderRevision) {
+				pr.SetDesiredState(v1.PackageRevisionActive)
+				pr.SetConditions(notHealthyYet)
+			},
+		},
+		"WaitingForHealthyStatusChanged": {
+			reason: "A revision that starts waiting to be healthy should write its status.",
+			get: func(pr *v1.ProviderRevision) {
+				pr.SetDesiredState(v1.PackageRevisionActive)
+			},
+			wantStatusUpdate: true,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			statusUpdates := 0
+
+			r := NewReconciler(&fake.Manager{
+				Client: &test.MockClient{
+					MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
+						if pr, ok := o.(*v1.ProviderRevision); ok {
+							pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
+							tc.get(pr)
+						}
+
+						return nil
+					}),
+					MockStatusUpdate: func(_ context.Context, _ client.Object, _ ...client.SubResourceUpdateOption) error {
+						statusUpdates++
+						return nil
+					},
+				},
+			},
+				WithNewPackageRevisionWithRuntimeFn(func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }),
+				WithLogger(testLog),
+				WithRecorder(event.NewNopRecorder()),
+				WithRuntimeHooks(&MockHooks{
+					MockPre: func(_ context.Context, _ v1.PackageRevisionWithRuntime, _ *v1beta1.DeploymentRuntimeConfig) error {
+						return nil
+					},
+					MockDeactivate: func(_ context.Context, _ v1.PackageRevisionWithRuntime, _ *v1beta1.DeploymentRuntimeConfig) error {
+						return nil
+					},
+					MockPost: func(_ context.Context, pr v1.PackageRevisionWithRuntime, _ *v1beta1.DeploymentRuntimeConfig) error {
+						if tc.post != nil {
+							tc.post(pr)
+						}
+
+						return nil
+					},
+				}),
+			)
+
+			if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err != nil {
+				t.Fatalf("\n%s\nr.Reconcile(...): unexpected error: %v", tc.reason, err)
+			}
+
+			if got := statusUpdates > 0; got != tc.wantStatusUpdate {
+				t.Errorf("\n%s\nr.Reconcile(...): Status().Update called = %t, want %t", tc.reason, got, tc.wantStatusUpdate)
+			}
+		})
+	}
+}

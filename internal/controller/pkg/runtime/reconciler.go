@@ -46,6 +46,7 @@ import (
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/revision"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/statusguard"
 	"github.com/crossplane/crossplane/v2/internal/features"
 )
 
@@ -237,6 +238,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	status := r.conditions.For(pr)
 
+	statusBefore := statusguard.Take(pr)
+
 	log = log.WithValues(
 		"uid", pr.GetUID(),
 		"version", pr.GetResourceVersion(),
@@ -292,7 +295,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		status.MarkConditions(v1.RuntimeHealthy())
 
-		return reconcile.Result{Requeue: false}, errors.Wrap(r.client.Status().Update(ctx, pr), errUpdateStatus)
+		return reconcile.Result{Requeue: false}, errors.Wrap(r.updateStatus(ctx, pr, statusBefore), errUpdateStatus)
 	}
 
 	// Run pre-establish hooks
@@ -316,7 +319,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		log.Debug("Waiting for the package revision to be healthy before running post-establish hooks")
 		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage("Package revision is not healthy yet"))
 
-		return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, pr), errUpdateStatus)
+		return reconcile.Result{}, errors.Wrap(r.updateStatus(ctx, pr, statusBefore), errUpdateStatus)
 	}
 
 	// Run post-establish hooks. Post will set the healthy condition if
@@ -343,7 +346,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		r.record.Event(pr, event.Normal(reasonSync, "Successfully configured package revision"))
 	}
 
-	return reconcile.Result{Requeue: false}, errors.Wrap(r.client.Status().Update(ctx, pr), errUpdateStatus)
+	return reconcile.Result{Requeue: false}, errors.Wrap(r.updateStatus(ctx, pr, statusBefore), errUpdateStatus)
+}
+
+func (r *Reconciler) updateStatus(ctx context.Context, pr v1.PackageRevisionWithRuntime, before statusguard.Snapshot) error {
+	if !before.Changed(pr) {
+		return nil
+	}
+
+	return r.client.Status().Update(ctx, pr)
 }
 
 // runtimeConfig returns the DeploymentRuntimeConfig for the supplied revision.

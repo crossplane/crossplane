@@ -23,7 +23,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -772,6 +774,107 @@ func TestTLSCertificateGeneratorRun(t *testing.T) {
 			err := e.Run(context.Background(), tc.args.kube)
 			if diff := cmp.Diff(tc.want.err, err, test.EquateErrors()); diff != "" {
 				t.Errorf("\n%sch\nRun(...): -want err, +got err:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestTLSCertificateGeneratorRunSkipsCAWhenComplete(t *testing.T) {
+	complete := func() *corev1.Secret {
+		return &corev1.Secret{Data: map[string][]byte{
+			corev1.TLSCertKey:       []byte("cert"),
+			corev1.TLSPrivateKeyKey: []byte("key"),
+		}}
+	}
+
+	cases := map[string]struct {
+		reason    string
+		secrets   map[string]*corev1.Secret
+		opts      []TLSCertificateGeneratorOption
+		wantCAGet bool
+	}{
+		"ServerAndClientComplete": {
+			reason:  "The CA must not be read when the server and client secrets are complete.",
+			secrets: map[string]*corev1.Secret{tlsServerSecretName: complete(), tlsClientSecretName: complete()},
+			opts: []TLSCertificateGeneratorOption{
+				TLSCertificateGeneratorWithServerSecretName(tlsServerSecretName, []string{subject}),
+				TLSCertificateGeneratorWithClientSecretName(tlsClientSecretName, []string{subject}),
+			},
+		},
+		"OnlyServerConfiguredAndComplete": {
+			reason:  "The CA must not be read when the only configured secret is complete.",
+			secrets: map[string]*corev1.Secret{tlsServerSecretName: complete()},
+			opts: []TLSCertificateGeneratorOption{
+				TLSCertificateGeneratorWithServerSecretName(tlsServerSecretName, []string{subject}),
+			},
+		},
+		"ClientMissingKey": {
+			reason: "The CA must be read if a secret has a certificate but no key.",
+			secrets: map[string]*corev1.Secret{
+				tlsServerSecretName: complete(),
+				tlsClientSecretName: {Data: map[string][]byte{corev1.TLSCertKey: []byte("cert")}},
+			},
+			opts: []TLSCertificateGeneratorOption{
+				TLSCertificateGeneratorWithServerSecretName(tlsServerSecretName, []string{subject}),
+				TLSCertificateGeneratorWithClientSecretName(tlsClientSecretName, []string{subject}),
+			},
+			wantCAGet: true,
+		},
+		"ServerNotFound": {
+			reason:  "The CA must be read if a configured secret doesn't exist.",
+			secrets: map[string]*corev1.Secret{tlsClientSecretName: complete()},
+			opts: []TLSCertificateGeneratorOption{
+				TLSCertificateGeneratorWithServerSecretName(tlsServerSecretName, []string{subject}),
+				TLSCertificateGeneratorWithClientSecretName(tlsClientSecretName, []string{subject}),
+			},
+			wantCAGet: true,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			caGets := 0
+
+			kube := &test.MockClient{
+				MockGet: func(_ context.Context, key client.ObjectKey, obj client.Object) error {
+					if key.Name == caCertSecretName {
+						caGets++
+
+						ca := &corev1.Secret{Data: map[string][]byte{
+							corev1.TLSCertKey:       []byte(caCert),
+							corev1.TLSPrivateKeyKey: []byte(caKey),
+						}}
+						ca.DeepCopyInto(obj.(*corev1.Secret))
+
+						return nil
+					}
+
+					s, ok := tc.secrets[key.Name]
+					if !ok {
+						return kerrors.NewNotFound(schema.GroupResource{}, key.Name)
+					}
+
+					s.DeepCopyInto(obj.(*corev1.Secret))
+
+					return nil
+				},
+				MockCreate: test.NewMockCreateFn(nil),
+				MockUpdate: test.NewMockUpdateFn(nil),
+			}
+
+			e := NewTLSCertificateGenerator(secretNS, caCertSecretName, tc.opts...)
+			e.certificate = &MockCertificateGenerator{
+				MockGenerate: func(_ *x509.Certificate, _ *CertificateSigner) ([]byte, []byte, error) {
+					return []byte(caKey), []byte(caCert), nil
+				},
+			}
+
+			if err := e.Run(context.Background(), kube); err != nil {
+				t.Fatalf("\n%s\nRun(...): unexpected error: %v", tc.reason, err)
+			}
+
+			if got := caGets > 0; got != tc.wantCAGet {
+				t.Errorf("\n%s\nRun(...): CA secret read = %t, want %t", tc.reason, got, tc.wantCAGet)
 			}
 		})
 	}

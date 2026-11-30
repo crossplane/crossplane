@@ -29,7 +29,6 @@ import (
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -169,22 +168,25 @@ func (e *APIEstablisher) ReleaseObjects(ctx context.Context, parent v1.PackageRe
 			default:
 			}
 
-			u := unstructured.Unstructured{}
-			u.SetAPIVersion(ref.APIVersion)
-			u.SetKind(ref.Kind)
-			u.SetName(ref.Name)
+			// Unstructured objects bypass the manager's cache, so read typed objects or metadata.
+			obj := e.newOwnedObject(ref)
 
-			if err := e.client.Get(ctx, types.NamespacedName{Name: u.GetName()}, &u); err != nil {
+			if err := e.client.Get(ctx, types.NamespacedName{Name: ref.Name}, obj); err != nil {
 				if kerrors.IsNotFound(err) {
 					// This is not expected, but still not an error for releasing objects.
 					return nil
 				}
 
-				return errors.Wrapf(err, errFmtGetOwnedObject, u.GetKind(), u.GetName())
+				return errors.Wrapf(err, errFmtGetOwnedObject, ref.Kind, ref.Name)
 			}
 
-			ors := u.GetOwnerReferences()
+			ors := obj.GetOwnerReferences()
 			changed := false
+
+			before, ok := obj.DeepCopyObject().(client.Object)
+			if !ok {
+				return errors.New(errAssertClientObj)
+			}
 
 			for i := range ors {
 				if ors[i].UID == parent.GetUID() {
@@ -199,10 +201,11 @@ func (e *APIEstablisher) ReleaseObjects(ctx context.Context, parent v1.PackageRe
 
 			// Only release existing control here.
 			if changed {
-				u.SetOwnerReferences(ors)
+				obj.SetOwnerReferences(ors)
 
-				if err := e.client.Update(ctx, &u); err != nil {
-					return errors.Wrapf(err, errFmtUpdateOwnedObject, u.GetKind(), u.GetName())
+				// Patch, don't Update: cached objects can be incomplete (e.g. CRD schemas are stripped).
+				if err := e.client.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+					return errors.Wrapf(err, errFmtUpdateOwnedObject, ref.Kind, ref.Name)
 				}
 			}
 
@@ -211,6 +214,23 @@ func (e *APIEstablisher) ReleaseObjects(ctx context.Context, parent v1.PackageRe
 	}
 
 	return g.Wait()
+}
+
+func (e *APIEstablisher) newOwnedObject(ref xpv2.TypedReference) client.Object {
+	gvk := schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind)
+
+	if s := e.client.Scheme(); s != nil && s.Recognizes(gvk) {
+		if o, err := s.New(gvk); err == nil {
+			if co, ok := o.(client.Object); ok {
+				return co
+			}
+		}
+	}
+
+	pom := &metav1.PartialObjectMetadata{}
+	pom.SetGroupVersionKind(gvk)
+
+	return pom
 }
 
 func (e *APIEstablisher) addLabels(objs []runtime.Object, parent v1.PackageRevision) error {
