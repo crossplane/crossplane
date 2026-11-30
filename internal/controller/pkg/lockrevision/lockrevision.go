@@ -1,0 +1,85 @@
+/*
+Copyright 2026 The Crossplane Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package lockrevision is the LockRevision package manager. It plans each
+// change to a control plane's packages as an immutable LockRevision, then
+// activates the LockRevision in phases.
+package lockrevision
+
+import (
+	"time"
+
+	ctrl "sigs.k8s.io/controller-runtime"
+
+	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
+
+	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/activation"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/deletion"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/manager"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/revision"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/runtime"
+)
+
+// Defaults for the LockRevision package manager's timings.
+const (
+	DefaultActivationDeadline = 10 * time.Minute
+	DefaultReadyFor           = time.Minute
+)
+
+// Setup the LockRevision package manager's controllers.
+func Setup(mgr ctrl.Manager, o controller.Options) error {
+	if o.ActivationDeadline == 0 {
+		o.ActivationDeadline = DefaultActivationDeadline
+	}
+	if o.ReadyFor == 0 {
+		o.ReadyFor = DefaultReadyFor
+	}
+	f := content.NewFetcher(o.Client)
+	ro := o.ForControllerRuntime()
+
+	m := manager.NewReconciler(mgr.GetClient(), f, o.Versioner, o.Namespace, o.PollInterval,
+		o.Logger.WithValues("controller", "lockrevision/manager"),
+		event.NewAPIRecorder(mgr.GetEventRecorderFor("lockrevision/manager"), o.EventFilterFunctions...))
+	if err := manager.Setup(mgr, m, ro); err != nil {
+		return errors.Wrap(err, "cannot set up the package manager controller")
+	}
+
+	a := activation.NewReconciler(mgr.GetClient(), f, o.Namespace, o.ActivationDeadline, o.ReadyFor,
+		o.Logger.WithValues("controller", "lockrevision/activation"),
+		event.NewAPIRecorder(mgr.GetEventRecorderFor("lockrevision/activation"), o.EventFilterFunctions...))
+	if err := activation.Setup(mgr, a, ro); err != nil {
+		return errors.Wrap(err, "cannot set up the activation controller")
+	}
+
+	if err := revision.Setup(mgr, f, o.Versioner, o.Logger, ro); err != nil {
+		return errors.Wrap(err, "cannot set up the revision controllers")
+	}
+
+	if err := deletion.Setup(mgr, o.Logger, ro, o.EventFilterFunctions...); err != nil {
+		return errors.Wrap(err, "cannot set up the deletion controllers")
+	}
+
+	providers := o.PackageRuntime.For(v1.ProviderKind) == controller.PackageRuntimeDeployment
+	functions := o.PackageRuntime.For(v1.FunctionKind) == controller.PackageRuntimeDeployment
+	if err := runtime.Setup(mgr, o.Namespace, o.ServiceAccount, providers, functions, o.Logger, ro); err != nil {
+		return errors.Wrap(err, "cannot set up the runtime controllers")
+	}
+	return nil
+}

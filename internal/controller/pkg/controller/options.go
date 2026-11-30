@@ -18,6 +18,8 @@ limitations under the License.
 package controller
 
 import (
+	"time"
+
 	"github.com/crossplane/crossplane-runtime/v2/pkg/controller"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/version"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
@@ -47,4 +49,13 @@ type Options struct {
 	// version constraints are checked against it. Defaults to the version
 	// linked into the binary.
 	Versioner version.Operations
+
+	// ActivationDeadline is how long a LockRevision's changed package
+	// runtimes may take to become ready before the LockRevision package
+	// manager aborts it.
+	ActivationDeadline time.Duration
+
+	// ReadyFor is how long a package runtime must stay healthy before the
+	// LockRevision package manager considers it ready.
+	ReadyFor time.Duration
 }

@@ -111,11 +111,12 @@ type startCommand struct {
 
 	PackageRuntime string `default:"Deployment" env:"PACKAGE_RUNTIME" help:"The package runtime to use for packages with a runtime (e.g. Providers and Functions)" placeholder:"runtime | runtime1=package1;runtime2=package2"`
 
-	SyncInterval                     time.Duration `default:"1h"                 help:"How often all resources will be double-checked for drift from the desired state."                  short:"s"`
+	SyncInterval                     time.Duration `default:"1h"                 help:"How often all resources will be double-checked for drift from the desired state."                                                                          short:"s"`
 	PollInterval                     time.Duration `default:"1m"                 help:"How often individual resources will be checked for drift from the desired state."`
 	MinPollInterval                  time.Duration `default:"1s"                 help:"Minimum per-resource poll interval allowed via the crossplane.io/poll-interval annotation."`
-	MaxConcurrentReconciles          int           `aliases:"max-reconcile-rate" default:"100"                                                                                            help:"The maximum number of concurrent reconcile operations (worker pool size)."`
+	MaxConcurrentReconciles          int           `aliases:"max-reconcile-rate" default:"100"                                                                                                                                                    help:"The maximum number of concurrent reconcile operations (worker pool size)."`
 	MaxConcurrentPackageEstablishers int           `default:"10"                 help:"The maximum number of goroutines to use for establishing Providers, Configurations and Functions."`
+	PackageActivationDeadline        time.Duration `default:"10m"                help:"How long a LockRevision's changed package runtimes may take to become ready before the package manager aborts it. Only used with --enable-lock-revisions."`
 
 	CircuitBreakerBurst      float64       `default:"100.0" help:"XR circuit breaker token bucket capacity."`
 	CircuitBreakerRefillRate float64       `default:"1.0"   help:"XR circuit breaker token refill rate (tokens/second)."`
@@ -139,6 +140,7 @@ type startCommand struct {
 	EnableOperations                  bool `group:"Alpha Features:" help:"Enable support for Operations."`
 	EnablePipelineInspector           bool `group:"Alpha Features:" help:"Enable support for emitting function pipeline execution data to a sidecar."`
 	EnableProviderDeletionProtection  bool `group:"Alpha Features:" help:"Enable automatic protection of Providers from deletion when they have active managed resources. Requires --enable-usages."`
+	EnableLockRevisions               bool `group:"Alpha Features:" help:"Enable the LockRevision package manager, which plans and activates package changes as immutable LockRevisions. Run the RBAC manager with --enable-lock-revisions too."`
 	EnablePipelineOCIReferences       bool `group:"Alpha Features:" help:"Enable support for referencing functions by OCI reference in Composition and Operation pipelines."`
 	EnableCompositionRevisionGC       bool `group:"Alpha Features:" help:"Enable garbage collection of unused CompositionRevisions."`
 	EnableFunctionControlledDeletion  bool `group:"Alpha Features:" help:"Enable support for Composition deletion policies (Background, Foreground, Pipeline), which control how a Composition's XRs are deleted."`
@@ -362,6 +364,11 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 	if c.EnableProviderDeletionProtection {
 		o.Features.Enable(features.EnableAlphaProviderDeletionProtection)
 		log.Info("Alpha feature enabled", "flag", features.EnableAlphaProviderDeletionProtection)
+	}
+
+	if c.EnableLockRevisions {
+		o.Features.Enable(features.EnableAlphaLockRevisions)
+		log.Info("Alpha feature enabled", "flag", features.EnableAlphaLockRevisions)
 	}
 
 	if c.EnablePipelineOCIReferences {
@@ -670,6 +677,7 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 		ServiceAccount:                   c.ServiceAccount,
 		PackageRuntime:                   pr,
 		MaxConcurrentPackageEstablishers: c.MaxConcurrentPackageEstablishers,
+		ActivationDeadline:               c.PackageActivationDeadline,
 	}
 
 	if err := pkg.Setup(mgr, po); err != nil {

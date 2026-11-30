@@ -68,6 +68,13 @@ const (
 	// Composition deletion policies. See the below design for more details.
 	// https://github.com/crossplane/crossplane/blob/main/design/one-pager-function-controlled-deletion.md
 	EnableAlphaFunctionControlledDeletion feature.Flag = "EnableAlphaFunctionControlledDeletion"
+
+	// EnableAlphaLockRevisions enables the LockRevision package manager, which
+	// plans each change to the control plane's packages as an immutable
+	// LockRevision and activates it in phases. See the below design for more
+	// details.
+	// https://github.com/crossplane/crossplane/blob/main/design/design-doc-lock-revisions.md
+	EnableAlphaLockRevisions feature.Flag = "EnableAlphaLockRevisions"
 )
 
 // Beta Feature Flags.
