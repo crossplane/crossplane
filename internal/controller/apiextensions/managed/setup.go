@@ -20,14 +20,18 @@ import (
 	"strings"
 
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
+	kevent "sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/conditions"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/xcrd"
 
 	"github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	apiextensionscontroller "github.com/crossplane/crossplane/v2/internal/controller/apiextensions/controller"
@@ -65,9 +69,34 @@ func Setup(mgr ctrl.Manager, o apiextensionscontroller.Options) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(name).
 		For(&v1alpha1.ManagedResourceDefinition{}).
-		Owns(&extv1.CustomResourceDefinition{}, builder.MatchEveryOwner).
+		Owns(&extv1.CustomResourceDefinition{}, builder.MatchEveryOwner, builder.WithPredicates(crdChanged())).
 		WithOptions(o.ForControllerRuntime()).
 		Complete(errors.WithSilentRequeueOnConflict(r))
+}
+
+func crdChanged() predicate.Funcs {
+	return predicate.Funcs{
+		UpdateFunc: func(e kevent.UpdateEvent) bool {
+			oldCRD, ok := e.ObjectOld.(*extv1.CustomResourceDefinition)
+			if !ok {
+				return false
+			}
+			newCRD, ok := e.ObjectNew.(*extv1.CustomResourceDefinition)
+			if !ok {
+				return false
+			}
+			if oldCRD.GetGeneration() != newCRD.GetGeneration() {
+				return true
+			}
+			if !oldCRD.GetDeletionTimestamp().Equal(newCRD.GetDeletionTimestamp()) {
+				return true
+			}
+			if xcrd.IsEstablished(oldCRD.Status) != xcrd.IsEstablished(newCRD.Status) {
+				return true
+			}
+			return !apiequality.Semantic.DeepEqual(oldCRD.GetOwnerReferences(), newCRD.GetOwnerReferences())
+		},
+	}
 }
 
 // ReconcilerOption is used to configure the Reconciler.

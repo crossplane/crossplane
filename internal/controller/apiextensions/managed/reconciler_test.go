@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	kevent "sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/conditions"
@@ -832,4 +833,348 @@ func (r *testRecorder) Event(_ runtime.Object, e event.Event) {
 
 func (r *testRecorder) WithAnnotations(_ ...string) event.Recorder {
 	return r
+}
+
+func TestReconcileCRDNoOpAndEvents(t *testing.T) {
+	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-mrd"}}
+
+	activeMRD := func(schemaJSON string) *v1alpha1.ManagedResourceDefinition {
+		mrd := newMRD(func(mrd *v1alpha1.ManagedResourceDefinition) {
+			mrd.Spec.State = v1alpha1.ManagedResourceDefinitionActive
+			mrd.Spec.CustomResourceDefinitionSpec = v1alpha1.CustomResourceDefinitionSpec{
+				Group: "example.com",
+				Names: extv1.CustomResourceDefinitionNames{
+					Plural: "databases",
+					Kind:   "Database",
+				},
+				Scope: extv1.ClusterScoped,
+				Versions: []v1alpha1.CustomResourceDefinitionVersion{{
+					Name:    "v1",
+					Served:  true,
+					Storage: true,
+					Schema: &v1alpha1.CustomResourceValidation{
+						OpenAPIV3Schema: runtime.RawExtension{
+							Raw: []byte(schemaJSON),
+						},
+					},
+				}},
+			}
+		})
+		mrd.SetConditions(v1alpha1.EstablishedManaged())
+		return mrd
+	}
+
+	establishedCRD := func(rv string) *extv1.CustomResourceDefinition {
+		return &extv1.CustomResourceDefinition{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            "test-mrd",
+				UID:             "crd-uid",
+				ResourceVersion: rv,
+				OwnerReferences: []metav1.OwnerReference{
+					meta.AsOwner(meta.TypedReferenceTo(newMRD(), v1alpha1.ManagedResourceDefinitionGroupVersionKind)),
+				},
+			},
+			Status: extv1.CustomResourceDefinitionStatus{
+				Conditions: []extv1.CustomResourceDefinitionCondition{{
+					Type:   extv1.Established,
+					Status: extv1.ConditionTrue,
+				}},
+			},
+		}
+	}
+
+	const defaultSchema = `{"type": "object", "properties": {"spec": {"type": "object"}}}`
+
+	t.Run("UnchangedCRDSkipsPatchAndSuppressesEvent", func(t *testing.T) {
+		var patches, statusUpdates int
+		recorder := &testRecorder{}
+
+		c := &test.MockClient{
+			MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+				switch o := obj.(type) {
+				case *v1alpha1.ManagedResourceDefinition:
+					*o = *activeMRD(defaultSchema)
+				case *extv1.CustomResourceDefinition:
+					*o = *establishedCRD("100")
+				}
+				return nil
+			},
+			MockPatch: func(_ context.Context, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
+				patches++
+				return nil
+			},
+			MockStatusUpdate: func(_ context.Context, _ client.Object, _ ...client.SubResourceUpdateOption) error {
+				statusUpdates++
+				return nil
+			},
+		}
+
+		r := &Reconciler{
+			client:        c,
+			managedFields: &ssa.NopManagedFieldsUpgrader{},
+			log:           logging.NewNopLogger(),
+			record:        recorder,
+			conditions:    conditions.ObservedGenerationPropagationManager{},
+		}
+
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("first Reconcile(...): unexpected error: %v", err)
+		}
+		if patches != 1 {
+			t.Fatalf("after first reconcile: want 1 Patch, got %d", patches)
+		}
+		if len(recorder.events) != 0 {
+			t.Errorf("no-op Patch must not emit events, got %v", recorder.events)
+		}
+
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("second Reconcile(...): unexpected error: %v", err)
+		}
+		if patches != 1 {
+			t.Errorf("second reconcile must skip Patch, want 1 total Patch, got %d", patches)
+		}
+		if len(recorder.events) != 0 {
+			t.Errorf("cached no-op reconcile must not emit events, got %v", recorder.events)
+		}
+		if statusUpdates != 0 {
+			t.Errorf("unchanged status must not update MRD status, got %d updates", statusUpdates)
+		}
+	})
+
+	t.Run("ExternalCRDMutationTriggersPatch", func(t *testing.T) {
+		var patches int
+		liveRV := "100"
+		nextPatchRV := "100"
+		recorder := &testRecorder{}
+
+		c := &test.MockClient{
+			MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+				switch o := obj.(type) {
+				case *v1alpha1.ManagedResourceDefinition:
+					*o = *activeMRD(defaultSchema)
+				case *extv1.CustomResourceDefinition:
+					*o = *establishedCRD(liveRV)
+				}
+				return nil
+			},
+			MockPatch: func(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+				patches++
+				obj.SetResourceVersion(nextPatchRV)
+				return nil
+			},
+			MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+		}
+
+		r := &Reconciler{
+			client:        c,
+			managedFields: &ssa.NopManagedFieldsUpgrader{},
+			log:           logging.NewNopLogger(),
+			record:        recorder,
+			conditions:    conditions.ObservedGenerationPropagationManager{},
+		}
+
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("first Reconcile(...): unexpected error: %v", err)
+		}
+		if patches != 1 {
+			t.Fatalf("want 1 Patch, got %d", patches)
+		}
+
+		liveRV = "101"
+		nextPatchRV = "102"
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("second Reconcile(...): unexpected error: %v", err)
+		}
+		if patches != 2 {
+			t.Fatalf("changed CRD RV must trigger Patch: want 2 Patches, got %d", patches)
+		}
+		if len(recorder.events) != 1 || recorder.events[0].Reason != reasonApplyCRD {
+			t.Errorf("RV-changing Patch must emit %q event, got %v", reasonApplyCRD, recorder.events)
+		}
+
+		liveRV = "102"
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("third Reconcile(...): unexpected error: %v", err)
+		}
+		if patches != 2 {
+			t.Errorf("reconcile at cached RV 102 must skip Patch: want 2 Patches, got %d", patches)
+		}
+		if len(recorder.events) != 1 {
+			t.Errorf("cached reconcile must not emit another event, got %v", recorder.events)
+		}
+	})
+
+	t.Run("CreateAndRVChangingPatchEmitEventsAndInactiveClearsCache", func(t *testing.T) {
+		var creates, patches int
+		crdExists := false
+		liveRV := ""
+		mrdState := v1alpha1.ManagedResourceDefinitionActive
+		schemaJSON := defaultSchema
+		recorder := &testRecorder{}
+
+		c := &test.MockClient{
+			MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+				switch o := obj.(type) {
+				case *v1alpha1.ManagedResourceDefinition:
+					m := activeMRD(schemaJSON)
+					m.Spec.State = mrdState
+					*o = *m
+				case *extv1.CustomResourceDefinition:
+					if !crdExists {
+						return kerrors.NewNotFound(schema.GroupResource{}, "test-mrd")
+					}
+					*o = *establishedCRD(liveRV)
+				}
+				return nil
+			},
+			MockCreate: func(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+				creates++
+				crdExists = true
+				liveRV = "1"
+				obj.SetResourceVersion(liveRV)
+				return nil
+			},
+			MockPatch: func(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+				patches++
+				if schemaJSON != defaultSchema && liveRV == "1" {
+					liveRV = "2"
+				}
+				obj.SetResourceVersion(liveRV)
+				return nil
+			},
+			MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+		}
+
+		r := &Reconciler{
+			client:        c,
+			managedFields: &ssa.NopManagedFieldsUpgrader{},
+			log:           logging.NewNopLogger(),
+			record:        recorder,
+			conditions:    conditions.ObservedGenerationPropagationManager{},
+		}
+
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("create Reconcile(...): unexpected error: %v", err)
+		}
+		if creates != 1 || patches != 0 {
+			t.Fatalf("want 1 Create and 0 Patches, got %d Creates and %d Patches", creates, patches)
+		}
+		if len(recorder.events) != 1 || recorder.events[0].Reason != reasonApplyCRD {
+			t.Fatalf("Create must emit %q event, got %v", reasonApplyCRD, recorder.events)
+		}
+
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("cached Reconcile(...): unexpected error: %v", err)
+		}
+		if patches != 0 || len(recorder.events) != 1 {
+			t.Fatalf("want 0 Patches and 1 event after cached reconcile, got %d Patches and %d events", patches, len(recorder.events))
+		}
+
+		schemaJSON = `{"type": "object", "properties": {"spec": {"type": "object", "properties": {"size": {"type": "string"}}}}}`
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("schema-change Reconcile(...): unexpected error: %v", err)
+		}
+		if patches != 1 || len(recorder.events) != 2 {
+			t.Fatalf("want 1 Patch and 2 events after schema change, got %d Patches and %d events", patches, len(recorder.events))
+		}
+
+		mrdState = v1alpha1.ManagedResourceDefinitionInactive
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("inactive Reconcile(...): unexpected error: %v", err)
+		}
+		mrdState = v1alpha1.ManagedResourceDefinitionActive
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatalf("reactivated Reconcile(...): unexpected error: %v", err)
+		}
+		if patches != 2 {
+			t.Errorf("reactivation after inactive state must re-run Patch: want 2 Patches, got %d", patches)
+		}
+	})
+}
+
+func TestCRDChangedPredicate(t *testing.T) {
+	p := crdChanged()
+	now := metav1.Now()
+
+	base := &extv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "databases.example.com",
+			Generation:      1,
+			ResourceVersion: "10",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apiextensions.crossplane.io/v1alpha1",
+				Kind:       "ManagedResourceDefinition",
+				Name:       "databases.example.com",
+				UID:        "mrd-uid",
+				Controller: new(false),
+			}},
+		},
+		Status: extv1.CustomResourceDefinitionStatus{
+			Conditions: []extv1.CustomResourceDefinitionCondition{{
+				Type:   extv1.Established,
+				Status: extv1.ConditionFalse,
+			}},
+		},
+	}
+
+	if !p.Create(kevent.CreateEvent{Object: base}) {
+		t.Error("Create event should pass predicate")
+	}
+	if !p.Delete(kevent.DeleteEvent{Object: base}) {
+		t.Error("Delete event should pass predicate")
+	}
+	if !p.Generic(kevent.GenericEvent{Object: base}) {
+		t.Error("Generic event should pass predicate")
+	}
+
+	cases := map[string]struct {
+		mutate func(*extv1.CustomResourceDefinition)
+		want   bool
+	}{
+		"ResourceVersionAndAnnotationsOnly": {
+			mutate: func(c *extv1.CustomResourceDefinition) {
+				c.ResourceVersion = "11"
+				c.Annotations = map[string]string{"foo": "bar"}
+				c.Status.Conditions = append(c.Status.Conditions, extv1.CustomResourceDefinitionCondition{
+					Type:   extv1.NamesAccepted,
+					Status: extv1.ConditionTrue,
+				})
+			},
+			want: false,
+		},
+		"GenerationChanged": {
+			mutate: func(c *extv1.CustomResourceDefinition) {
+				c.Generation = 2
+			},
+			want: true,
+		},
+		"DeletionTimestampChanged": {
+			mutate: func(c *extv1.CustomResourceDefinition) {
+				c.DeletionTimestamp = &now
+			},
+			want: true,
+		},
+		"OwnerReferencesChanged": {
+			mutate: func(c *extv1.CustomResourceDefinition) {
+				c.OwnerReferences[0].Controller = new(true)
+			},
+			want: true,
+		},
+		"EstablishedBecameTrue": {
+			mutate: func(c *extv1.CustomResourceDefinition) {
+				c.Status.Conditions[0].Status = extv1.ConditionTrue
+			},
+			want: true,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			updated := base.DeepCopy()
+			tc.mutate(updated)
+			if got := p.Update(kevent.UpdateEvent{ObjectOld: base, ObjectNew: updated}); got != tc.want {
+				t.Errorf("Update(...): want %v, got %v", tc.want, got)
+			}
+		})
+	}
 }

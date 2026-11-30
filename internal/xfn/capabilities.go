@@ -19,6 +19,7 @@ import (
 	"context"
 	"strings"
 
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -57,24 +58,23 @@ func NewRevisionCapabilityChecker(c client.Reader) *RevisionCapabilityChecker {
 // CheckCapabilities returns nil if all the named FunctionRevisions have all the
 // required capabilities.
 func (c *RevisionCapabilityChecker) CheckCapabilities(ctx context.Context, caps []string, revs ...string) error {
-	l := &pkgv1.FunctionRevisionList{}
-	if err := c.client.List(ctx, l); err != nil {
-		return errors.Wrap(err, "cannot list FunctionRevisions")
-	}
-
-	check := map[string]bool{}
-	for _, rev := range revs {
-		check[rev] = true
-	}
-
-	for _, rev := range l.Items {
-		// Only active revisions are relevant.
-		if rev.Spec.DesiredState != pkgv1.PackageRevisionActive {
+	checked := make(map[string]bool, len(revs))
+	for _, name := range revs {
+		if checked[name] {
 			continue
 		}
+		checked[name] = true
 
-		// We only want to check the named revisions.
-		if !check[rev.GetName()] {
+		rev := &pkgv1.FunctionRevision{}
+		if err := c.client.Get(ctx, client.ObjectKey{Name: name}, rev); err != nil {
+			if kerrors.IsNotFound(err) {
+				continue
+			}
+			return errors.Wrapf(err, "cannot get FunctionRevision %q", name)
+		}
+
+		// Only active revisions are relevant.
+		if rev.Spec.DesiredState != pkgv1.PackageRevisionActive {
 			continue
 		}
 

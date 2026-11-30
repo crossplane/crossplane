@@ -19,6 +19,9 @@ package managed
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"sync"
 	"time"
 
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -63,6 +66,11 @@ const (
 // FieldOwnerMRD is the field manager name used when applying CRDs.
 const FieldOwnerMRD = "apiextensions.crossplane.io/managed"
 
+type appliedCRD struct {
+	hash  [32]byte
+	crdRV string
+}
+
 // A Reconciler reconciles ManagedResourceDefinitions.
 type Reconciler struct {
 	client client.Client
@@ -74,6 +82,9 @@ type Reconciler struct {
 	// when the feature is disabled.
 	engine   *engine.ControllerEngine
 	features *feature.Flags
+
+	// Skips SSA patches for CRDs unchanged since the last apply.
+	appliedCRDs sync.Map
 
 	log        logging.Logger
 	record     event.Recorder
@@ -91,6 +102,9 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 
 	mrd := &v1alpha1.ManagedResourceDefinition{}
 	if err := r.client.Get(ctx, req.NamespacedName, mrd); err != nil {
+		if kerrors.IsNotFound(err) {
+			r.appliedCRDs.Delete(req.Name)
+		}
 		// In case object is not found, most likely the object was deleted and
 		// then disappeared while the event was in the processing queue. We
 		// don't need to take any action in that case.
@@ -108,6 +122,7 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 	)
 
 	if meta.WasDeleted(mrd) {
+		r.appliedCRDs.Delete(mrd.GetName())
 		r.cleanupProtection(ctx, log, mrd.GetName())
 		status.MarkConditions(v1alpha1.TerminatingManaged())
 		if statusChanged(statusBefore, &mrd.Status) {
@@ -123,6 +138,7 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 	}
 
 	if !mrd.Spec.State.IsActive() {
+		r.appliedCRDs.Delete(mrd.GetName())
 		r.cleanupProtection(ctx, log, mrd.GetName())
 		status.MarkConditions(v1alpha1.InactiveManaged())
 		if statusChanged(statusBefore, &mrd.Status) {
@@ -145,6 +161,7 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 	}
 
 	if getErr == nil && !mayApplyTo(mrd, crd) {
+		r.appliedCRDs.Delete(mrd.GetName())
 		err := errors.Errorf("CustomResourceDefinition %q already exists and is not owned by this ManagedResourceDefinition; check which package or tool installed it", crd.GetName())
 		r.record.Event(mrd, event.Warning(reasonApplyCRD, err))
 		status.MarkConditions(v1alpha1.BlockedManaged().WithMessage(err.Error()))
@@ -188,44 +205,62 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 	// handOverControl for why the apply below can't do that on its own.
 	handOverControl(patch, crd)
 
-	// Create must not adopt a CRD that appeared after our read. For updates,
-	// pin apply to the resource version whose ownership we checked. Upgrade
-	// refreshes that version if it patches managed fields.
-	if getErr != nil {
-		// A distinct create manager lets the upgrader transfer its Update
-		// ownership to Apply. Otherwise omitted fields can remain co-owned.
-		err = r.client.Create(ctx, patch, client.FieldOwner(FieldOwnerMRD+"/create"))
-	} else {
-		patch.SetResourceVersion(crd.GetResourceVersion())
-		//nolint:staticcheck // TODO(adamwg): Stop using client.Apply after the v2.2 release.
-		err = r.client.Patch(ctx, patch, client.Apply, client.ForceOwnership, client.FieldOwner(FieldOwnerMRD))
-	}
+	hash, err := hashCRD(patch, mrd.GetUID())
 	if err != nil {
-		// Cached reads may trail CRD status updates or concurrent creation.
-		// Retry without replacing healthy conditions or emitting warnings.
-		if kerrors.IsConflict(err) || kerrors.IsAlreadyExists(err) {
-			return reconcile.Result{Requeue: true}, nil
-		}
-		log.Debug("cannot apply CustomResourceDefinition", "error", err)
-		r.record.Event(mrd, event.Warning(reasonApplyCRD, err))
-		status.MarkConditions(v1alpha1.BlockedManaged().WithMessage("unable to apply CustomResourceDefinition, see events"))
-		if statusChanged(statusBefore, &mrd.Status) {
-			_ = r.client.Status().Update(ogctx, mrd)
-		}
-		return reconcile.Result{}, errors.Wrap(err, "cannot apply CustomResourceDefinition")
-	}
-
-	r.record.Event(mrd, event.Normal(reasonApplyCRD, "Successfully applied CustomResourceDefinition"))
-
-	// Convert the unstructured response to typed CRD to check status.
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(patch.Object, crd); err != nil {
-		log.Debug("cannot convert CustomResourceDefinition from unstructured", "error", err)
+		log.Debug("cannot hash CustomResourceDefinition", "error", err)
 		r.record.Event(mrd, event.Warning(reasonReconcile, err))
 		status.MarkConditions(v1alpha1.BlockedManaged().WithMessage("unable to form CustomResourceDefinition, see events"))
 		if statusChanged(statusBefore, &mrd.Status) {
-			return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ogctx, mrd), "cannot update status of ManagedResourceDefinition")
+			_ = r.client.Status().Update(ogctx, mrd)
 		}
-		return reconcile.Result{}, nil
+		return reconcile.Result{}, errors.Wrap(err, "cannot hash CustomResourceDefinition")
+	}
+
+	if getErr != nil || !r.isCRDUpToDate(mrd.GetName(), hash, crd.GetResourceVersion()) {
+		origRV := crd.GetResourceVersion()
+		// Create must not adopt a CRD that appeared after our read. For updates,
+		// pin apply to the resource version whose ownership we checked. Upgrade
+		// refreshes that version if it patches managed fields.
+		if getErr != nil {
+			// A distinct create manager lets the upgrader transfer its Update
+			// ownership to Apply. Otherwise omitted fields can remain co-owned.
+			err = r.client.Create(ctx, patch, client.FieldOwner(FieldOwnerMRD+"/create"))
+		} else {
+			patch.SetResourceVersion(origRV)
+			//nolint:staticcheck // TODO(adamwg): Stop using client.Apply after the v2.2 release.
+			err = r.client.Patch(ctx, patch, client.Apply, client.ForceOwnership, client.FieldOwner(FieldOwnerMRD))
+		}
+		if err != nil {
+			r.appliedCRDs.Delete(mrd.GetName())
+			// Cached reads may trail CRD status updates or concurrent creation.
+			// Retry without replacing healthy conditions or emitting warnings.
+			if kerrors.IsConflict(err) || kerrors.IsAlreadyExists(err) {
+				return reconcile.Result{Requeue: true}, nil
+			}
+			log.Debug("cannot apply CustomResourceDefinition", "error", err)
+			r.record.Event(mrd, event.Warning(reasonApplyCRD, err))
+			status.MarkConditions(v1alpha1.BlockedManaged().WithMessage("unable to apply CustomResourceDefinition, see events"))
+			if statusChanged(statusBefore, &mrd.Status) {
+				_ = r.client.Status().Update(ogctx, mrd)
+			}
+			return reconcile.Result{}, errors.Wrap(err, "cannot apply CustomResourceDefinition")
+		}
+
+		r.appliedCRDs.Store(mrd.GetName(), appliedCRD{hash: hash, crdRV: patch.GetResourceVersion()})
+		if getErr != nil || patch.GetResourceVersion() != origRV {
+			r.record.Event(mrd, event.Normal(reasonApplyCRD, "Successfully applied CustomResourceDefinition"))
+		}
+
+		// Decode only status; reflectively converting the full CRD is costly.
+		if err := unstructuredCRDStatus(patch, &crd.Status); err != nil {
+			log.Debug("cannot convert CustomResourceDefinition status from unstructured", "error", err)
+			r.record.Event(mrd, event.Warning(reasonReconcile, err))
+			status.MarkConditions(v1alpha1.BlockedManaged().WithMessage("unable to form CustomResourceDefinition, see events"))
+			if statusChanged(statusBefore, &mrd.Status) {
+				return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ogctx, mrd), "cannot update status of ManagedResourceDefinition")
+			}
+			return reconcile.Result{}, nil
+		}
 	}
 
 	if !xcrd.IsEstablished(crd.Status) {
@@ -258,6 +293,40 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 // statusChanged uses API semantic equality, ignoring condition order and transition time.
 func statusChanged(before, after *v1alpha1.ManagedResourceDefinitionStatus) bool {
 	return !before.Equal(&after.ConditionedStatus)
+}
+
+func (r *Reconciler) isCRDUpToDate(mrdName string, hash [32]byte, crdRV string) bool {
+	v, ok := r.appliedCRDs.Load(mrdName)
+	if !ok {
+		return false
+	}
+	cached, ok := v.(appliedCRD)
+	return ok && cached.hash == hash && cached.crdRV == crdRV
+}
+
+func hashCRD(u *kunstructured.Unstructured, mrdUID types.UID) ([32]byte, error) {
+	h := sha256.New()
+	_, _ = h.Write([]byte(mrdUID))
+	_, _ = h.Write([]byte{0})
+	if err := json.NewEncoder(h).Encode(u.Object); err != nil {
+		return [32]byte{}, err
+	}
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum, nil
+}
+
+func unstructuredCRDStatus(u *kunstructured.Unstructured, out *extv1.CustomResourceDefinitionStatus) error {
+	raw, ok := u.Object["status"]
+	if !ok || raw == nil {
+		return nil
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return errors.Errorf("unexpected status type %T", raw)
+	}
+	*out = extv1.CustomResourceDefinitionStatus{}
+	return runtime.DefaultUnstructuredConverter.FromUnstructured(m, out)
 }
 
 // handOverControl lets the CRD we are about to apply take control from the

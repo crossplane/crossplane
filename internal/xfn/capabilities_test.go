@@ -21,7 +21,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -31,6 +33,22 @@ import (
 )
 
 func TestRevisionCapabilityChecker(t *testing.T) {
+	noList := func(_ context.Context, _ client.ObjectList, _ ...client.ListOption) error {
+		t.Fatal("List() must not be called by RevisionCapabilityChecker")
+		return nil
+	}
+
+	getFromMap := func(items map[string]pkgv1.FunctionRevision) test.MockGetFn {
+		return func(_ context.Context, key client.ObjectKey, obj client.Object) error {
+			rev, ok := items[key.Name]
+			if !ok {
+				return kerrors.NewNotFound(schema.GroupResource{Group: pkgv1.Group, Resource: "functionrevisions"}, key.Name)
+			}
+			*obj.(*pkgv1.FunctionRevision) = *rev.DeepCopy()
+			return nil
+		}
+	}
+
 	type args struct {
 		ctx  context.Context
 		caps []string
@@ -47,10 +65,11 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 		args   args
 		want   want
 	}{
-		"ListError": {
-			reason: "We should return an error if we can't list FunctionRevisions",
+		"GetError": {
+			reason: "We should return an error if we can't get a FunctionRevision",
 			c: &test.MockClient{
-				MockList: test.NewMockListFn(errors.New("boom")),
+				MockGet:  test.NewMockGetFn(errors.New("boom")),
+				MockList: noList,
 			},
 			args: args{
 				ctx:  context.Background(),
@@ -62,12 +81,10 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 			},
 		},
 		"NoRevisions": {
-			reason: "We should return nil if there are no revisions",
+			reason: "We should return nil if the revision is not found",
 			c: &test.MockClient{
-				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
-					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{}
-					return nil
-				}),
+				MockGet:  getFromMap(nil),
+				MockList: noList,
 			},
 			args: args{
 				ctx:  context.Background(),
@@ -78,30 +95,45 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 				err: nil,
 			},
 		},
+		"EmptyRevsDoesNotQuery": {
+			reason: "We should return nil without querying when no revisions are supplied",
+			c: &test.MockClient{
+				MockGet: func(_ context.Context, _ client.ObjectKey, _ client.Object) error {
+					t.Fatal("Get() should not be called when revs is empty")
+					return nil
+				},
+				MockList: noList,
+			},
+			args: args{
+				ctx:  context.Background(),
+				caps: []string{"cap1"},
+			},
+			want: want{
+				err: nil,
+			},
+		},
 		"NoActiveRevisions": {
 			reason: "We should return nil if there are no active revisions",
 			c: &test.MockClient{
-				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
-					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
-						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-fn-abc123",
-							},
-							Spec: pkgv1.FunctionRevisionSpec{
-								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
-									Package:      "example.org/test-fn:v1",
-									DesiredState: pkgv1.PackageRevisionInactive,
-								},
-							},
-							Status: pkgv1.FunctionRevisionStatus{
-								PackageRevisionStatus: pkgv1.PackageRevisionStatus{
-									Capabilities: []string{"cap1", "cap2"},
-								},
+				MockGet: getFromMap(map[string]pkgv1.FunctionRevision{
+					"test-fn-abc123": {
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "test-fn-abc123",
+						},
+						Spec: pkgv1.FunctionRevisionSpec{
+							PackageRevisionSpec: pkgv1.PackageRevisionSpec{
+								Package:      "example.org/test-fn:v1",
+								DesiredState: pkgv1.PackageRevisionInactive,
 							},
 						},
-					}
-					return nil
+						Status: pkgv1.FunctionRevisionStatus{
+							PackageRevisionStatus: pkgv1.PackageRevisionStatus{
+								Capabilities: []string{"cap1", "cap2"},
+							},
+						},
+					},
 				}),
+				MockList: noList,
 			},
 			args: args{
 				ctx:  context.Background(),
@@ -113,29 +145,27 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 			},
 		},
 		"NoMatchingPackages": {
-			reason: "We should return nil if there are no matching packages",
+			reason: "We should return nil if there are no matching revisions",
 			c: &test.MockClient{
-				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
-					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
-						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "different-fn-abc123",
-							},
-							Spec: pkgv1.FunctionRevisionSpec{
-								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
-									Package:      "example.org/different-fn:v1",
-									DesiredState: pkgv1.PackageRevisionActive,
-								},
-							},
-							Status: pkgv1.FunctionRevisionStatus{
-								PackageRevisionStatus: pkgv1.PackageRevisionStatus{
-									Capabilities: []string{"cap1", "cap2"},
-								},
+				MockGet: getFromMap(map[string]pkgv1.FunctionRevision{
+					"different-fn-abc123": {
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "different-fn-abc123",
+						},
+						Spec: pkgv1.FunctionRevisionSpec{
+							PackageRevisionSpec: pkgv1.PackageRevisionSpec{
+								Package:      "example.org/different-fn:v1",
+								DesiredState: pkgv1.PackageRevisionActive,
 							},
 						},
-					}
-					return nil
+						Status: pkgv1.FunctionRevisionStatus{
+							PackageRevisionStatus: pkgv1.PackageRevisionStatus{
+								Capabilities: []string{"cap1", "cap2"},
+							},
+						},
+					},
 				}),
+				MockList: noList,
 			},
 			args: args{
 				ctx:  context.Background(),
@@ -149,27 +179,25 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 		"HasAllCapabilities": {
 			reason: "We should return nil if the function has all required capabilities",
 			c: &test.MockClient{
-				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
-					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
-						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-fn-abc123",
-							},
-							Spec: pkgv1.FunctionRevisionSpec{
-								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
-									Package:      "example.org/test-fn:v1",
-									DesiredState: pkgv1.PackageRevisionActive,
-								},
-							},
-							Status: pkgv1.FunctionRevisionStatus{
-								PackageRevisionStatus: pkgv1.PackageRevisionStatus{
-									Capabilities: []string{"cap1", "cap2", "cap3"},
-								},
+				MockGet: getFromMap(map[string]pkgv1.FunctionRevision{
+					"test-fn-abc123": {
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "test-fn-abc123",
+						},
+						Spec: pkgv1.FunctionRevisionSpec{
+							PackageRevisionSpec: pkgv1.PackageRevisionSpec{
+								Package:      "example.org/test-fn:v1",
+								DesiredState: pkgv1.PackageRevisionActive,
 							},
 						},
-					}
-					return nil
+						Status: pkgv1.FunctionRevisionStatus{
+							PackageRevisionStatus: pkgv1.PackageRevisionStatus{
+								Capabilities: []string{"cap1", "cap2", "cap3"},
+							},
+						},
+					},
 				}),
+				MockList: noList,
 			},
 			args: args{
 				ctx:  context.Background(),
@@ -183,27 +211,25 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 		"MissingCapabilities": {
 			reason: "We should return an error if the function is missing required capabilities",
 			c: &test.MockClient{
-				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
-					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
-						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-fn-abc123",
-							},
-							Spec: pkgv1.FunctionRevisionSpec{
-								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
-									Package:      "example.org/test-fn:v1",
-									DesiredState: pkgv1.PackageRevisionActive,
-								},
-							},
-							Status: pkgv1.FunctionRevisionStatus{
-								PackageRevisionStatus: pkgv1.PackageRevisionStatus{
-									Capabilities: []string{"cap1"},
-								},
+				MockGet: getFromMap(map[string]pkgv1.FunctionRevision{
+					"test-fn-abc123": {
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "test-fn-abc123",
+						},
+						Spec: pkgv1.FunctionRevisionSpec{
+							PackageRevisionSpec: pkgv1.PackageRevisionSpec{
+								Package:      "example.org/test-fn:v1",
+								DesiredState: pkgv1.PackageRevisionActive,
 							},
 						},
-					}
-					return nil
+						Status: pkgv1.FunctionRevisionStatus{
+							PackageRevisionStatus: pkgv1.PackageRevisionStatus{
+								Capabilities: []string{"cap1"},
+							},
+						},
+					},
 				}),
+				MockList: noList,
 			},
 			args: args{
 				ctx:  context.Background(),
@@ -215,29 +241,27 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 			},
 		},
 		"MissingPackage": {
-			reason: "We should skip revisions without a package reference",
+			reason: "We should check active revisions by name even without a package reference",
 			c: &test.MockClient{
-				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
-					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
-						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-fn-abc123",
-							},
-							Spec: pkgv1.FunctionRevisionSpec{
-								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
-									// No package reference.
-									DesiredState: pkgv1.PackageRevisionActive,
-								},
-							},
-							Status: pkgv1.FunctionRevisionStatus{
-								PackageRevisionStatus: pkgv1.PackageRevisionStatus{
-									Capabilities: []string{"cap1"},
-								},
+				MockGet: getFromMap(map[string]pkgv1.FunctionRevision{
+					"test-fn-abc123": {
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "test-fn-abc123",
+						},
+						Spec: pkgv1.FunctionRevisionSpec{
+							PackageRevisionSpec: pkgv1.PackageRevisionSpec{
+								// No package reference.
+								DesiredState: pkgv1.PackageRevisionActive,
 							},
 						},
-					}
-					return nil
+						Status: pkgv1.FunctionRevisionStatus{
+							PackageRevisionStatus: pkgv1.PackageRevisionStatus{
+								Capabilities: []string{"cap1"},
+							},
+						},
+					},
 				}),
+				MockList: noList,
 			},
 			args: args{
 				ctx:  context.Background(),
@@ -251,43 +275,41 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 		"MultiplePackages": {
 			reason: "We should check capabilities for multiple packages",
 			c: &test.MockClient{
-				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
-					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
-						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "fn1-abc123",
-							},
-							Spec: pkgv1.FunctionRevisionSpec{
-								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
-									Package:      "example.org/fn1:v1",
-									DesiredState: pkgv1.PackageRevisionActive,
-								},
-							},
-							Status: pkgv1.FunctionRevisionStatus{
-								PackageRevisionStatus: pkgv1.PackageRevisionStatus{
-									Capabilities: []string{"cap1", "cap2"},
-								},
+				MockGet: getFromMap(map[string]pkgv1.FunctionRevision{
+					"fn1-abc123": {
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "fn1-abc123",
+						},
+						Spec: pkgv1.FunctionRevisionSpec{
+							PackageRevisionSpec: pkgv1.PackageRevisionSpec{
+								Package:      "example.org/fn1:v1",
+								DesiredState: pkgv1.PackageRevisionActive,
 							},
 						},
-						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "fn2-def456",
-							},
-							Spec: pkgv1.FunctionRevisionSpec{
-								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
-									Package:      "example.org/fn2:v1",
-									DesiredState: pkgv1.PackageRevisionActive,
-								},
-							},
-							Status: pkgv1.FunctionRevisionStatus{
-								PackageRevisionStatus: pkgv1.PackageRevisionStatus{
-									Capabilities: []string{"cap1", "cap3"},
-								},
+						Status: pkgv1.FunctionRevisionStatus{
+							PackageRevisionStatus: pkgv1.PackageRevisionStatus{
+								Capabilities: []string{"cap1", "cap2"},
 							},
 						},
-					}
-					return nil
+					},
+					"fn2-def456": {
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "fn2-def456",
+						},
+						Spec: pkgv1.FunctionRevisionSpec{
+							PackageRevisionSpec: pkgv1.PackageRevisionSpec{
+								Package:      "example.org/fn2:v1",
+								DesiredState: pkgv1.PackageRevisionActive,
+							},
+						},
+						Status: pkgv1.FunctionRevisionStatus{
+							PackageRevisionStatus: pkgv1.PackageRevisionStatus{
+								Capabilities: []string{"cap1", "cap3"},
+							},
+						},
+					},
 				}),
+				MockList: noList,
 			},
 			args: args{
 				ctx:  context.Background(),
@@ -313,4 +335,37 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("DeduplicatesRevisionGets", func(t *testing.T) {
+		gets := map[string]int{}
+		c := &RevisionCapabilityChecker{
+			client: &test.MockClient{
+				MockGet: func(_ context.Context, key client.ObjectKey, obj client.Object) error {
+					gets[key.Name]++
+					*obj.(*pkgv1.FunctionRevision) = pkgv1.FunctionRevision{
+						ObjectMeta: metav1.ObjectMeta{Name: key.Name},
+						Spec: pkgv1.FunctionRevisionSpec{
+							PackageRevisionSpec: pkgv1.PackageRevisionSpec{
+								DesiredState: pkgv1.PackageRevisionActive,
+							},
+						},
+						Status: pkgv1.FunctionRevisionStatus{
+							PackageRevisionStatus: pkgv1.PackageRevisionStatus{
+								Capabilities: []string{"cap1"},
+							},
+						},
+					}
+					return nil
+				},
+				MockList: noList,
+			},
+		}
+
+		if err := c.CheckCapabilities(context.Background(), []string{"cap1"}, "fn1", "fn2", "fn1", "fn2"); err != nil {
+			t.Fatalf("CheckCapabilities(...): unexpected error: %v", err)
+		}
+		if diff := cmp.Diff(map[string]int{"fn1": 1, "fn2": 1}, gets); diff != "" {
+			t.Errorf("Get() call counts per revision: -want, +got:\n%s", diff)
+		}
+	})
 }

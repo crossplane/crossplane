@@ -18,10 +18,14 @@ package revision
 
 import (
 	"context"
+	"slices"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
@@ -30,6 +34,31 @@ import (
 	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/v2/internal/controller/apiextensions/composite"
 )
+
+func functionRevisionChanged() predicate.Funcs {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldFR, ok := e.ObjectOld.(*pkgv1.FunctionRevision)
+			if !ok {
+				return false
+			}
+			newFR, ok := e.ObjectNew.(*pkgv1.FunctionRevision)
+			if !ok {
+				return false
+			}
+			if oldFR.Spec.DesiredState != newFR.Spec.DesiredState {
+				return true
+			}
+			if oldFR.Spec.Package != newFR.Spec.Package {
+				return true
+			}
+			if !slices.Equal(oldFR.GetCapabilities(), newFR.GetCapabilities()) {
+				return true
+			}
+			return !apiequality.Semantic.DeepEqual(oldFR.GetOwnerReferences(), newFR.GetOwnerReferences())
+		},
+	}
+}
 
 // EnqueueCompositionRevisionsForFunctionRevision enqueues a reconcile for all CompositionRevisions
 // that reference a Function when a FunctionRevision changes.

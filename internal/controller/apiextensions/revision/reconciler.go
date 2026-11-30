@@ -29,6 +29,7 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -81,7 +82,11 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(name).
 		For(&v1.CompositionRevision{}).
-		Watches(&pkgv1.FunctionRevision{}, EnqueueCompositionRevisionsForFunctionRevision(mgr.GetClient(), o.Logger)).
+		Watches(
+			&pkgv1.FunctionRevision{},
+			EnqueueCompositionRevisionsForFunctionRevision(mgr.GetClient(), o.Logger),
+			builder.WithPredicates(functionRevisionChanged()),
+		).
 		WithOptions(o.ForControllerRuntime()).
 		Complete(errors.WithSilentRequeueOnConflict(r))
 }
@@ -245,10 +250,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	log.Debug("All functions have required composition capability")
-	r.record.Event(rev, event.Normal(reasonCheckCapabilities, "All functions have required composition capability"))
 	status.MarkConditions(xpv2.ReconcileSuccess(), v1.ValidPipeline())
 
 	if !cmp.Equal(statusBefore, &rev.Status) {
+		r.record.Event(rev, event.Normal(reasonCheckCapabilities, "All functions have required composition capability"))
 		return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, rev), "cannot update CompositionRevision status")
 	}
 	return reconcile.Result{}, nil

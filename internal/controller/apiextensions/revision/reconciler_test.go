@@ -25,6 +25,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,6 +40,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/v2/internal/controller/apiextensions/composite"
 	"github.com/crossplane/crossplane/v2/internal/features"
@@ -644,4 +646,138 @@ func hasOwner(refs []metav1.OwnerReference, uid types.UID) bool {
 		}
 	}
 	return false
+}
+
+type testEventRecorder struct {
+	events []event.Event
+}
+
+func (r *testEventRecorder) Event(_ runtime.Object, e event.Event) {
+	r.events = append(r.events, e)
+}
+
+func (r *testEventRecorder) WithAnnotations(_ ...string) event.Recorder {
+	return r
+}
+
+func TestCheckCapabilitiesEventGating(t *testing.T) {
+	listControlledRevision := test.NewMockListFn(nil, func(obj client.ObjectList) error {
+		obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "test-function-abc123",
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: pkgv1.FunctionGroupVersionKind.GroupVersion().String(),
+					Kind:       pkgv1.FunctionKind,
+					Name:       "test-function",
+					UID:        "test-function-uid",
+					Controller: new(true),
+				}},
+			},
+			Spec: pkgv1.FunctionRevisionSpec{
+				PackageRevisionSpec: pkgv1.PackageRevisionSpec{
+					DesiredState: pkgv1.PackageRevisionActive,
+					Package:      "example.org/test-function:v1",
+				},
+			},
+		}}
+		return nil
+	})
+
+	newRev := func(conds ...xpv2.Condition) *v1.CompositionRevision {
+		rev := &v1.CompositionRevision{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       "test-revision",
+				Generation: 1,
+			},
+			Spec: v1.CompositionRevisionSpec{
+				Pipeline: []v1.PipelineStep{{
+					Step:        "test-step",
+					FunctionRef: &v1.FunctionReference{Name: "test-function"},
+				}},
+			},
+		}
+		for i := range conds {
+			conds[i].ObservedGeneration = rev.Generation
+		}
+		rev.SetConditions(conds...)
+		return rev
+	}
+
+	t.Run("EmitsEventWhenTransitioningToValidPipeline", func(t *testing.T) {
+		var rec testEventRecorder
+		var statusUpdates int
+
+		c := &test.MockClient{
+			MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+				switch o := obj.(type) {
+				case *v1.CompositionRevision:
+					*o = *newRev()
+				case *pkgv1.Function:
+					o.SetName("test-function")
+					o.SetUID("test-function-uid")
+					o.Spec.Package = "example.org/test-function:v1"
+				}
+				return nil
+			}),
+			MockList: listControlledRevision,
+			MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(_ client.Object) error {
+				statusUpdates++
+				return nil
+			}),
+		}
+
+		r := NewReconciler(&fake.Manager{Client: c},
+			WithRecorder(&rec),
+			WithCapabilityChecker(xfn.CapabilityCheckerFn(func(_ context.Context, _ []string, _ ...string) error {
+				return nil
+			})),
+		)
+
+		if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: "test-revision"}}); err != nil {
+			t.Fatalf("Reconcile(...): unexpected error: %v", err)
+		}
+		if statusUpdates != 1 {
+			t.Errorf("want 1 status update, got %d", statusUpdates)
+		}
+		if len(rec.events) != 1 || rec.events[0].Reason != reasonCheckCapabilities {
+			t.Errorf("want 1 %q event, got %v", reasonCheckCapabilities, rec.events)
+		}
+	})
+
+	t.Run("SuppressesEventWhenAlreadyValidPipeline", func(t *testing.T) {
+		var rec testEventRecorder
+
+		c := &test.MockClient{
+			MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+				switch o := obj.(type) {
+				case *v1.CompositionRevision:
+					*o = *newRev(xpv2.ReconcileSuccess(), v1.ValidPipeline())
+				case *pkgv1.Function:
+					o.SetName("test-function")
+					o.SetUID("test-function-uid")
+					o.Spec.Package = "example.org/test-function:v1"
+				}
+				return nil
+			}),
+			MockList: listControlledRevision,
+			MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(_ client.Object) error {
+				t.Error("Status().Update() must not be called when status is unchanged")
+				return nil
+			}),
+		}
+
+		r := NewReconciler(&fake.Manager{Client: c},
+			WithRecorder(&rec),
+			WithCapabilityChecker(xfn.CapabilityCheckerFn(func(_ context.Context, _ []string, _ ...string) error {
+				return nil
+			})),
+		)
+
+		if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: "test-revision"}}); err != nil {
+			t.Fatalf("Reconcile(...): unexpected error: %v", err)
+		}
+		if len(rec.events) != 0 {
+			t.Errorf("unchanged valid pipeline must not emit events, got %v", rec.events)
+		}
+	})
 }

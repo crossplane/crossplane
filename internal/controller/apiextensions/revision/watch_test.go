@@ -111,3 +111,92 @@ type recordingQueue struct {
 func (q *recordingQueue) Add(r reconcile.Request) {
 	q.names = append(q.names, r.Name)
 }
+
+func TestFunctionRevisionChangedPredicate(t *testing.T) {
+	p := functionRevisionChanged()
+
+	base := &pkgv1.FunctionRevision{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "fn-rev-1",
+			ResourceVersion: "10",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: pkgv1.FunctionGroupVersionKind.GroupVersion().String(),
+				Kind:       pkgv1.FunctionKind,
+				Name:       "fn",
+				UID:        "fn-uid",
+				Controller: new(true),
+			}},
+		},
+		Spec: pkgv1.FunctionRevisionSpec{
+			PackageRevisionSpec: pkgv1.PackageRevisionSpec{
+				DesiredState: pkgv1.PackageRevisionActive,
+				Package:      "xpkg.crossplane.io/crossplane-contrib/fn:v1",
+			},
+		},
+		Status: pkgv1.FunctionRevisionStatus{
+			PackageRevisionStatus: pkgv1.PackageRevisionStatus{
+				Capabilities: []string{"composition"},
+			},
+		},
+	}
+
+	if !p.Create(event.CreateEvent{Object: base}) {
+		t.Error("Create event should pass predicate")
+	}
+	if !p.Delete(event.DeleteEvent{Object: base}) {
+		t.Error("Delete event should pass predicate")
+	}
+
+	cases := map[string]struct {
+		mutate func(*pkgv1.FunctionRevision)
+		want   bool
+	}{
+		"IrrelevantStatusOrMetadataChurn": {
+			mutate: func(fr *pkgv1.FunctionRevision) {
+				fr.ResourceVersion = "11"
+				fr.Annotations = map[string]string{"some": "annotation"}
+				fr.Status.AppliedImageConfigRefs = []pkgv1.ImageConfigRef{{Name: "cfg"}}
+			},
+			want: false,
+		},
+		"DesiredStateChanged": {
+			mutate: func(fr *pkgv1.FunctionRevision) {
+				fr.Spec.DesiredState = pkgv1.PackageRevisionInactive
+			},
+			want: true,
+		},
+		"PackageChanged": {
+			mutate: func(fr *pkgv1.FunctionRevision) {
+				fr.Spec.Package = "xpkg.crossplane.io/crossplane-contrib/fn:v2"
+			},
+			want: true,
+		},
+		"OwnerReferencesChanged": {
+			mutate: func(fr *pkgv1.FunctionRevision) {
+				fr.OwnerReferences = append(fr.OwnerReferences, metav1.OwnerReference{
+					APIVersion: v1.SchemeGroupVersion.String(),
+					Kind:       v1.CompositionRevisionKind,
+					Name:       "comp-rev",
+					UID:        "comp-rev-uid",
+				})
+			},
+			want: true,
+		},
+		"CapabilitiesChanged": {
+			mutate: func(fr *pkgv1.FunctionRevision) {
+				fr.Status.Capabilities = []string{"composition", "operation"}
+			},
+			want: true,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			updated := base.DeepCopy()
+			tc.mutate(updated)
+			if got := p.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: updated}); got != tc.want {
+				t.Errorf("Update(...): want %v, got %v", tc.want, got)
+			}
+		})
+	}
+}
