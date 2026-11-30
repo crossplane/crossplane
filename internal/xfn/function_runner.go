@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -94,9 +95,10 @@ func (fn FunctionRunnerFn) RunFunction(ctx context.Context, rev string, req *fnv
 // the (active) FunctionRevision. You must call GarbageCollectClientConnections in
 // order to ensure connections are properly closed.
 type PackagedFunctionRunner struct {
-	client       client.Reader
-	creds        credentials.TransportCredentials
-	interceptors []InterceptorCreator
+	client        client.Reader
+	creds         credentials.TransportCredentials
+	interceptors  []InterceptorCreator
+	statsHandlers []stats.Handler
 
 	connsMx sync.RWMutex
 	conns   map[string]*grpc.ClientConn
@@ -134,6 +136,13 @@ func WithTLSConfig(cfg *tls.Config) PackagedFunctionRunnerOption {
 func WithInterceptorCreators(ics ...InterceptorCreator) PackagedFunctionRunnerOption {
 	return func(r *PackagedFunctionRunner) {
 		r.interceptors = ics
+	}
+}
+
+// WithStatsHandlers sets gRPC stats handlers for function client connections.
+func WithStatsHandlers(sh ...stats.Handler) PackagedFunctionRunnerOption {
+	return func(r *PackagedFunctionRunner) {
+		r.statsHandlers = sh
 	}
 }
 
@@ -244,10 +253,17 @@ func (r *PackagedFunctionRunner) getClientConn(ctx context.Context, rev string) 
 		is[i] = r.interceptors[i].CreateInterceptor(fnName, active.Spec.Package)
 	}
 
-	conn, err := grpc.NewClient(active.Status.Endpoint,
+	dialOpts := make([]grpc.DialOption, 0, 3+len(r.statsHandlers))
+	dialOpts = append(dialOpts,
 		grpc.WithTransportCredentials(r.creds),
 		grpc.WithDefaultServiceConfig(svcConfig),
-		grpc.WithChainUnaryInterceptor(is...))
+		grpc.WithChainUnaryInterceptor(is...),
+	)
+	for _, h := range r.statsHandlers {
+		dialOpts = append(dialOpts, grpc.WithStatsHandler(h))
+	}
+
+	conn, err := grpc.NewClient(active.Status.Endpoint, dialOpts...)
 	if err != nil {
 		return nil, errors.Wrapf(err, errFmtDialFunction, active.Status.Endpoint, active.GetName())
 	}

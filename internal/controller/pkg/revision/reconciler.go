@@ -60,6 +60,7 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/converter"
 	"github.com/crossplane/crossplane/v2/internal/dag"
 	"github.com/crossplane/crossplane/v2/internal/features"
+	"github.com/crossplane/crossplane/v2/internal/tracing"
 )
 
 const (
@@ -259,8 +260,13 @@ func SetupProviderRevision(mgr ctrl.Manager, o controller.Options) error {
 		WithFeatureFlags(o.Features),
 	)
 
+	var rec reconcile.Reconciler = r
+	if o.Features.Enabled(features.EnableAlphaOTelTracing) {
+		rec = tracing.WrapReconciler(name, rec)
+	}
+
 	return cb.WithOptions(o.ForControllerRuntime()).
-		Complete(errors.WithSilentRequeueOnConflict(r))
+		Complete(errors.WithSilentRequeueOnConflict(rec))
 }
 
 // SetupConfigurationRevision adds a controller that reconciles ConfigurationRevisions.
@@ -294,13 +300,18 @@ func SetupConfigurationRevision(mgr ctrl.Manager, o controller.Options) error {
 		WithFeatureFlags(o.Features),
 	)
 
+	var rec reconcile.Reconciler = r
+	if o.Features.Enabled(features.EnableAlphaOTelTracing) {
+		rec = tracing.WrapReconciler(name, rec)
+	}
+
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(name).
 		For(&v1.ConfigurationRevision{}).
 		Watches(&v1beta1.Lock{}, EnqueuePackageRevisionsForLock(mgr.GetClient(), &v1.ConfigurationRevisionList{}, log)).
 		Watches(&v1beta1.ImageConfig{}, EnqueuePackageRevisionsForImageConfig(mgr.GetClient(), &v1.ConfigurationRevisionList{}, log)).
 		WithOptions(o.ForControllerRuntime()).
-		Complete(errors.WithSilentRequeueOnConflict(r))
+		Complete(errors.WithSilentRequeueOnConflict(rec))
 }
 
 // SetupFunctionRevision adds a controller that reconciles FunctionRevisions.
@@ -338,8 +349,13 @@ func SetupFunctionRevision(mgr ctrl.Manager, o controller.Options) error {
 		WithFeatureFlags(o.Features),
 	)
 
+	var rec reconcile.Reconciler = r
+	if o.Features.Enabled(features.EnableAlphaOTelTracing) {
+		rec = tracing.WrapReconciler(name, rec)
+	}
+
 	return cb.WithOptions(o.ForControllerRuntime()).
-		Complete(errors.WithSilentRequeueOnConflict(r))
+		Complete(errors.WithSilentRequeueOnConflict(rec))
 }
 
 // NewReconciler creates a new package revision reconciler.

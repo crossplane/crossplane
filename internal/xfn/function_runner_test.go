@@ -22,6 +22,9 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/testing/protocmp"
@@ -483,4 +486,43 @@ type MockBetaFunctionServer struct {
 
 func (s *MockBetaFunctionServer) RunFunction(context.Context, *fnv1beta1.RunFunctionRequest) (*fnv1beta1.RunFunctionResponse, error) {
 	return s.rsp, s.err
+}
+
+func TestRunFunctionWithStatsHandlers(t *testing.T) {
+	exp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+	})
+
+	lis := NewGRPCServer(t, &MockFunctionServer{rsp: &fnv1.RunFunctionResponse{
+		Meta: &fnv1.ResponseMeta{Tag: "traced"},
+	}})
+	defer lis.Close()
+
+	target := strings.Replace(lis.Addr().String(), "127.0.0.1", "dns:///localhost", 1)
+	c := &test.MockClient{
+		MockGet:  NewGetFn(pkgv1.PackageRevisionActive, target),
+		MockList: test.NewMockListFn(nil),
+	}
+
+	r := NewPackagedFunctionRunner(c,
+		WithStatsHandlers(otelgrpc.NewClientHandler(otelgrpc.WithTracerProvider(tp))),
+	)
+	defer func() {
+		_, _ = r.GarbageCollectConnectionsNow(context.Background())
+	}()
+
+	_, err := r.RunFunction(context.Background(), "cool-fn-revision-a", &fnv1.RunFunctionRequest{})
+	if err != nil {
+		t.Fatalf("r.RunFunction(...): unexpected error: %v", err)
+	}
+
+	spans := exp.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("len(spans): want 1, got %d", len(spans))
+	}
+	if !strings.Contains(spans[0].Name, "RunFunction") {
+		t.Errorf("expected gRPC client span name containing RunFunction, got %q", spans[0].Name)
+	}
 }

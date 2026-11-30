@@ -68,6 +68,11 @@ const (
 	// Composition deletion policies. See the below design for more details.
 	// https://github.com/crossplane/crossplane/blob/main/design/one-pager-function-controlled-deletion.md
 	EnableAlphaFunctionControlledDeletion feature.Flag = "EnableAlphaFunctionControlledDeletion"
+
+	// EnableAlphaOTelTracing enables alpha support for OpenTelemetry
+	// distributed tracing. See the below issue for more details.
+	// https://github.com/crossplane/crossplane/issues/5003
+	EnableAlphaOTelTracing feature.Flag = "EnableAlphaOTelTracing"
 )
 
 // Beta Feature Flags.

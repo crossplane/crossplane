@@ -22,6 +22,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	admv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -1890,5 +1893,78 @@ func TestFilteringEstablisherEstablish(t *testing.T) {
 				t.Errorf("\n%s\nest.Establish(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
+	}
+}
+
+func TestAPIEstablisherTracingSpans(t *testing.T) {
+	prevTP := otel.GetTracerProvider()
+	exp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prevTP)
+	})
+
+	tlsServerSecretName := "tls-server-secret"
+	est := newAPIEstablisher(&test.MockClient{
+		MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+			if s, ok := obj.(*corev1.Secret); ok {
+				s.Data = map[string][]byte{"tls.crt": []byte("CABUNDLE")}
+				return nil
+			}
+			return kerrors.NewNotFound(schema.GroupResource{}, "missing")
+		},
+		MockCreate: test.NewMockCreateFn(nil),
+	})
+
+	objs := []runtime.Object{
+		&extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "crd-one"}},
+		&extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "crd-two"}},
+	}
+	parent := &v1.ProviderRevision{
+		ObjectMeta: metav1.ObjectMeta{
+			Labels: map[string]string{v1.LabelParentPackage: "provider-aws"},
+		},
+		Status: v1.ProviderRevisionStatus{
+			PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
+				TLSServerSecretName: &tlsServerSecretName,
+			},
+		},
+	}
+
+	parentCtx, parentSpan := otel.Tracer("crossplane").Start(context.Background(), "reconcile packages/providerrevision.pkg.crossplane.io")
+	_, err := est.Establish(parentCtx, objs, parent, true)
+	parentSpan.End()
+	if err != nil {
+		t.Fatalf("est.Establish(...): unexpected error: %v", err)
+	}
+
+	spans := exp.GetSpans()
+	if len(spans) != 3 {
+		t.Fatalf("len(spans): want 3, got %d", len(spans))
+	}
+
+	wantNames := []string{"establisher.Validate", "establisher.Apply", "reconcile packages/providerrevision.pkg.crossplane.io"}
+	gotNames := []string{spans[0].Name, spans[1].Name, spans[2].Name}
+	if diff := cmp.Diff(wantNames, gotNames); diff != "" {
+		t.Errorf("span names: -want, +got:\n%s", diff)
+	}
+
+	for _, s := range spans[:2] {
+		gotAttrs := make(map[string]any, len(s.Attributes))
+		for _, kv := range s.Attributes {
+			gotAttrs[string(kv.Key)] = kv.Value.AsInterface()
+		}
+		wantAttrs := map[string]any{
+			"control":       true,
+			"objects.total": int64(2),
+		}
+		if diff := cmp.Diff(wantAttrs, gotAttrs); diff != "" {
+			t.Errorf("%s attributes: -want, +got:\n%s", s.Name, diff)
+		}
+		if s.Parent.SpanID() != parentSpan.SpanContext().SpanID() {
+			t.Errorf("%s parent span ID: want %s, got %s", s.Name, parentSpan.SpanContext().SpanID(), s.Parent.SpanID())
+		}
 	}
 }

@@ -39,6 +39,8 @@ import (
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
+
+	"github.com/crossplane/crossplane/v2/internal/tracing"
 )
 
 // A ControllerEngine manages a set of controllers that can be dynamically
@@ -75,6 +77,7 @@ type ControllerEngine struct {
 
 	log     logging.Logger
 	metrics Metrics
+	tracing bool
 }
 
 // TrackingInformers is a set of Informers. It tracks which are active.
@@ -147,6 +150,13 @@ func WithNamespace(namespace string) ControllerEngineOption {
 func WithServiceAccount(serviceAccount string) ControllerEngineOption {
 	return func(e *ControllerEngine) {
 		e.serviceAccount = serviceAccount
+	}
+}
+
+// WithTracing wraps the reconcilers of started controllers in tracing spans.
+func WithTracing(enabled bool) ControllerEngineOption {
+	return func(e *ControllerEngine) {
+		e.tracing = enabled
 	}
 }
 
@@ -301,6 +311,9 @@ func (e *ControllerEngine) Start(name string, o ...ControllerOption) error {
 	co := &ControllerOptions{nc: kcontroller.NewUnmanaged}
 	for _, fn := range o {
 		fn(co)
+	}
+	if e.tracing && co.runtime.Reconciler != nil {
+		co.runtime.Reconciler = tracing.WrapReconciler(name, co.runtime.Reconciler)
 	}
 	// Note(turkenh): Controller-runtime introduced a name validation
 	// with: https://github.com/kubernetes-sigs/controller-runtime/pull/2902

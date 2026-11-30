@@ -23,6 +23,9 @@ import (
 	"slices"
 	"strings"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"golang.org/x/sync/errgroup"
 	admv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -256,6 +259,21 @@ func (e *APIEstablisher) addAnnotations(objs []runtime.Object, parent v1.Package
 }
 
 func (e *APIEstablisher) validate(ctx context.Context, objs []runtime.Object, parent v1.PackageRevision, control bool) (allObjs []currentDesired, err error) { //nolint:gocognit // TODO(negz): Refactor this to break up complexity.
+	ctx, span := otel.Tracer("crossplane").Start(ctx, "establisher.Validate")
+	if span.IsRecording() {
+		span.SetAttributes(
+			attribute.Bool("control", control),
+			attribute.Int("objects.total", len(objs)),
+		)
+	}
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
+	}()
+
 	var webhookTLSCert []byte
 	if parentWithRuntime, ok := parent.(v1.PackageRevisionWithRuntime); ok && control {
 		webhookTLSCert, err = e.getWebhookTLSCert(ctx, parentWithRuntime)
@@ -464,7 +482,22 @@ func (e *APIEstablisher) getWebhookTLSCert(ctx context.Context, parentWithRuntim
 	return webhookTLSCert, nil
 }
 
-func (e *APIEstablisher) establish(ctx context.Context, allObjs []currentDesired, parent client.Object, control bool) ([]xpv2.TypedReference, error) {
+func (e *APIEstablisher) establish(ctx context.Context, allObjs []currentDesired, parent client.Object, control bool) (resourceRefs []xpv2.TypedReference, err error) {
+	ctx, span := otel.Tracer("crossplane").Start(ctx, "establisher.Apply")
+	if span.IsRecording() {
+		span.SetAttributes(
+			attribute.Bool("control", control),
+			attribute.Int("objects.total", len(allObjs)),
+		)
+	}
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
+	}()
+
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(e.MaxConcurrentPackageEstablishers)
 
@@ -503,7 +536,7 @@ func (e *APIEstablisher) establish(ctx context.Context, allObjs []currentDesired
 
 	close(out)
 
-	resourceRefs := []xpv2.TypedReference{}
+	resourceRefs = make([]xpv2.TypedReference, 0, len(allObjs))
 	for ref := range out {
 		resourceRefs = append(resourceRefs, ref)
 	}
