@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1852,8 +1854,6 @@ func newTestRecorder(expected ...eventArgs) *testRecorder {
 	}
 }
 
-// newDeletionPolicyReconciler returns a Reconciler for the deletion policy
-// tests. The XR's Composition resolves to the supplied revision.
 func newDeletionPolicyReconciler(c client.Client, f *feature.Flags, rev func() (*v1.CompositionRevision, error), compose ComposerFn, o ...ReconcilerOption) *Reconciler {
 	return NewReconciler(c, schema.GroupVersionKind{}, append([]ReconcilerOption{
 		WithFeatures(f),
@@ -1879,25 +1879,24 @@ func TestReconcileDeleteFollowsDeletionPolicy(t *testing.T) {
 
 	type args struct {
 		finalizers []string
-		recorded   v1.CompositionDeletionPolicy // What the XR recorded while live.
-		policy     v1.CompositionDeletionPolicy // The revision's policy.
-		noRevision bool                         // Is the revision gone?
-		invalid    bool                         // Does the revision have an invalid pipeline?
-		disabled   bool                         // Is function-controlled deletion disabled?
+		recorded   v1.CompositionDeletionPolicy
+		policy     v1.CompositionDeletionPolicy
+		noRevision bool
+		invalid    bool
+		disabled   bool
 		compose    func() (CompositionResult, error)
 	}
 
 	type want struct {
-		// Which path the delete took. Background, and anything that defers to
-		// Kubernetes, only removes the finalizer.
+		// Background, and paths that defer to Kubernetes, only remove the finalizer.
 		ranPipeline           bool
 		ranForegroundDeletion bool
 		removedFinalizer      bool
 
-		requeue  bool                         // Did we requeue?
-		synced   xpv2.Condition               // The Synced condition in the last status update.
-		ready    xpv2.Condition               // The Ready condition in the last status update.
-		recorded v1.CompositionDeletionPolicy // The policy in the last status update.
+		requeue  bool
+		synced   xpv2.Condition
+		ready    xpv2.Condition
+		recorded v1.CompositionDeletionPolicy
 		err      error
 	}
 
@@ -2194,10 +2193,10 @@ func TestDeleteInForeground(t *testing.T) {
 	}
 
 	type want struct {
-		watched          bool     // Did we start watching?
-		deleted          []string // What did we garbage collect?
-		requeue          bool     // Did we requeue?
-		removedFinalizer bool     // Was our finalizer removed?
+		watched          bool
+		deleted          []string
+		requeue          bool
+		removedFinalizer bool
 		err              error
 	}
 
@@ -2477,11 +2476,9 @@ func TestReconcileRecordsDeletionPolicy(t *testing.T) {
 	}
 }
 
-// state returns an observed composed resource that the XR controls.
-// xrUID is the UID of the XR that controls the composed resources state
-// returns.
 const xrUID = "xr-uid"
 
+// state returns an observed composed resource that the XR controls.
 func state(kind, name string) ComposedResourceState {
 	cd := composed.New()
 	cd.SetAPIVersion("example.org/v1")
@@ -2490,4 +2487,390 @@ func state(kind, name string) ComposedResourceState {
 	cd.SetOwnerReferences([]metav1.OwnerReference{{UID: xrUID, Controller: new(true)}})
 
 	return ComposedResourceState{Resource: cd}
+}
+
+// fakeXRServer stores the XR and can simulate a schema that prunes status.lastHandledReconcileAt.
+type fakeXRServer struct {
+	mu sync.Mutex
+
+	xr *composite.Unstructured
+
+	pruneToken bool
+
+	statusUpdates int
+}
+
+func (s *fakeXRServer) client() client.Client {
+	return &test.MockClient{
+		MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+
+			if o, ok := obj.(*composite.Unstructured); ok {
+				o.Object = runtime.DeepCopyJSON(s.xr.Object)
+			}
+
+			return nil
+		},
+		MockStatusUpdate: func(_ context.Context, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+
+			s.statusUpdates++
+
+			if o, ok := obj.(*composite.Unstructured); ok {
+				s.xr.Object = runtime.DeepCopyJSON(o.Object)
+
+				if s.pruneToken {
+					kunstructured.RemoveNestedField(s.xr.Object, "status", "lastHandledReconcileAt")
+				}
+			}
+
+			return nil
+		},
+	}
+}
+
+func (s *fakeXRServer) annotate(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.xr.SetAnnotations(map[string]string{meta.AnnotationKeyReconcileRequestedAt: token})
+}
+
+func (s *fakeXRServer) updates() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.statusUpdates
+}
+
+func countEvents(r *testRecorder, reason, contains string) int {
+	n := 0
+
+	for _, e := range r.Got {
+		if e.Event.Reason == event.Reason(reason) && strings.Contains(e.Event.Message, contains) {
+			n++
+		}
+	}
+
+	return n
+}
+
+func newTokenReconciler(s *fakeXRServer, rec event.Recorder, compose ComposerFn) *Reconciler {
+	return NewReconciler(s.client(), schema.GroupVersionKind{},
+		WithCompositeFinalizer(resource.NewNopFinalizer()),
+		WithCompositionSelector(CompositionSelectorFn(func(_ context.Context, cr resource.Composite) error {
+			cr.SetCompositionReference(&corev1.ObjectReference{})
+			return nil
+		})),
+		WithCompositionRevisionFetcher(CompositionRevisionFetcherFn(func(_ context.Context, _ resource.Composite) (*v1.CompositionRevision, error) {
+			return NewCompositionRevision(), nil
+		})),
+		WithConfigurator(ConfiguratorFn(func(_ context.Context, _ resource.Composite, _ *v1.CompositionRevision) error {
+			return nil
+		})),
+		WithComposer(compose),
+		WithRecorder(rec),
+	)
+}
+
+// replacingComposer replaces the XR's content like FunctionComposer does. Without keep it also drops the token, so the Reconciler can't rely on the Composer to keep it.
+func replacingComposer(res CompositionResult, keep bool) ComposerFn {
+	return func(_ context.Context, xr *composite.Unstructured, _ CompositionRequest) (CompositionResult, error) {
+		cs := xr.GetConditions()
+		lh := xr.GetLastHandledReconcileAt()
+
+		xr.Object = map[string]any{
+			"metadata": map[string]any{"uid": string(xr.GetUID()), "annotations": map[string]any{
+				meta.AnnotationKeyReconcileRequestedAt: xr.GetAnnotations()[meta.AnnotationKeyReconcileRequestedAt],
+			}},
+			"status": map[string]any{"desired": "status"},
+		}
+
+		if keep {
+			xr.SetConditions(cs...)
+
+			if lh != "" {
+				xr.SetLastHandledReconcileAt(lh)
+			}
+		}
+
+		return res, nil
+	}
+}
+
+func TestReconcileRequestTokenSurvivesCompose(t *testing.T) {
+	s := &fakeXRServer{xr: NewComposite(func(cr *composite.Unstructured) {
+		cr.SetUID("uid-1")
+		cr.SetAnnotations(map[string]string{meta.AnnotationKeyReconcileRequestedAt: "token-1"})
+	})}
+
+	rec := newTestRecorder()
+	r := newTokenReconciler(s, rec, replacingComposer(CompositionResult{}, false))
+
+	if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err != nil {
+		t.Fatalf("r.Reconcile(...): unexpected error: %v", err)
+	}
+
+	if got := s.xr.GetLastHandledReconcileAt(); got != "token-1" {
+		t.Errorf("want status.lastHandledReconcileAt %q to be persisted after composing, got %q", "token-1", got)
+	}
+
+	if got, _, _ := kunstructured.NestedString(s.xr.Object, "status", "desired"); got != "status" {
+		t.Errorf("want the composer's status to be persisted too, got %q", got)
+	}
+
+	if got := countEvents(rec, "ReconcileRequestHandled", "Handling reconcile request"); got != 1 {
+		t.Errorf("want 1 ReconcileRequestHandled event, got %d", got)
+	}
+}
+
+func TestReconcileRequestTokenHandledOnce(t *testing.T) {
+	cases := map[string]struct {
+		reason     string
+		pruneToken bool
+	}{
+		"TokenPersisted": {
+			reason: "When the XR's schema persists the token, we shouldn't handle it twice.",
+		},
+		"TokenPruned": {
+			reason:     "When the XR's schema prunes the token, we shouldn't handle it again and again, emitting events and updating status on every poll.",
+			pruneToken: true,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := &fakeXRServer{
+				pruneToken: tc.pruneToken,
+				xr: NewComposite(func(cr *composite.Unstructured) {
+					cr.SetUID("uid-1")
+					cr.SetAnnotations(map[string]string{meta.AnnotationKeyReconcileRequestedAt: "token-1"})
+				}),
+			}
+
+			rec := newTestRecorder()
+			r := newTokenReconciler(s, rec, replacingComposer(CompositionResult{}, true))
+
+			reconcileOnce := func() {
+				t.Helper()
+
+				if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err != nil {
+					t.Fatalf("\n%s\nr.Reconcile(...): unexpected error: %v", tc.reason, err)
+				}
+			}
+
+			reconcileOnce()
+
+			if got := countEvents(rec, "ReconcileRequestHandled", ""); got != 1 {
+				t.Fatalf("\n%s\nwant 1 ReconcileRequestHandled event after the first reconcile, got %d", tc.reason, got)
+			}
+
+			updates := s.updates()
+
+			for range 5 {
+				reconcileOnce()
+			}
+
+			if got := countEvents(rec, "ReconcileRequestHandled", ""); got != 1 {
+				t.Errorf("\n%s\nwant no more ReconcileRequestHandled events when polling, got %d in total", tc.reason, got)
+			}
+
+			if got := s.updates(); got != updates {
+				t.Errorf("\n%s\nwant no more status updates when polling, got %d more", tc.reason, got-updates)
+			}
+
+			s.annotate("token-2")
+			reconcileOnce()
+
+			if got := countEvents(rec, "ReconcileRequestHandled", ""); got != 2 {
+				t.Errorf("\n%s\nwant the new reconcile request to be handled, got %d events in total", tc.reason, got)
+			}
+
+			if got := s.xr.GetLastHandledReconcileAt(); !tc.pruneToken && got != "token-2" {
+				t.Errorf("\n%s\nwant status.lastHandledReconcileAt %q, got %q", tc.reason, "token-2", got)
+			}
+
+			reconcileOnce()
+			reconcileOnce()
+
+			if got := countEvents(rec, "ReconcileRequestHandled", ""); got != 2 {
+				t.Errorf("\n%s\nwant the new reconcile request to be handled once, got %d events in total", tc.reason, got)
+			}
+		})
+	}
+}
+
+func TestReconcileRequestTokenRetriedAfterComposeError(t *testing.T) {
+	s := &fakeXRServer{xr: NewComposite(func(cr *composite.Unstructured) {
+		cr.SetUID("uid-1")
+		cr.SetAnnotations(map[string]string{meta.AnnotationKeyReconcileRequestedAt: "token-1"})
+	})}
+
+	fail := true
+	rec := newTestRecorder()
+	r := newTokenReconciler(s, rec, func(_ context.Context, _ *composite.Unstructured, _ CompositionRequest) (CompositionResult, error) {
+		if fail {
+			return CompositionResult{}, errors.New("boom")
+		}
+
+		return CompositionResult{}, nil
+	})
+
+	if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err == nil {
+		t.Fatal("r.Reconcile(...): want an error")
+	}
+
+	fail = false
+
+	if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err != nil {
+		t.Fatalf("r.Reconcile(...): unexpected error: %v", err)
+	}
+
+	if got := s.xr.GetLastHandledReconcileAt(); got != "token-1" {
+		t.Errorf("want status.lastHandledReconcileAt %q, got %q", "token-1", got)
+	}
+}
+
+func TestReconcileRequestTokenForgottenWhenAnnotationRemoved(t *testing.T) {
+	s := &fakeXRServer{pruneToken: true, xr: NewComposite(func(cr *composite.Unstructured) {
+		cr.SetUID("uid-1")
+		cr.SetAnnotations(map[string]string{meta.AnnotationKeyReconcileRequestedAt: "token-1"})
+	})}
+
+	rec := newTestRecorder()
+	r := newTokenReconciler(s, rec, replacingComposer(CompositionResult{}, true))
+
+	reconcileOnce := func() {
+		t.Helper()
+
+		if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err != nil {
+			t.Fatalf("r.Reconcile(...): unexpected error: %v", err)
+		}
+	}
+
+	reconcileOnce()
+
+	s.mu.Lock()
+	s.xr.SetAnnotations(nil)
+	s.mu.Unlock()
+
+	reconcileOnce()
+
+	s.annotate("token-1")
+	reconcileOnce()
+
+	if got := countEvents(rec, "ReconcileRequestHandled", ""); got != 2 {
+		t.Errorf("want a token requested again after the annotation was removed to be handled again, got %d events", got)
+	}
+}
+
+func TestReconcileComposedResourceNotReadyEvents(t *testing.T) {
+	notReady := func(ids ...string) ComposerFn {
+		return func(_ context.Context, _ *composite.Unstructured, _ CompositionRequest) (CompositionResult, error) {
+			var res CompositionResult
+			for _, id := range ids {
+				res.Composed = append(res.Composed, ComposedResource{ResourceName: ResourceName(id), Synced: true})
+			}
+
+			return res, nil
+		}
+	}
+
+	unsynced := func(ids ...string) ComposerFn {
+		return func(_ context.Context, _ *composite.Unstructured, _ CompositionRequest) (CompositionResult, error) {
+			var res CompositionResult
+			for _, id := range ids {
+				res.Composed = append(res.Composed, ComposedResource{ResourceName: ResourceName(id), Ready: true})
+			}
+
+			return res, nil
+		}
+	}
+
+	newServer := func() *fakeXRServer {
+		return &fakeXRServer{xr: NewComposite(func(cr *composite.Unstructured) { cr.SetUID("uid-1") })}
+	}
+
+	t.Run("NotReadyEventNotRepeated", func(t *testing.T) {
+		s := newServer()
+		rec := newTestRecorder()
+		r := newTokenReconciler(s, rec, notReady("a", "b"))
+
+		for range 5 {
+			if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err != nil {
+				t.Fatalf("r.Reconcile(...): unexpected error: %v", err)
+			}
+		}
+
+		for _, id := range []string{"a", "b"} {
+			if got := countEvents(rec, "ComposeResources", fmt.Sprintf("Composed resource %q is not yet ready", id)); got != 1 {
+				t.Errorf("want 1 event that %q is not ready across 5 unchanged reconciles, got %d", id, got)
+			}
+		}
+	})
+
+	t.Run("NotValidEventNotRepeated", func(t *testing.T) {
+		s := newServer()
+		rec := newTestRecorder()
+		r := newTokenReconciler(s, rec, unsynced("a"))
+
+		for range 5 {
+			if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err != nil {
+				t.Fatalf("r.Reconcile(...): unexpected error: %v", err)
+			}
+		}
+
+		if got := countEvents(rec, "ComposeResources", `Composed resource "a" is not yet valid`); got != 1 {
+			t.Errorf("want 1 event that %q is not valid across 5 unchanged reconciles, got %d", "a", got)
+		}
+	})
+
+	t.Run("EventsEmittedAgainWhenConditionsChange", func(t *testing.T) {
+		s := newServer()
+		rec := newTestRecorder()
+
+		composer := notReady("a")
+		r := newTokenReconciler(s, rec, func(ctx context.Context, xr *composite.Unstructured, req CompositionRequest) (CompositionResult, error) {
+			return composer(ctx, xr, req)
+		})
+
+		reconcileOnce := func() {
+			t.Helper()
+
+			if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err != nil {
+				t.Fatalf("r.Reconcile(...): unexpected error: %v", err)
+			}
+		}
+
+		reconcileOnce()
+		reconcileOnce()
+
+		composer = notReady("a", "b")
+
+		reconcileOnce()
+		reconcileOnce()
+
+		if got := countEvents(rec, "ComposeResources", `Composed resource "a" is not yet ready`); got != 2 {
+			t.Errorf("want an event for %q when the XR's conditions changed, got %d in total", "a", got)
+		}
+
+		if got := countEvents(rec, "ComposeResources", `Composed resource "b" is not yet ready`); got != 1 {
+			t.Errorf("want 1 event for %q, got %d", "b", got)
+		}
+
+		composer = notReady()
+
+		reconcileOnce()
+
+		composer = notReady("a")
+
+		reconcileOnce()
+		reconcileOnce()
+
+		if got := countEvents(rec, "ComposeResources", `Composed resource "a" is not yet ready`); got != 3 {
+			t.Errorf("want an event for %q when it regressed, got %d in total", "a", got)
+		}
+	})
 }

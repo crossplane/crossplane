@@ -23,6 +23,7 @@ import (
 	"math/rand"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -59,8 +60,7 @@ const (
 	timeout       = 2 * time.Minute
 	timeoutUpdate = timeout + 20*time.Second
 
-	// Finalizer is the finalizer Crossplane adds to an XR. It removes it
-	// once it's done deleting the XR.
+	// Finalizer is added to XRs and removed once they're done deleting.
 	Finalizer = "composite.apiextensions.crossplane.io"
 )
 
@@ -438,8 +438,7 @@ func WithCircuitBreaker(cb circuit.Breaker) ReconcilerOption {
 	}
 }
 
-// WithForegroundDeletion configures how the Reconciler deletes composed
-// resources for the Foreground deletion policy.
+// WithForegroundDeletion configures how the Reconciler deletes composed resources for the Foreground policy.
 func WithForegroundDeletion(o ComposedResourceObserver, gc ComposedResourceGarbageCollector) ReconcilerOption {
 	return func(r *Reconciler) {
 		r.observer = o
@@ -520,9 +519,7 @@ func NewReconciler(cached client.Client, of schema.GroupVersionKind, opts ...Rec
 			return CompositionResult{}, nil
 		}),
 
-		// Foreground deletion is disabled by default. The definition
-		// controller passes in a real observer and garbage collector when
-		// function-controlled deletion is enabled.
+		// Nop by default. The definition controller passes real ones when function-controlled deletion is enabled.
 		observer: ComposedResourceObserverFn(func(_ context.Context, _ resource.Composite) (ComposedResourceStates, error) {
 			return nil, nil
 		}),
@@ -573,7 +570,6 @@ type Reconciler struct {
 
 	circuit circuit.Breaker
 
-	// Used for the Foreground deletion policy.
 	observer ComposedResourceObserver
 	gc       ComposedResourceGarbageCollector
 
@@ -583,6 +579,9 @@ type Reconciler struct {
 
 	pollInterval    time.Duration
 	minPollInterval time.Duration
+
+	// Remembers the last handled token per XR UID, as its schema may not persist lastHandledReconcileAt.
+	handledTokens sync.Map // map[types.UID]string
 }
 
 // effectivePollInterval returns the poll interval for the given resource,
@@ -651,43 +650,49 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// Record the reconcile-requested-at annotation token in status so
 	// users can confirm the request was processed.
+	//
+	// Composing replaces the XR's content, so pendingToken is set again after it.
+	pendingToken := ""
+
 	if token, ok := meta.GetReconcileRequest(xr); ok {
-		if xr.GetLastHandledReconcileAt() != token {
+		if xr.GetLastHandledReconcileAt() != token && !r.tokenHandled(xr.GetUID(), token) {
 			log.Debug("Processing reconcile request", "token", token)
 			r.record.Event(xr, event.Normal(reasonReconcileRequestHandled, "Handling reconcile request", "token", token))
 			xr.SetLastHandledReconcileAt(token)
+
+			pendingToken = token
 		}
+	} else {
+		r.handledTokens.Delete(xr.GetUID())
 	}
+
+	// Conditions before we touched them, to avoid repeating events about unchanged composed resources.
+	prevSynced := xr.GetCondition(xpv2.TypeSynced)
+	prevReady := xr.GetCondition(xpv2.TypeReady)
 
 	deleting := meta.WasDeleted(xr)
 	if deleting {
 		log = log.WithValues("deletion-timestamp", xr.GetDeletionTimestamp())
 
-		// We already finished deleting this XR. Another finalizer is keeping
-		// it around, so there's nothing left for us to do.
 		if !slices.Contains(xr.GetFinalizers(), Finalizer) {
 			log.Debug("Composite resource is waiting for other finalizers to be removed")
 			return reconcile.Result{}, nil
 		}
 
-		// Orphan propagation leaves the composed resources alone.
 		if slices.Contains(xr.GetFinalizers(), metav1.FinalizerOrphanDependents) {
 			log.Debug("Composite resource is being deleted with orphan propagation, leaving its composed resources alone")
 
 			return r.finishDelete(ctx, updateCtx, log, status, xr)
 		}
 
-		// Without deletion policies, defer to Kubernetes garbage collection.
 		if !r.features.Enabled(features.EnableAlphaFunctionControlledDeletion) {
 			return r.finishDelete(ctx, updateCtx, log, status, xr)
 		}
 
-		// Use the policy the XR recorded. Its Composition may have changed or
-		// be gone.
+		// Use the recorded policy, as its Composition may have changed or be gone.
 		policy := deletionPolicy(xr)
 
-		// With foreground propagation Kubernetes is already deleting the
-		// composed resources. Defer to it rather than fight it.
+		// Foreground propagation is already deleting composed resources; don't fight it.
 		if slices.Contains(xr.GetFinalizers(), metav1.FinalizerDeleteDependents) {
 			if policy != v1.CompositionDeletionPolicyBackground {
 				log.Debug(errForegroundDeletion, "deletion-policy", policy)
@@ -699,15 +704,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		switch policy {
 		case v1.CompositionDeletionPolicyForeground:
-			// Delete the composed resources ourselves, rather than deleting
-			// the XR again with foreground propagation and letting Kubernetes
-			// do it. Kubernetes would delete a composed XR with foreground
-			// propagation too, so a nested XR with the Pipeline policy would
-			// skip its pipeline.
+			// Foreground propagation would skip a nested XR's pipeline, so delete composed resources ourselves.
 			return r.deleteInForeground(ctx, updateCtx, log, status, xr)
 		case v1.CompositionDeletionPolicyPipeline:
-			// Keep running the pipeline until it stops desiring composed
-			// resources and they're gone.
 			log.Debug("Running the function pipeline to delete composed resources")
 			status.MarkConditions(xpv2.Deleting().WithMessage(waitingForPipelineMsg))
 		case v1.CompositionDeletionPolicyBackground:
@@ -784,12 +783,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		r.record.Event(xr, event.Normal(reasonResolve, fmt.Sprintf("Selected composition revision: %s", rev.Name)))
 	}
 
-	// Record the Composition's deletion policy for when the XR is deleted. Do it
-	// first and persist it right away, so a later failure can't lose it. Legacy
-	// XRs don't record one. Only a Pipeline XR gets here while it's deleted,
-	// because the other policies don't use the Composition. If its current
-	// revision now has a weaker policy, record it and requeue, so the XR is
-	// deleted using that policy.
+	// Record the Composition's deletion policy before composing, so a failing pipeline can't lose it.
 	if xr.Schema != composite.SchemaLegacy && r.features.Enabled(features.EnableAlphaFunctionControlledDeletion) {
 		p := rev.Spec.DeletionPolicy
 		if p == "" {
@@ -908,14 +902,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
-	// The pipeline is done deleting: it desires nothing, and nothing exists.
 	if deleting && res.Existing == 0 && len(res.Composed) == 0 {
 		log.Debug("Functions deleted all composed resources")
 
 		return r.finishDelete(ctx, updateCtx, log, status, xr)
 	}
 
-	// There's no point publishing connection details while deleting.
 	if !deleting {
 		published, err := r.composite.PublishConnection(ctx, xr, res.ConnectionDetails)
 		if err != nil {
@@ -955,6 +947,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		unready  []string
 	)
 
+	var pending []string
+
 	for i, cd := range res.Composed {
 		// Specifying a name for P&T templates is optional but encouraged.
 		// If there was no name, fall back to using the index.
@@ -966,13 +960,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		if !cd.Synced {
 			log.Debug("Composed resource is not yet valid", "id", id)
 			unsynced = append(unsynced, id)
-			r.record.Event(xr, event.Normal(reasonCompose, fmt.Sprintf("Composed resource %q is not yet valid", id)))
+			pending = append(pending, fmt.Sprintf("Composed resource %q is not yet valid", id))
 		}
 
 		if !cd.Ready {
 			log.Debug("Composed resource is not yet ready", "id", id)
 			unready = append(unready, id)
-			r.record.Event(xr, event.Normal(reasonCompose, fmt.Sprintf("Composed resource %q is not yet ready", id)))
+			pending = append(pending, fmt.Sprintf("Composed resource %q is not yet ready", id))
 		}
 	}
 
@@ -999,6 +993,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		ready = xpv2.Deleting().WithMessage(waitingForPipelineMsg)
 	}
 
+	// Composed resources can stay unready for a long time, so don't repeat their events.
+	if !prevSynced.Equal(synced) || !prevReady.Equal(ready) {
+		for _, msg := range pending {
+			r.record.Event(xr, event.Normal(reasonCompose, msg))
+		}
+	}
+
 	status.MarkConditions(synced, ready)
 
 	// Requeue after the configured poll interval by default. If realtime
@@ -1019,14 +1020,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		result = reconcile.Result{RequeueAfter: jitter(res.TTL)}
 	}
 
-	if !cmp.Equal(statusBefore, xr.Object["status"]) {
-		return result, errors.Wrap(r.client.Status().Update(updateCtx, xr), errUpdateStatus)
+	if pendingToken != "" {
+		xr.SetLastHandledReconcileAt(pendingToken)
 	}
+
+	if !cmp.Equal(statusBefore, xr.Object["status"]) {
+		if err := r.client.Status().Update(updateCtx, xr); err != nil {
+			return result, errors.Wrap(err, errUpdateStatus)
+		}
+	}
+
+	// Remember the token even if the XR's schema doesn't persist it, so we don't handle it again.
+	if pendingToken != "" {
+		r.handledTokens.Store(xr.GetUID(), pendingToken)
+	}
+
 	return result, nil
 }
 
-// deleteInForeground deletes the XR's composed resources, and removes its
-// finalizer once they're gone.
+func (r *Reconciler) tokenHandled(uid types.UID, token string) bool {
+	v, ok := r.handledTokens.Load(uid)
+
+	return ok && v == token
+}
+
 func (r *Reconciler) deleteInForeground(ctx, updateCtx context.Context, log logging.Logger, status conditions.ConditionSet, xr *composite.Unstructured) (reconcile.Result, error) {
 	observed, err := r.observer.ObserveComposedResources(ctx, xr)
 	if err != nil {
@@ -1038,7 +1055,6 @@ func (r *Reconciler) deleteInForeground(ctx, updateCtx context.Context, log logg
 		return reconcile.Result{}, err
 	}
 
-	// Don't wait for composed resources we wouldn't delete.
 	observed = controlled(xr, observed)
 
 	if len(observed) == 0 {
@@ -1061,8 +1077,7 @@ func (r *Reconciler) deleteInForeground(ctx, updateCtx context.Context, log logg
 		return reconcile.Result{}, err
 	}
 
-	// If Crossplane restarted while this XR was deleting, it never tracked the
-	// XR's composed resources. Track them so their deletion requeues the XR.
+	// Track them in case Crossplane restarted and never did, so their deletion requeues the XR.
 	refs := make([]dependency.Reference, 0, len(observed))
 	for _, cd := range observed {
 		refs = append(refs, dependency.Reference{
@@ -1091,7 +1106,6 @@ func (r *Reconciler) deleteInForeground(ctx, updateCtx context.Context, log logg
 	return reconcile.Result{RequeueAfter: jitter(r.effectivePollInterval(xr))}, nil
 }
 
-// startWatches watches every kind this controller's XRs depend on.
 func (r *Reconciler) startWatches(ctx context.Context, log logging.Logger) error {
 	gvks := r.tracker.GVKs()
 	log.Debug("Watching kinds this controller's composite resources depend on", "count", len(gvks), "gvks", gvks)
@@ -1107,7 +1121,6 @@ func (r *Reconciler) startWatches(ctx context.Context, log logging.Logger) error
 	return errors.Wrap(r.engine.StartWatches(ctx, r.controllerName, ws...), errWatch)
 }
 
-// finishDelete removes the XR's finalizer.
 func (r *Reconciler) finishDelete(ctx, updateCtx context.Context, log logging.Logger, status conditions.ConditionSet, xr *composite.Unstructured) (reconcile.Result, error) {
 	status.MarkConditions(xpv2.Deleting())
 
@@ -1127,6 +1140,7 @@ func (r *Reconciler) finishDelete(ctx, updateCtx context.Context, log logging.Lo
 	// Stop tracking the XR's dependencies. Any watch only it needed will be
 	// garbage collected.
 	r.tracker.Forget(client.ObjectKeyFromObject(xr))
+	r.handledTokens.Delete(xr.GetUID())
 
 	log.Debug("Successfully deleted composite resource")
 	status.MarkConditions(xpv2.ReconcileSuccess())

@@ -137,8 +137,14 @@ type FunctionComposer struct {
 	schemas   xfn.RequiredSchemasFetcher
 	tracker   dependency.Tracker
 
-	// Whether function-controlled deletion is enabled.
 	functionControlledDeletion bool
+
+	// applied remembers what we last applied, so provably no-op applies can be skipped.
+	applied appliedCache
+
+	reapplyInterval time.Duration
+
+	clock func() time.Time
 }
 
 type xr struct {
@@ -158,8 +164,7 @@ type FunctionRunner interface {
 // A FunctionRunnerFn is a function that can run a Composition Function.
 type FunctionRunnerFn func(ctx context.Context, rev string, req *fnv1.RunFunctionRequest) (*fnv1.RunFunctionResponse, error)
 
-// RunFunction runs the named FunctionRevision of a Composition Function with
-// the supplied request.
+// RunFunction runs the named FunctionRevision of a Composition Function with the supplied request.
 func (fn FunctionRunnerFn) RunFunction(ctx context.Context, rev string, req *fnv1.RunFunctionRequest) (*fnv1.RunFunctionResponse, error) {
 	return fn(ctx, rev, req)
 }
@@ -263,9 +268,7 @@ func WithRequiredSchemasFetcher(f xfn.RequiredSchemasFetcher) FunctionComposerOp
 	}
 }
 
-// WithFunctionControlledDeletion enables Composition deletion policies. The
-// composer then keeps referencing garbage collected composed resources until
-// they're gone, so functions can see them being deleted.
+// WithFunctionControlledDeletion enables Composition deletion policies. Garbage collected composed resources stay referenced until they're gone, so functions can see them being deleted.
 func WithFunctionControlledDeletion(enabled bool) FunctionComposerOption {
 	return func(p *FunctionComposer) {
 		if !enabled {
@@ -273,6 +276,13 @@ func WithFunctionControlledDeletion(enabled bool) FunctionComposerOption {
 		}
 
 		p.functionControlledDeletion = true
+	}
+}
+
+// WithReapplyInterval sets how long an unchanged composed resource is skipped. Zero means DefaultReapplyInterval; negative disables skipping.
+func WithReapplyInterval(d time.Duration) FunctionComposerOption {
+	return func(p *FunctionComposer) {
+		p.reapplyInterval = d
 	}
 }
 
@@ -313,6 +323,22 @@ func NewFunctionComposer(cached, uncached client.Client, r FunctionRunner, o ...
 	}
 
 	return c
+}
+
+func (c *FunctionComposer) now() time.Time {
+	if c.clock != nil {
+		return c.clock()
+	}
+
+	return time.Now()
+}
+
+func (c *FunctionComposer) ttl() time.Duration {
+	if c.reapplyInterval == 0 {
+		return DefaultReapplyInterval
+	}
+
+	return c.reapplyInterval
 }
 
 // Compose resources using the Functions pipeline.
@@ -400,9 +426,6 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 
 			s := &corev1.Secret{}
 			if err := c.client.Get(ctx, client.ObjectKey{Namespace: cs.SecretRef.Namespace, Name: cs.SecretRef.Name}, s); err != nil {
-				// If the secret is not found and the credential is optional,
-				// skip it and continue with the pipeline. Record an event to
-				// inform users the optional credential was not found.
 				if kerrors.IsNotFound(err) && ptr.Deref(cs.ResolvePolicy, v1.CredentialResolvePolicyRequired) == v1.CredentialResolvePolicyOptional {
 					events = append(events, TargetedEvent{
 						Event: event.Normal(reasonCompose, fmt.Sprintf("Optional credential %q not found (secret %s/%s does not exist), continuing without it",
@@ -412,8 +435,6 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 					})
 					continue
 				}
-				// For required credentials or non-NotFound errors (e.g., permission errors),
-				// always return the error.
 				return CompositionResult{}, errors.Wrapf(err, errFmtGetCredentialsFromSecret, fn.Step, cs.Name)
 			}
 
@@ -485,11 +506,7 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		// Add step metadata to context for use by downstream components like InspectedRunner.
 		stepCtx := step.ContextWithStepMetaForCompositions(ctx, traceID, fn.Step, int32(stepIndex), compositionName)
 
-		// Resolve the FunctionRevision to run for this step. A step that
-		// references a function by OCI reference runs the revision the
-		// CompositionRevision controller created for it. A step that
-		// references an installed Function by name runs that Function's
-		// active revision.
+		// Resolve the step's FunctionRevision: the one CompositionRevision created for an OCI reference, or an installed Function's active revision.
 		rev, err := FunctionRevisionForStep(ctx, c.client, fn)
 		if err != nil {
 			return CompositionResult{}, errors.Wrapf(err, errFmtRunPipelineStep, fn.Step)
@@ -601,8 +618,7 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		}
 
 		// If the XR is namespaced then the composed resource must be too.
-		// Check every resource, even if it has a namespace set, because
-		// functions can set one on cluster scoped resources.
+		// Check even resources with a namespace set: functions can set one on cluster scoped resources.
 		if xr.GetNamespace() != "" {
 			isNs, err := c.client.IsObjectNamespaced(cd)
 			if err != nil {
@@ -662,19 +678,12 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		}
 	}
 
-	// Deleting an XR with orphan propagation strips our owner reference from its
-	// composed resources.
+	// Orphan propagation strips our owner reference from composed resources.
 	if meta.WasDeleted(xr) {
 		if len(observed) > 0 && len(owned(xr, observed)) == 0 {
-			// Kubernetes may have finished orphaning them before we
-			// reconciled, leaving no other sign of it. The XR still references
-			// composed resources but owns none of them, so assume it was
-			// orphaned: desire nothing, so it finishes deleting without
-			// composing anything new.
+			// Kubernetes may have orphaned them before we reconciled, so desire nothing.
 			desired = ComposedResourceStates{}
 		} else {
-			// Don't take back composed resources that lost our controller
-			// reference.
 			for name, cd := range observed {
 				if _, ok := desired[name]; ok && metav1.GetControllerOf(cd.Resource) == nil {
 					delete(desired, name)
@@ -687,8 +696,17 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	// desired state. We must do this before we update the XR's resource
 	// references to ensure that we don't forget and leak them if a delete
 	// fails.
-	if err := c.composite.GarbageCollectComposedResources(ctx, xr, observed, desired); err != nil {
-		return CompositionResult{}, errors.Wrap(err, errGarbageCollectCDs)
+	gcErr := c.composite.GarbageCollectComposedResources(ctx, xr, observed, desired)
+
+	// Forget them even if garbage collection failed.
+	for name, cd := range observed {
+		if _, ok := desired[name]; !ok {
+			c.applied.forget(cd.Resource.GetUID())
+		}
+	}
+
+	if gcErr != nil {
+		return CompositionResult{}, errors.Wrap(gcErr, errGarbageCollectCDs)
 	}
 
 	// Record references to all desired composed resources. We need to do this
@@ -708,12 +726,14 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	// atomic replace of the entire array. Note that we're relying on the status
 	// patch that immediately follows to load the latest version of uxr from the
 	// API server.
-	//nolint:staticcheck // TODO(adamwg) Stop using client.Apply after the v2.2 release.
-	if err := c.client.Patch(ctx, refs, client.Apply, client.ForceOwnership, client.FieldOwner(FieldOwnerXR)); err != nil {
-		// It's important we don't proceed if this fails, because we need to be
-		// sure we've persisted our resource references before we create any new
-		// composed resources below.
-		return CompositionResult{}, errors.Wrap(err, errApplyXRRefs)
+	if !resourceRefsUpToDate(xr, xr.GetResourceReferences(), refs.GetResourceReferences(), FieldOwnerXR) {
+		//nolint:staticcheck // TODO(adamwg) Stop using client.Apply after the v2.2 release.
+		if err := c.client.Patch(ctx, refs, client.Apply, client.ForceOwnership, client.FieldOwner(FieldOwnerXR)); err != nil {
+			// It's important we don't proceed if this fails, because we need to be
+			// sure we've persisted our resource references before we create any new
+			// composed resources below.
+			return CompositionResult{}, errors.Wrap(err, errApplyXRRefs)
+		}
 	}
 
 	// TODO: Remove this call to Upgrade once no supported version of Crossplane
@@ -746,8 +766,23 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		// NOTE(phisco): We need to set a field owner unique for each XR here,
 		// this prevents multiple XRs composing the same resource to be
 		// continuously alternated as controllers.
+		owner := ComposedFieldOwnerName(xr)
+
+		// Only observed resources have a UID and resource version to match our last apply against.
+		hash, hashed := applyHash(cd.Resource, owner)
+		obs, isObserved := observed[name]
+
+		if hashed && isObserved && c.applied.matches(obs.Resource.GetUID(), hash, obs.Resource.GetResourceVersion(), c.now(), c.ttl()) && copyContent(cd.Resource, obs.Resource) {
+			resources = append(resources, ComposedResource{ResourceName: name, Ready: cd.Ready, Synced: true})
+			continue
+		}
+
 		//nolint:staticcheck // TODO(adamwg) Stop using client.Apply after the v2.2 release.
-		if err := c.client.Patch(ctx, cd.Resource, client.Apply, client.ForceOwnership, client.FieldOwner(ComposedFieldOwnerName(xr))); err != nil {
+		if err := c.client.Patch(ctx, cd.Resource, client.Apply, client.ForceOwnership, client.FieldOwner(owner)); err != nil {
+			if isObserved {
+				c.applied.forget(obs.Resource.GetUID())
+			}
+
 			if kerrors.IsInvalid(err) {
 				// We tried applying an invalid resource, we can't tell whether
 				// this means the resource will never be valid or it will if we
@@ -776,6 +811,11 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 				Err:      err,
 			}
 		}
+
+		if hashed {
+			c.applied.store(cd.Resource.GetUID(), hash, cd.Resource.GetResourceVersion(), c.now(), c.ttl())
+		}
+
 		resources = append(resources, ComposedResource{ResourceName: name, Ready: cd.Ready, Synced: true})
 	}
 
@@ -792,6 +832,7 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	u := xr.GetUID()
 	cs := xr.GetConditions()
 	dp := xr.GetDeletionPolicy()
+	lh := xr.GetLastHandledReconcileAt()
 
 	if err := xfn.FromStruct(xr, d.GetComposite().GetResource()); err != nil {
 		return CompositionResult{}, errors.Wrap(err, errUnmarshalDesiredXRStatus)
@@ -811,9 +852,13 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		xr.SetConditions(cs...)
 	}
 
-	// Keep the recorded deletion policy. The pipeline can't change it, and
-	// leaving it out of this apply would delete it.
+	// The pipeline can't change the deletion policy, and leaving it out would delete it.
 	xr.SetDeletionPolicy(dp)
+
+	// Likewise keep the last handled reconcile token, or the apply would delete it.
+	if lh != "" {
+		xr.SetLastHandledReconcileAt(lh)
+	}
 
 	// NOTE(phisco): Here we are fine using a hardcoded field owner as there is
 	// no risk of conflict between different XRs.
@@ -860,9 +905,7 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	}, nil
 }
 
-// referenced returns the composed resources the XR should reference: everything
-// the pipeline desires, plus - when retain is true - every composed resource the
-// XR controls that still exists, so functions can see it being deleted.
+// When retaining, referenced keeps controlled composed resources so functions can see them being deleted.
 func referenced(xr metav1.Object, desired, observed ComposedResourceStates, retain bool) ComposedResourceStates {
 	if !retain {
 		return desired
@@ -1053,8 +1096,6 @@ func WithDeletionPolicies(enabled bool) DeletingComposedResourceGarbageCollector
 	}
 }
 
-// deletionPolicy returns the deletion policy the XR recorded, or Background if
-// it recorded none.
 func deletionPolicy(xr *composite.Unstructured) v1.CompositionDeletionPolicy {
 	if p := xr.GetDeletionPolicy(); p != "" {
 		return p
@@ -1063,8 +1104,6 @@ func deletionPolicy(xr *composite.Unstructured) v1.CompositionDeletionPolicy {
 	return v1.CompositionDeletionPolicyBackground
 }
 
-// deletionPolicyOf returns the deletion policy a composed XR recorded. It
-// returns an empty policy if the composed resource isn't an XR, or recorded none.
 func deletionPolicyOf(cd resource.Composed) v1.CompositionDeletionPolicy {
 	u, ok := cd.(*composed.Unstructured)
 	if !ok {
@@ -1074,8 +1113,6 @@ func deletionPolicyOf(cd resource.Composed) v1.CompositionDeletionPolicy {
 	return (&composite.Unstructured{Unstructured: u.Unstructured}).GetDeletionPolicy()
 }
 
-// owned returns the observed composed resources with an owner reference to the
-// supplied XR.
 func owned(xr metav1.Object, observed ComposedResourceStates) ComposedResourceStates {
 	out := make(ComposedResourceStates, len(observed))
 
@@ -1091,8 +1128,7 @@ func owned(xr metav1.Object, observed ComposedResourceStates) ComposedResourceSt
 	return out
 }
 
-// controlled returns the observed composed resources the supplied XR
-// controls. The XR never deletes the others, so it shouldn't wait for them.
+// controlled returns the observed composed resources the XR controls. It never deletes the rest.
 func controlled(xr metav1.Object, observed ComposedResourceStates) ComposedResourceStates {
 	out := make(ComposedResourceStates, len(observed))
 
@@ -1120,9 +1156,7 @@ func (d *DeletingComposedResourceGarbageCollector) GarbageCollectComposedResourc
 	}
 
 	for name, cd := range del {
-		// It's already being deleted. Deleting it again, or removing its
-		// labels, would only repeat work, and we keep referencing it until
-		// it's gone.
+		// Already being deleted. Keep referencing it until it's gone, without repeating work.
 		if d.functionControlledDeletion && cd.Resource.GetDeletionTimestamp() != nil {
 			continue
 		}
@@ -1156,11 +1190,7 @@ func (d *DeletingComposedResourceGarbageCollector) GarbageCollectComposedResourc
 		if err := d.client.Update(ctx, cd.Resource); resource.IgnoreNotFound(err) != nil {
 			return errors.Wrapf(err, errFmtCleanupLabelsCD, name, cd.Resource.GetObjectKind().GroupVersionKind().Kind, cd.Resource.GetName())
 		}
-		// Use foreground deletion, so nested XRs are deleted "bottom up". An XR
-		// that deletes its own composed resources (e.g. Foreground or Pipeline
-		// policy) gets background deletion instead, so Kubernetes garbage
-		// collection leaves them alone and lets the XR handle their deletion
-		// itself.
+		// Foreground deletion deletes nested XRs bottom up, but not those that handle their own deletion.
 		policy := metav1.DeletePropagationForeground
 		if d.functionControlledDeletion {
 			switch deletionPolicyOf(cd.Resource) {
@@ -1195,8 +1225,7 @@ func UpdateResourceRefs(xr resource.Composite, desired ComposedResourceStates) {
 		//nolint:staticcheck // TODO(adamwg) Stop using meta.ReferenceTo after the v2.2 release.
 		ref := meta.ReferenceTo(dr.Resource, dr.Resource.GetObjectKind().GroupVersionKind())
 
-		// Observed resources carry a UID, but resourceRefs schemas have no uid
-		// field.
+		// Observed resources carry a UID, but the resourceRefs schema has no uid field.
 		ref.UID = ""
 
 		// If the XR is namespaced it can only compose resources in its own
