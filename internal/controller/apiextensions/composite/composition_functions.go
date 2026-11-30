@@ -832,7 +832,6 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	u := xr.GetUID()
 	cs := xr.GetConditions()
 	dp := xr.GetDeletionPolicy()
-	lh := xr.GetLastHandledReconcileAt()
 
 	if err := xfn.FromStruct(xr, d.GetComposite().GetResource()); err != nil {
 		return CompositionResult{}, errors.Wrap(err, errUnmarshalDesiredXRStatus)
@@ -854,11 +853,6 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 
 	// The pipeline can't change the deletion policy, and leaving it out would delete it.
 	xr.SetDeletionPolicy(dp)
-
-	// Likewise keep the last handled reconcile token, or the apply would delete it.
-	if lh != "" {
-		xr.SetLastHandledReconcileAt(lh)
-	}
 
 	// NOTE(phisco): Here we are fine using a hardcoded field owner as there is
 	// no risk of conflict between different XRs.

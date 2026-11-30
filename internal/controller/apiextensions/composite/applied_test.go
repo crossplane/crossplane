@@ -822,16 +822,15 @@ func TestFunctionComposeSkipsNoOpResourceRefsApply(t *testing.T) {
 	})
 }
 
-func TestFunctionComposePreservesLastHandledReconcileAt(t *testing.T) {
+func TestFunctionComposeDoesNotApplyLastHandledReconcileAt(t *testing.T) {
 	cases := map[string]struct {
 		reason string
 		token  string
 		want   string
 	}{
-		"TokenIsPreserved": {
-			reason: "The XR's last handled reconcile token must survive the XR's content being replaced by its desired status, and be part of the status we apply.",
+		"TokenIsNotApplied": {
+			reason: "An XRD status schema may not declare lastHandledReconcileAt, and server-side apply rejects a field the schema does not declare, so the token must not be part of the status we apply.",
 			token:  "1705312200",
-			want:   "1705312200",
 		},
 		"NoTokenStaysEmpty": {
 			reason: "An XR that never handled a reconcile request shouldn't gain a token.",
