@@ -3,8 +3,8 @@
 This directory tests Crossplane's package manager against scenarios: a
 sequence of changes to a control plane, and the state the package manager
 should leave it in. Each scenario runs against every set of package manager
-controllers in `ControllerSets`. Today that's the current package manager. The
-LockRevision package manager joins it once it exists.
+controllers in `ControllerSets`: the current package manager, and the
+LockRevision package manager that `--enable-lock-revisions` turns on.
 
 A scenario runs against:
 
@@ -13,8 +13,9 @@ A scenario runs against:
   objects and no kubelet runs pods. Test behaviour that depends on garbage collection in
   `test/e2e`.
 * The package manager's controllers, started in-process through `pkg.Setup`,
-  with the controllers it relies on: the MRD, activation policy, Composition,
-  and CompositionRevision controllers.
+  with the controllers it relies on: the MRD, activation policy, XRD,
+  Composition, and CompositionRevision controllers. A scenario that sets
+  `RBAC` also runs the RBAC manager's role controller.
 * An in-process OCI registry that answers for every host, so a package's
   published source resolves to it. It serves real packages, copied byte for
   byte from their registries into `testdata/registry`.
@@ -50,12 +51,22 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
   private. `PushAfter` moves a tag once the package manager has pulled it a
   number of times. `Roll` sets how Deployments running an image roll out.
   `Record` starts recording registry requests. `Restart` restarts the
-  package manager. `Settle` waits until the state stops changing. The
-  harness resyncs every five seconds, so a controller waiting out a backoff
-  retries within the quiet period.
-* `Want`: the state the package manager should reach, in YAML. `State` in
-  `state.go` says what that covers and how it's normalised. Revision names
-  become `<package>@<tag or digest>`, like `provider-nop@v0.4.0`.
+  package manager, and `Switch` restarts it as another controller set, as
+  turning `--enable-lock-revisions` on or off does. `Approve` approves every
+  LockRevision that awaits approval. `Delete` deletes objects. `Settle` waits
+  until the state stops changing. The harness resyncs every five seconds, so
+  a controller waiting out a backoff retries within the quiet period.
+* `Want`: the state the LockRevision package manager should reach, in YAML.
+  `State` in `state.go` says what that covers and how it's normalised.
+  Revision names become `<package>@<tag or digest>`, like
+  `provider-nop@v0.4.0`. The current package manager runs tags rather than
+  digests, and its provider revisions control their provider's Service and
+  Secrets. It derives the state it reaches from `Want` in those ways, so
+  scenarios don't list them as divergences.
+* `RBAC` observes the APIs the RBAC manager grants each provider, and
+  `Fields` observes whether CRD schemas have the listed fields.
+  `ActivationDeadline` shortens the LockRevision package manager's deadline
+  for a runtime to become ready.
 * `Classification`, and `Evidence` for it:
   * `Keep`: both controller sets must reach `Want`.
   * `DeliberateChange`: the LockRevision package manager reaches `Want`, and

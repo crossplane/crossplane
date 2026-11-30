@@ -34,6 +34,8 @@ import (
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
+
+	pkgv1alpha1 "github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 )
 
 // A Classification says what a scenario expects of each controller set.
@@ -82,6 +84,19 @@ type Scenario struct {
 	// Version of Crossplane the package manager reports. Defaults to
 	// DefaultVersion.
 	Version string
+
+	// ActivationDeadline by which a LockRevision's runtimes must become
+	// ready. Defaults to DefaultActivationDeadline.
+	ActivationDeadline time.Duration
+
+	// RBAC runs the RBAC manager's role controller, and compares the APIs
+	// it grants each provider.
+	RBAC bool
+
+	// Fields of CRD schemas to observe, as <crd>/<version>/<path>, like
+	// nopresources.nop.crossplane.io/v1alpha1/spec.providerRef. The state
+	// lists those that exist.
+	Fields []string
 
 	// Steps to run, in order.
 	Steps []Step
@@ -140,7 +155,7 @@ func (sc Scenario) Run(t *testing.T, f *Fixtures, set ControllerSet, log bool) {
 		v = DefaultVersion
 	}
 
-	h := Start(t, f, Config{Set: set, Features: sc.Features, Version: v, Log: log})
+	h := Start(t, f, Config{Set: set, Features: sc.Features, Version: v, ActivationDeadline: sc.ActivationDeadline, RBAC: sc.RBAC, Fields: sc.Fields, Log: log})
 	ctx := t.Context()
 
 	for ref, img := range sc.Registry {
@@ -172,6 +187,15 @@ func (sc Scenario) Run(t *testing.T, f *Fixtures, set ControllerSet, log bool) {
 	for _, u := range sc.Undecided {
 		t.Logf("Not compared, because it's undecided: %s", u.Question)
 		want, got = u.Redact(want), u.Redact(got)
+	}
+
+	// A scenario's Want is what the LockRevision package manager reaches.
+	// A controller set may differ from it everywhere in ways that are
+	// deliberate, which it derives from the Want. The controller set that
+	// ends the scenario, which a Switch step may have changed, reached the
+	// state.
+	for _, dc := range h.cfg.Set.Deliberate {
+		want = dc.Derive(want)
 	}
 
 	d, diverges := sc.Divergences[set.Name]
@@ -272,6 +296,53 @@ func (s Apply) Run(ctx context.Context, _ *testing.T, h *Harness) error {
 		}
 		if err := h.client.Patch(ctx, u, client.Apply, client.FieldOwner("harness"), client.ForceOwnership); err != nil { //nolint:staticcheck // We want to apply unstructured YAML.
 			return errors.Wrapf(err, "cannot apply %s %s", u.GetKind(), u.GetName())
+		}
+	}
+}
+
+// Approve every LockRevision that awaits approval, by setting its
+// desiredState to Active. It does nothing for a package manager that doesn't
+// use LockRevisions.
+type Approve struct{}
+
+// Run the step.
+func (s Approve) Run(ctx context.Context, _ *testing.T, h *Harness) error {
+	l := &pkgv1alpha1.LockRevisionList{}
+	if err := h.client.List(ctx, l); err != nil {
+		return errors.Wrap(err, "cannot list LockRevisions")
+	}
+	for i := range l.Items {
+		lr := &l.Items[i]
+		if lr.Spec.DesiredState == pkgv1alpha1.LockRevisionActive || lr.Status.Phase != "" {
+			continue
+		}
+		lr.Spec.DesiredState = pkgv1alpha1.LockRevisionActive
+		if err := h.client.Update(ctx, lr); err != nil {
+			return errors.Wrapf(err, "cannot approve LockRevision %s", lr.GetName())
+		}
+	}
+	return nil
+}
+
+// Delete deletes the objects YAML manifests identify, separated by ---.
+type Delete string
+
+// Run the step.
+func (s Delete) Run(ctx context.Context, _ *testing.T, h *Harness) error {
+	d := kyaml.NewYAMLOrJSONDecoder(strings.NewReader(string(s)), 4096)
+	for {
+		u := &unstructured.Unstructured{}
+		if err := d.Decode(&u.Object); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return errors.Wrap(err, "cannot decode manifest")
+		}
+		if len(u.Object) == 0 {
+			continue
+		}
+		if err := h.client.Delete(ctx, u); err != nil {
+			return errors.Wrapf(err, "cannot delete %s %s", u.GetKind(), u.GetName())
 		}
 	}
 }
@@ -384,6 +455,25 @@ type Restart struct{}
 func (s Restart) Run(ctx context.Context, t *testing.T, h *Harness) error {
 	t.Helper()
 	return h.Restart(ctx, t)
+}
+
+// Switch the package manager to another controller set, as if Crossplane
+// restarted with different feature flags.
+type Switch struct {
+	// To is the name of the controller set to switch to.
+	To string
+}
+
+// Run the step.
+func (s Switch) Run(ctx context.Context, t *testing.T, h *Harness) error {
+	t.Helper()
+	for _, set := range ControllerSets {
+		if set.Name == s.To {
+			h.cfg.Set = set
+			return h.Restart(ctx, t)
+		}
+	}
+	return errors.Errorf("unknown controller set %q", s.To)
 }
 
 // DefaultQuiet is how long the control plane must go unchanged to settle. It's

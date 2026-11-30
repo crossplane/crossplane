@@ -76,6 +76,9 @@
 - digest: sha256:da7d4c9624d88a13310887059aeebfccbd3714f52f80c7dbbacd9d79393783f8
   mediaType: application/vnd.docker.distribution.manifest.v2+json
   ref: xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.1
+- digest: sha256:c553c998eeb1e36417a4cf40baf2837d143c8ca04bc96325873233189e4e2a65
+  mediaType: application/vnd.oci.image.index.v1+json
+  ref: xpkg.upbound.io/upbound/provider-aws-account:v2.9.0
 - digest: sha256:5457f69a027d65ecdcd1bfdd3fe1c1be9863e3548198173aea9da71bf7068062
   mediaType: application/vnd.oci.image.index.v1+json
   ref: xpkg.upbound.io/upbound/provider-family-aws:v2.9.0

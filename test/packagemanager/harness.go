@@ -19,6 +19,7 @@ limitations under the License.
 package packagemanager
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -57,14 +58,19 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg/signature"
 
 	"github.com/crossplane/crossplane/apis/v2"
+	apiextensionsv1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
 	apiextensionsv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	"github.com/crossplane/crossplane/v2/internal/controller/apiextensions/activationpolicy"
 	"github.com/crossplane/crossplane/v2/internal/controller/apiextensions/composition"
 	apiextensionscontroller "github.com/crossplane/crossplane/v2/internal/controller/apiextensions/controller"
+	"github.com/crossplane/crossplane/v2/internal/controller/apiextensions/definition"
 	"github.com/crossplane/crossplane/v2/internal/controller/apiextensions/managed"
 	compositionrevision "github.com/crossplane/crossplane/v2/internal/controller/apiextensions/revision"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg"
 	pkgcontroller "github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
+	rbaccontroller "github.com/crossplane/crossplane/v2/internal/controller/rbac/controller"
+	"github.com/crossplane/crossplane/v2/internal/controller/rbac/grant"
+	"github.com/crossplane/crossplane/v2/internal/controller/rbac/provider/roles"
 	"github.com/crossplane/crossplane/v2/internal/features"
 	"github.com/crossplane/crossplane/v2/internal/initializer"
 )
@@ -87,6 +93,16 @@ type ControllerSet struct {
 	// Features to enable so pkg.Setup starts this controller set.
 	Features []feature.Flag
 
+	// Deliberate differences from every scenario's Want. A scenario's Want
+	// describes the LockRevision package manager. Where another controller
+	// set deliberately differs in the same way in every scenario, it derives
+	// the state it reaches here, rather than in each scenario's divergences.
+	Deliberate []Derivation
+
+	// RBACLockRevisions runs the RBAC manager's role controller in the mode
+	// that pairs with the LockRevision package manager.
+	RBACLockRevisions bool
+
 	// Quiet is how long the package manager's state must go unchanged
 	// before a scenario considers it settled. Defaults to DefaultQuiet. A
 	// controller set that waits before acting, for example for a runtime to
@@ -94,15 +110,45 @@ type ControllerSet struct {
 	Quiet time.Duration
 }
 
+// A Derivation is a way a controller set deliberately differs from
+// every scenario's Want.
+type Derivation struct {
+	// Reason the controller set differs.
+	Reason string
+
+	// Derive the state the controller set reaches from a scenario's Want.
+	Derive func(State) State
+}
+
 // The package manager's controller sets.
 const (
-	CurrentPackageManager = "Current"
+	CurrentPackageManager       = "Current"
+	LockRevisionsPackageManager = "LockRevisions"
 )
 
 // ControllerSets the harness runs every scenario against.
 var ControllerSets = []ControllerSet{ //nolint:gochecknoglobals // Treated as a constant.
-	{Name: CurrentPackageManager},
+	{Name: CurrentPackageManager, Deliberate: []Derivation{
+		{Reason: "runtime Deployments run the tag a package was installed from, not the digest the package manager pinned", Derive: TagImages},
+		{Reason: "a provider's revision controls the provider's Service and TLS Secrets, rather than the provider", Derive: RevisionControlsProviderRuntime},
+	}},
+	{Name: LockRevisionsPackageManager, Features: []feature.Flag{features.EnableAlphaLockRevisions}, RBACLockRevisions: true, Quiet: LockRevisionsQuiet},
 }
+
+// The LockRevision package manager waits for a runtime to stay healthy, and
+// gives up on one that doesn't become ready by a deadline. The harness shortens
+// both, so scenarios run in seconds rather than minutes.
+const (
+	ReadyFor = 2 * time.Second
+
+	// DefaultActivationDeadline is long enough that no scenario reaches it
+	// unless it means to.
+	DefaultActivationDeadline = 5 * time.Minute
+
+	// LockRevisionsQuiet is longer than ReadyFor plus the resync period, so
+	// a control plane waiting on a runtime to stay healthy hasn't settled.
+	LockRevisionsQuiet = 12 * time.Second
+)
 
 // Config configures a harness.
 type Config struct {
@@ -115,6 +161,17 @@ type Config struct {
 	// Version of Crossplane the package manager reports. Packages' Crossplane
 	// version constraints are checked against it.
 	Version string
+
+	// ActivationDeadline by which a LockRevision's runtimes must become
+	// ready. Defaults to DefaultActivationDeadline.
+	ActivationDeadline time.Duration
+
+	// RBAC runs the RBAC manager's role controller, and observes the APIs it
+	// grants each provider.
+	RBAC bool
+
+	// Fields of CRD schemas to observe. See Scenario.
+	Fields []string
 
 	// Log controller output to the test log.
 	Log bool
@@ -299,8 +356,10 @@ func (h *Harness) start(ctx context.Context, t *testing.T) error {
 	o := controller.Options{
 		Logger:                  log,
 		MaxConcurrentReconciles: 10,
-		PollInterval:            time.Minute,
-		Features:                &feature.Flags{},
+		// The LockRevision package manager resolves the tag of a package
+		// whose pull policy is Always this often. Match the resync period.
+		PollInterval: 5 * time.Second,
+		Features:     &feature.Flags{},
 	}
 
 	// Crossplane's beta features are on by default. These are the ones
@@ -337,6 +396,8 @@ func (h *Harness) start(ctx context.Context, t *testing.T) error {
 		PackageRuntime:                   pkgcontroller.NewActiveRuntime(pkgcontroller.WithDefaultPackageRuntime(pkgcontroller.PackageRuntimeDeployment)),
 		MaxConcurrentPackageEstablishers: 10,
 		Versioner:                        fixedVersion(h.cfg.Version),
+		ActivationDeadline:               cmp.Or(h.cfg.ActivationDeadline, DefaultActivationDeadline),
+		ReadyFor:                         ReadyFor,
 	}
 
 	if err := pkg.Setup(mgr, po); err != nil {
@@ -360,6 +421,25 @@ func (h *Harness) start(ctx context.Context, t *testing.T) error {
 		}
 	}
 
+	// The XRD controller creates the CRDs a Configuration's XRDs define. It
+	// would start a controller for each kind of composite resource too; the
+	// harness gives it an engine that starts nothing.
+	dr := definition.NewReconciler(definition.NewClientApplicator(mgr.GetClient()), definition.WithLogger(log), definition.WithOptions(ao))
+	if err := ctrl.NewControllerManagedBy(mgr).
+		Named("defined/compositeresourcedefinition").
+		For(&apiextensionsv1.CompositeResourceDefinition{}).
+		Owns(&extv1.CustomResourceDefinition{}).
+		WithOptions(o.ForControllerRuntime()).
+		Complete(dr); err != nil {
+		return errors.Wrap(err, "cannot set up supporting controller")
+	}
+
+	if h.cfg.RBAC {
+		if err := h.setupRBAC(ctx, mgr, o); err != nil {
+			return err
+		}
+	}
+
 	mctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 
@@ -373,6 +453,16 @@ func (h *Harness) start(ctx context.Context, t *testing.T) error {
 	}
 
 	return nil
+}
+
+// setupRBAC runs the RBAC manager's role controller, which creates the
+// ClusterRoles a provider's ServiceAccount binds to.
+func (h *Harness) setupRBAC(ctx context.Context, mgr ctrl.Manager, o controller.Options) error {
+	if err := mgr.GetFieldIndexer().IndexField(ctx, grant.CRDMetadata(), grant.IndexOwnerUID, grant.OwnerUIDs); err != nil {
+		return errors.Wrap(err, "cannot index CustomResourceDefinitions by owner")
+	}
+	ro := rbaccontroller.Options{Options: o, Namespace: namespace, LockRevisions: h.cfg.Set.RBACLockRevisions}
+	return errors.Wrap(roles.Setup(mgr, ro), "cannot set up the RBAC manager's role controller")
 }
 
 // Scheme returns a scheme with the types Crossplane's core uses.

@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -27,7 +28,9 @@ import (
 	admv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -40,7 +43,9 @@ import (
 	apiextensionsv2 "github.com/crossplane/crossplane/apis/v2/apiextensions/v2"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	pkgv1alpha1 "github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
+	"github.com/crossplane/crossplane/v2/internal/controller/rbac/provider/roles"
 )
 
 // State is the part of a control plane's state the package manager is
@@ -83,6 +88,20 @@ type State struct {
 	// Requests are the distinct manifest and tag requests the registry served
 	// since a scenario started recording them. Nil if it never did.
 	Requests []string `json:"requests,omitempty"`
+
+	// Grants are the APIs the RBAC manager lets each provider revision use.
+	// Nil unless the scenario runs the RBAC manager.
+	Grants []Grant `json:"grants,omitempty"`
+
+	// Fields are the CRD schema fields the scenario observes that exist.
+	Fields []string `json:"fields,omitempty"`
+}
+
+// A Grant is the APIs the RBAC manager lets a provider revision's
+// ServiceAccount use, as <plural>.<group>.
+type Grant struct {
+	Revision string   `json:"revision"`
+	APIs     []string `json:"apis"`
 }
 
 // A Condition of an object.
@@ -286,9 +305,88 @@ func (h *Harness) Observe(ctx context.Context) (State, error) { //nolint:gocogni
 		s.Secrets = append(s.Secrets, Secret{Name: norm(sec.GetName()), Controller: controller(&sec)})
 	}
 
+	for _, f := range h.cfg.Fields {
+		ok, err := h.hasField(ctx, f)
+		if err != nil {
+			return State{}, err
+		}
+		if ok {
+			s.Fields = append(s.Fields, f)
+		}
+	}
+
+	if h.cfg.RBAC {
+		g, err := h.grants(ctx, revs, norm)
+		if err != nil {
+			return State{}, err
+		}
+		s.Grants = g
+	}
+
 	sortState(&s)
 
 	return s, nil
+}
+
+// hasField returns true if a CRD's schema has a field, named as
+// <crd>/<version>/<path>.
+func (h *Harness) hasField(ctx context.Context, f string) (bool, error) {
+	parts := strings.SplitN(f, "/", 3)
+	if len(parts) != 3 {
+		return false, errors.Errorf("invalid field %q", f)
+	}
+	crd := &extv1.CustomResourceDefinition{}
+	if err := h.client.Get(ctx, client.ObjectKey{Name: parts[0]}, crd); err != nil {
+		return false, errors.Wrapf(client.IgnoreNotFound(err), "cannot get CustomResourceDefinition %s", parts[0])
+	}
+	for _, v := range crd.Spec.Versions {
+		if v.Name != parts[1] || v.Schema == nil || v.Schema.OpenAPIV3Schema == nil {
+			continue
+		}
+		s := v.Schema.OpenAPIV3Schema
+		for p := range strings.SplitSeq(parts[2], ".") {
+			next, ok := s.Properties[p]
+			if !ok {
+				return false, nil
+			}
+			s = &next
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// grants returns the APIs each provider revision's system ClusterRole grants,
+// other than those every provider gets.
+func (h *Harness) grants(ctx context.Context, revs []pkgv1.PackageRevision, norm func(string) string) ([]Grant, error) {
+	var out []Grant
+	for _, r := range revs {
+		if _, ok := r.(*pkgv1.ProviderRevision); !ok {
+			continue
+		}
+		cr := &rbacv1.ClusterRole{}
+		if err := h.client.Get(ctx, client.ObjectKey{Name: roles.SystemClusterRoleName(r.GetName())}, cr); err != nil {
+			if kerrors.IsNotFound(err) {
+				continue
+			}
+			return nil, errors.Wrap(err, "cannot get ClusterRole")
+		}
+		apis := map[string]bool{}
+		for _, rule := range cr.Rules {
+			for _, g := range rule.APIGroups {
+				if g == "" || g == "coordination.k8s.io" || g == "events.k8s.io" {
+					continue
+				}
+				for _, res := range rule.Resources {
+					if !strings.Contains(res, "/") {
+						apis[res+"."+g] = true
+					}
+				}
+			}
+		}
+		out = append(out, Grant{Revision: norm(r.GetName()), APIs: slices.Sorted(maps.Keys(apis))})
+	}
+	return out, nil
 }
 
 func sortState(s *State) {
@@ -307,6 +405,10 @@ func sortState(s *State) {
 	slices.SortFunc(s.Deployments, func(a, b Deployment) int { return cmp.Compare(a.Name, b.Name) })
 	slices.SortFunc(s.Services, func(a, b Service) int { return cmp.Compare(a.Name, b.Name) })
 	slices.SortFunc(s.Secrets, func(a, b Secret) int { return cmp.Compare(a.Name, b.Name) })
+	slices.SortFunc(s.Grants, func(a, b Grant) int { return cmp.Compare(a.Revision, b.Revision) })
+	for i := range s.Grants {
+		slices.Sort(s.Grants[i].APIs)
+	}
 }
 
 type conditioned interface {
@@ -437,6 +539,20 @@ func (h *Harness) kind(o runtime.Object) string {
 	return gvk.Kind
 }
 
+// explainLockRevision explains a LockRevision's progress, and why any of its
+// changes needs approval.
+func explainLockRevision(lr pkgv1alpha1.LockRevision) []string {
+	c := lr.GetCondition(pkgv1alpha1.TypeActive)
+	out := []string{fmt.Sprintf("LockRevision/%s revision=%d desiredState=%s phase=%s %s=%s %s: %s", lr.GetName(), lr.Spec.Revision, lr.Spec.DesiredState, lr.Status.Phase, c.Type, c.Status, c.Reason, c.Message)}
+	for _, ch := range lr.Status.Changes {
+		if ch.NeedsApproval == "" {
+			continue
+		}
+		out = append(out, fmt.Sprintf("LockRevision/%s %s/%s %s -> %s needs approval (%s): %v", lr.GetName(), ch.Kind, ch.Name, ch.From, ch.To, ch.NeedsApproval, ch.SchemaChanges))
+	}
+	return out
+}
+
 // Explain returns the message of every package and revision condition that
 // isn't True. State omits messages, which differ between implementations, but
 // they explain a failing scenario.
@@ -475,6 +591,13 @@ func (h *Harness) Explain(ctx context.Context) string {
 	if err := h.client.Get(ctx, client.ObjectKey{Name: "lock"}, lock); err == nil {
 		for _, c := range lock.Status.Conditions {
 			explain("Lock", "lock", c)
+		}
+	}
+
+	lrs := &pkgv1alpha1.LockRevisionList{}
+	if err := h.client.List(ctx, lrs); err == nil {
+		for _, lr := range lrs.Items {
+			out = append(out, explainLockRevision(lr)...)
 		}
 	}
 

@@ -18,6 +18,7 @@ package packagemanager
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,7 +66,8 @@ func NewKubelet(c client.Client, namespace string) *Kubelet {
 	return &Kubelet{client: c, namespace: namespace, rollouts: map[string]Rollout{}}
 }
 
-// Roll sets how rollouts of the supplied image go.
+// Roll sets how rollouts of the supplied image go. An image named by tag
+// matches that tag pinned to any digest.
 func (k *Kubelet) Roll(image string, r Rollout) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -112,7 +114,11 @@ func (k *Kubelet) status(d *appsv1.Deployment) appsv1.DeploymentStatus {
 
 	r := RolloutAvailable
 	if len(d.Spec.Template.Spec.Containers) > 0 {
-		if rr, ok := k.rollouts[d.Spec.Template.Spec.Containers[0].Image]; ok {
+		img := d.Spec.Template.Spec.Containers[0].Image
+		tag, _, _ := strings.Cut(img, "@")
+		if rr, ok := k.rollouts[img]; ok {
+			r = rr
+		} else if rr, ok := k.rollouts[tag]; ok {
 			r = rr
 		}
 	}

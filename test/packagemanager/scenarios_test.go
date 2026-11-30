@@ -20,6 +20,7 @@ import (
 	"flag"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
 
@@ -45,19 +46,6 @@ func TestScenarios(t *testing.T) {
 		}
 	}
 }
-
-// Questions the design doesn't answer. Scenarios that touch them don't compare
-// the parts of the state they affect.
-const (
-	qHeldBackRevision        = "Does planning create a PackageRevision for a root it holds back, or one awaiting approval, and if so with what desiredState?"
-	qHeldBackHealthy         = "What does Healthy report for a root whose change is held back or awaiting approval: the health of the version still running, or something else?"
-	qHeldBackCurrentRevision = "What does status.currentRevision name while a root's change is held back, awaiting approval, or activating: the running revision, the requested one, or neither?"
-	qLockConditions          = "Does the Lock, as a mirror of the active LockRevision, report ResolutionFailed while planning holds a root back?"
-	qLockDuringActivation    = "While a LockRevision activates, does the Lock mirror it, or the LockRevision it will supersede?"
-	qSkipDependencyLock      = "Does a root with skipDependencyResolution appear in the Lock? The current package manager leaves it out."
-	qRuntimeImage            = "Does a runtime Deployment run the digest the package manager pinned, or the tag the package was installed from? A tag that moves changes what a new pod runs."
-	qFetchByDigest           = "May the package manager fetch a package it already pinned by digest, for example to refill its cache after a restart? The decided list only rules out resolving the tag again."
-)
 
 var scenarios = map[string]Scenario{
 	"InstallProvider": {
@@ -109,14 +97,1679 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.4.0}
 deployments:
 - name: provider-nop@v0.4.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0@sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331
   replicas: 1
   controller: ProviderRevision/provider-nop@v0.4.0
 services:
-- {name: provider-nop, selects: provider-nop@v0.4.0, controller: ProviderRevision/provider-nop@v0.4.0}
+- {name: provider-nop, selects: provider-nop@v0.4.0, controller: Provider/provider-nop}
 secrets:
-- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v0.4.0}
-- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.4.0}
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+`),
+	},
+	"DeleteProviderWaitsForObjects": {
+		Reason:         "Deleting a provider whose APIs still hold objects leaves the provider running until they're gone.",
+		Classification: DeliberateChange,
+		Evidence:       "Decided: deleting a package waits, via a finalizer, until the CRDs it controls are empty.",
+		Registry: map[string]string{
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
+		},
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+`),
+			Settle{},
+			Apply(`
+apiVersion: nop.crossplane.io/v1alpha1
+kind: NopResource
+metadata:
+  name: example
+spec:
+  forProvider: {}
+`),
+			Delete(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+`),
+			Settle{},
+		},
+		Want: MustParseState(`
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  currentRevision: provider-nop@v0.2.1
+  conditions:
+  - {type: Installed, status: "True"}
+  - {type: Healthy, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.2.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.2.1}
+deployments:
+- name: provider-nop@v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.2.1
+services:
+- {name: provider-nop, selects: provider-nop@v0.2.1, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "deletes the provider at once", Want: new(MustParseState(`
+lock:
+- name: provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.2.1
+lockConditions:
+- {type: Resolved, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.2.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.2.1}
+deployments:
+- name: provider-nop@v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.2.1
+services:
+- {name: provider-nop, selects: provider-nop@v0.2.1, controller: ProviderRevision/provider-nop@v0.2.1}
+secrets:
+- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v0.2.1}
+- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.2.1}
+`))},
+		},
+	},
+	"DeleteProviderOnceObjectsAreGone": {
+		Reason:         "Deleting a provider finishes once its APIs hold no objects.",
+		Classification: DeliberateChange,
+		Evidence:       "Decided: deleting a package waits, via a finalizer, until the CRDs it controls are empty.",
+		Registry: map[string]string{
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
+		},
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+`),
+			Settle{},
+			Apply(`
+apiVersion: nop.crossplane.io/v1alpha1
+kind: NopResource
+metadata:
+  name: example
+spec:
+  forProvider: {}
+`),
+			Delete(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+`),
+			Settle{},
+			Delete(`
+apiVersion: nop.crossplane.io/v1alpha1
+kind: NopResource
+metadata:
+  name: example
+`),
+			Settle{},
+		},
+		Want: MustParseState(`
+lockConditions:
+- {type: Resolved, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.2.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.2.1}
+deployments:
+- name: provider-nop@v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.2.1
+services:
+- {name: provider-nop, selects: provider-nop@v0.2.1, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+`),
+		Divergences: map[string]Divergence{
+			// The harness runs no garbage collector, so the deleted
+			// provider's revision outlives it.
+			CurrentPackageManager: {Reason: "keeps a revision in the Lock until the revision is deleted, rather than mirroring the packages that are installed", Want: new(MustParseState(`
+lock:
+- name: provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.2.1
+lockConditions:
+- {type: Resolved, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.2.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.2.1}
+deployments:
+- name: provider-nop@v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.2.1
+services:
+- {name: provider-nop, selects: provider-nop@v0.2.1, controller: ProviderRevision/provider-nop@v0.2.1}
+secrets:
+- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v0.2.1}
+- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.2.1}
+`))},
+		},
+	},
+	"ProviderUsesItsDependenciesAPIs": {
+		Reason:         "A provider may use the APIs of the providers it depends on, like its family provider's ProviderConfig.",
+		Classification: DeliberateChange,
+		Evidence:       "Decided: RBAC comes from LockRevision dependency edges, rather than from provider families.",
+		RBAC:           true,
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0":  "xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0": "xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0",
+		},
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-account
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+`),
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: crossplane-contrib-provider-family-aws@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-family-aws
+  version: v2.9.0
+- name: provider-aws-account@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-account
+  version: v2.9.0
+  dependencies:
+  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: crossplane-contrib-provider-family-aws
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  currentRevision: crossplane-contrib-provider-family-aws@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Provider
+  name: provider-aws-account
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  currentRevision: provider-aws-account@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-family-aws@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: provider-aws-account@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/clusterproviderconfigs.aws.m.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.m.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.m.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+deployments:
+- name: crossplane-contrib-provider-family-aws@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0@sha256:4b426b75d6c2b5cbc3270b4c2423c81cfd0ce7e7a7f5f02d2af305ba76944505
+  replicas: 1
+  controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0
+- name: provider-aws-account@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0@sha256:24daad64969e7a0663ecad46c4d04f280ec7c32d039dae7eaf3af47aaa4d8ef9
+  replicas: 1
+  controller: ProviderRevision/provider-aws-account@v2.9.0
+services:
+- {name: crossplane-contrib-provider-family-aws, selects: crossplane-contrib-provider-family-aws@v2.9.0, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: provider-aws-account, selects: provider-aws-account@v2.9.0, controller: Provider/provider-aws-account}
+secrets:
+- {name: crossplane-contrib-provider-family-aws-tls-client, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: crossplane-contrib-provider-family-aws-tls-server, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: provider-aws-account-tls-client, controller: Provider/provider-aws-account}
+- {name: provider-aws-account-tls-server, controller: Provider/provider-aws-account}
+grants:
+- revision: crossplane-contrib-provider-family-aws@v2.9.0
+  apis:
+  - clusterproviderconfigs.aws.m.upbound.io
+  - customresourcedefinitions.apiextensions.k8s.io
+  - providerconfigs.aws.m.upbound.io
+  - providerconfigs.aws.upbound.io
+  - providerconfigusages.aws.m.upbound.io
+  - providerconfigusages.aws.upbound.io
+- revision: provider-aws-account@v2.9.0
+  apis:
+  - alternatecontacts.account.aws.m.upbound.io
+  - alternatecontacts.account.aws.upbound.io
+  - clusterproviderconfigs.aws.m.upbound.io
+  - customresourcedefinitions.apiextensions.k8s.io
+  - primarycontacts.account.aws.m.upbound.io
+  - primarycontacts.account.aws.upbound.io
+  - providerconfigs.aws.m.upbound.io
+  - providerconfigs.aws.upbound.io
+  - providerconfigusages.aws.m.upbound.io
+  - providerconfigusages.aws.upbound.io
+  - regions.account.aws.m.upbound.io
+  - regions.account.aws.upbound.io
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "grants every provider in a family the APIs of every other", Want: new(MustParseState(`
+lock:
+- name: crossplane-contrib-provider-family-aws@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-family-aws
+  version: v2.9.0
+- name: provider-aws-account@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-account
+  version: v2.9.0
+  dependencies:
+  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: crossplane-contrib-provider-family-aws
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  currentRevision: crossplane-contrib-provider-family-aws@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Provider
+  name: provider-aws-account
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  currentRevision: provider-aws-account@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-family-aws@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: provider-aws-account@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/clusterproviderconfigs.aws.m.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.m.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.m.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+deployments:
+- name: crossplane-contrib-provider-family-aws@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  replicas: 1
+  controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0
+- name: provider-aws-account@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  replicas: 1
+  controller: ProviderRevision/provider-aws-account@v2.9.0
+services:
+- {name: crossplane-contrib-provider-family-aws, selects: crossplane-contrib-provider-family-aws@v2.9.0, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {name: provider-aws-account, selects: provider-aws-account@v2.9.0, controller: ProviderRevision/provider-aws-account@v2.9.0}
+secrets:
+- {name: crossplane-contrib-provider-family-aws-tls-client, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {name: crossplane-contrib-provider-family-aws-tls-server, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {name: provider-aws-account-tls-client, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {name: provider-aws-account-tls-server, controller: ProviderRevision/provider-aws-account@v2.9.0}
+grants:
+- revision: crossplane-contrib-provider-family-aws@v2.9.0
+  apis:
+  - alternatecontacts.account.aws.m.upbound.io
+  - alternatecontacts.account.aws.upbound.io
+  - clusterproviderconfigs.aws.m.upbound.io
+  - customresourcedefinitions.apiextensions.k8s.io
+  - primarycontacts.account.aws.m.upbound.io
+  - primarycontacts.account.aws.upbound.io
+  - providerconfigs.aws.m.upbound.io
+  - providerconfigs.aws.upbound.io
+  - providerconfigusages.aws.m.upbound.io
+  - providerconfigusages.aws.upbound.io
+  - regions.account.aws.m.upbound.io
+  - regions.account.aws.upbound.io
+- revision: provider-aws-account@v2.9.0
+  apis:
+  - alternatecontacts.account.aws.m.upbound.io
+  - alternatecontacts.account.aws.upbound.io
+  - clusterproviderconfigs.aws.m.upbound.io
+  - customresourcedefinitions.apiextensions.k8s.io
+  - primarycontacts.account.aws.m.upbound.io
+  - primarycontacts.account.aws.upbound.io
+  - providerconfigs.aws.m.upbound.io
+  - providerconfigs.aws.upbound.io
+  - providerconfigusages.aws.m.upbound.io
+  - providerconfigusages.aws.upbound.io
+  - regions.account.aws.m.upbound.io
+  - regions.account.aws.upbound.io
+`))},
+		},
+	},
+	"BreakingUpgradeAwaitsApproval": {
+		Reason:         "An upgrade that removes a field from an API waits for approval, and the running version keeps running.",
+		Classification: DeliberateChange,
+		Evidence:       "Approval and Rollback: a LockRevision that makes a breaking schema change needs approval.",
+		Registry: map[string]string{
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0",
+		},
+		Fields: []string{
+			"nopresources.nop.crossplane.io/v1alpha1/spec.providerRef",
+			"nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies",
+		},
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+`),
+			Settle{},
+			// v0.3.0 removes spec.providerRef.
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+`),
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.2.1
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  currentRevision: provider-nop@v0.3.0
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "False"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: provider-nop@v0.3.0
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  desiredState: Inactive
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.2.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.2.1}
+deployments:
+- name: provider-nop@v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.2.1
+services:
+- {name: provider-nop, selects: provider-nop@v0.2.1, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+fields:
+- nopresources.nop.crossplane.io/v1alpha1/spec.providerRef
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "upgrades at once", Want: new(MustParseState(`
+lock:
+- name: provider-nop@v0.3.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.3.0
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  currentRevision: provider-nop@v0.3.0
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.3.0
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.0}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.0}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.0}
+deployments:
+- name: provider-nop@v0.3.0
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.3.0
+services:
+- {name: provider-nop, selects: provider-nop@v0.3.0, controller: ProviderRevision/provider-nop@v0.3.0}
+secrets:
+- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v0.3.0}
+- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.3.0}
+fields:
+- nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies
+`))},
+		},
+	},
+	"ApprovedBreakingUpgrade": {
+		Reason:         "Approving a LockRevision that removes a field from an API activates it, and the field goes.",
+		Classification: Keep,
+		Evidence:       "Approval and Rollback: a user approves a LockRevision by setting its desiredState to Active.",
+		Registry: map[string]string{
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0",
+		},
+		Fields: []string{
+			"nopresources.nop.crossplane.io/v1alpha1/spec.providerRef",
+			"nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies",
+		},
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+`),
+			Settle{},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+`),
+			Settle{},
+			Approve{},
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.3.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.3.0
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  currentRevision: provider-nop@v0.3.0
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.3.0
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.0}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.0}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.0}
+deployments:
+- name: provider-nop@v0.3.0
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0@sha256:37f3300ebfa7c0b5efae15008e2ff05d94fdc3bdbd1ebc43d33cd0f488fa257f
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.3.0
+services:
+- {name: provider-nop, selects: provider-nop@v0.3.0, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+fields:
+- nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies
+`),
+	},
+	"ApprovedBreakingUpgradeRollsForward": {
+		Reason:         "An approved upgrade that removes a field rolls forward when its runtime never becomes ready, rather than restoring a runtime its schema no longer fits. It keeps the removed field, because its runtime may need to convert objects that use it.",
+		Classification: DeliberateChange,
+		Evidence:       "Activating a Lock Revision: a LockRevision with approved breaking schema changes only rolls forward. If it fails it becomes active with the reason Degraded.",
+		Registry: map[string]string{
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0",
+		},
+		Fields: []string{
+			"nopresources.nop.crossplane.io/v1alpha1/spec.providerRef",
+			"nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies",
+		},
+		// Shorter than the time the control plane must stay unchanged to
+		// settle, so the scenario settles after the deadline.
+		ActivationDeadline: 8 * time.Second,
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+`),
+			Settle{},
+			Roll{Image: "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0", Rollout: RolloutNeverReady},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+  annotations:
+    pkg.crossplane.io/approve-breaking-changes: v0.3.0
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+`),
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.3.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.3.0
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  currentRevision: provider-nop@v0.3.0
+  conditions:
+  - {type: Healthy, status: "False"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.3.0
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "False"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.0}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.0}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.0}
+deployments:
+- name: provider-nop@v0.3.0
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0@sha256:37f3300ebfa7c0b5efae15008e2ff05d94fdc3bdbd1ebc43d33cd0f488fa257f
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.3.0
+services:
+- {name: provider-nop, selects: provider-nop@v0.3.0, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+fields:
+- nopresources.nop.crossplane.io/v1alpha1/spec.providerRef
+- nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "replaces the schema at once, removing the field", Want: new(RevisionControlsProviderRuntime(TagImages(MustParseState(`
+lock:
+- name: provider-nop@v0.3.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.3.0
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  currentRevision: provider-nop@v0.3.0
+  conditions:
+  - {type: Healthy, status: "False"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.3.0
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "False"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.0}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.0}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.0}
+deployments:
+- name: provider-nop@v0.3.0
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0@sha256:37f3300ebfa7c0b5efae15008e2ff05d94fdc3bdbd1ebc43d33cd0f488fa257f
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.3.0
+services:
+- {name: provider-nop, selects: provider-nop@v0.3.0, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+fields:
+- nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies
+`))))},
+		},
+	},
+	"SchemaStaysExpandedDuringHandOff": {
+		Reason:         "While a new runtime isn't ready yet, the API serves both the old version's fields and the new version's, so neither runtime's objects become invalid.",
+		Classification: CurrentBug,
+		Evidence:       "Activating a Lock Revision: activation expands each schema to serve both versions before handing runtimes over, and promotes the new schema only once the new runtime is ready.",
+		Registry: map[string]string{
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0",
+		},
+		Fields: []string{
+			"nopresources.nop.crossplane.io/v1alpha1/spec.providerRef",
+			"nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies",
+		},
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+`),
+			Settle{},
+			Roll{Image: "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0", Rollout: RolloutCrashlooping},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+  annotations:
+    pkg.crossplane.io/approve-breaking-changes: v0.3.0
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+`),
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.2.1
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  currentRevision: provider-nop@v0.3.0
+  conditions:
+  - {type: Healthy, status: "False"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.3.0
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "False"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.0}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.0}
+deployments:
+- name: provider-nop@v0.3.0
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0@sha256:37f3300ebfa7c0b5efae15008e2ff05d94fdc3bdbd1ebc43d33cd0f488fa257f
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.3.0
+services:
+- {name: provider-nop, selects: provider-nop@v0.3.0, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+fields:
+- nopresources.nop.crossplane.io/v1alpha1/spec.providerRef
+- nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "replaces the schema and the runtime at once", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Fields"}},
+		},
+	},
+	"RollbackReusesLockRevision": {
+		Reason:         "Returning a package to the version it ran before returns to the earlier LockRevision, without resolving its tag again.",
+		Classification: DeliberateChange,
+		Evidence:       "Approval and Rollback: when the roots match an earlier LockRevision, the package manager activates it again.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
+		},
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+`),
+			Settle{},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+`),
+			Settle{},
+			Record{},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+`),
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.3.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
+  version: v0.3.1
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  currentRevision: provider-nop@v0.3.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.3.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Inactive
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.1}
+deployments:
+- name: provider-nop@v0.3.1
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.3.1
+services:
+- {name: provider-nop, selects: provider-nop@v0.3.1, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+requests: []
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "resolves the tag again", Want: new(MustParseState(`
+lock:
+- name: provider-nop@v0.3.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
+  version: v0.3.1
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  currentRevision: provider-nop@v0.3.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.3.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Inactive
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.1}
+deployments:
+- name: provider-nop@v0.3.1
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.3.1
+services:
+- {name: provider-nop, selects: provider-nop@v0.3.1, controller: ProviderRevision/provider-nop@v0.3.1}
+secrets:
+- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v0.3.1}
+- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.3.1}
+requests:
+- "HEAD xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1"
+`))},
+		},
+	},
+	"ReplaceUpboundFamilyWithContrib": {
+		Reason:         "Moving a provider from Upbound's repository to Crossplane Contrib's replaces the Upbound family provider it depended on with Crossplane Contrib's.",
+		Classification: CurrentBug,
+		Evidence:       "Moving From Upbound to Crossplane Contrib.",
+		Registry: map[string]string{
+			"xpkg.upbound.io/upbound/provider-aws-account:v2.9.0":               "xpkg.upbound.io/upbound/provider-aws-account:v2.9.0",
+			"xpkg.upbound.io/upbound/provider-family-aws:v2.9.0":                "xpkg.upbound.io/upbound/provider-family-aws:v2.9.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0": "xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0":  "xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0",
+		},
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-account
+spec:
+  package: xpkg.upbound.io/upbound/provider-aws-account:v2.9.0
+`),
+			Settle{},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-account
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+`),
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: crossplane-contrib-provider-family-aws@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-family-aws
+  version: v2.9.0
+- name: provider-aws-account@v2.9.0#2
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-account
+  version: v2.9.0
+  dependencies:
+  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: crossplane-contrib-provider-family-aws
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  currentRevision: crossplane-contrib-provider-family-aws@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Provider
+  name: provider-aws-account
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  currentRevision: provider-aws-account@v2.9.0#2
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-family-aws@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: provider-aws-account@v2.9.0
+  package: xpkg.upbound.io/upbound/provider-aws-account:v2.9.0
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-aws-account@v2.9.0#2
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: upbound-provider-family-aws@v2.9.0
+  package: xpkg.upbound.io/upbound/provider-family-aws:v2.9.0
+  desiredState: Inactive
+controllers:
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0#2}
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0#2}
+- {object: CustomResourceDefinition/clusterproviderconfigs.aws.m.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0#2}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0#2}
+- {object: CustomResourceDefinition/providerconfigs.aws.m.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.m.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0#2}
+- {object: CustomResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0#2}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0#2}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0#2}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0#2}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0#2}
+- {object: ManagedResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0#2}
+- {object: ManagedResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0#2}
+deployments:
+- name: crossplane-contrib-provider-family-aws@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0@sha256:4b426b75d6c2b5cbc3270b4c2423c81cfd0ce7e7a7f5f02d2af305ba76944505
+  replicas: 1
+  controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0
+- name: provider-aws-account@v2.9.0#2
+  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0@sha256:24daad64969e7a0663ecad46c4d04f280ec7c32d039dae7eaf3af47aaa4d8ef9
+  replicas: 1
+  controller: ProviderRevision/provider-aws-account@v2.9.0#2
+services:
+- {name: crossplane-contrib-provider-family-aws, selects: crossplane-contrib-provider-family-aws@v2.9.0, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: provider-aws-account, selects: provider-aws-account@v2.9.0#2, controller: Provider/provider-aws-account}
+- {name: upbound-provider-family-aws, selects: upbound-provider-family-aws@v2.9.0, controller: Provider/upbound-provider-family-aws}
+secrets:
+- {name: crossplane-contrib-provider-family-aws-tls-client, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: crossplane-contrib-provider-family-aws-tls-server, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: provider-aws-account-tls-client, controller: Provider/provider-aws-account}
+- {name: provider-aws-account-tls-server, controller: Provider/provider-aws-account}
+- {name: upbound-provider-family-aws-tls-client, controller: Provider/upbound-provider-family-aws}
+- {name: upbound-provider-family-aws-tls-server, controller: Provider/upbound-provider-family-aws}
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "installs Crossplane Contrib's family provider beside Upbound's, which keeps the family's APIs", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
+		},
+	},
+	"ReturnFromContribToUpbound": {
+		Reason:         "Moving a provider back from Crossplane Contrib's repository to Upbound's replaces Crossplane Contrib's family provider with Upbound's again, and stops Crossplane Contrib's.",
+		Classification: CurrentBug,
+		Evidence:       "Moving From Upbound to Crossplane Contrib. Replacement moves control of the installed package's CRDs to the dependency, and hands the runtimes over.",
+		Registry: map[string]string{
+			"xpkg.upbound.io/upbound/provider-aws-account:v2.9.0":               "xpkg.upbound.io/upbound/provider-aws-account:v2.9.0",
+			"xpkg.upbound.io/upbound/provider-family-aws:v2.9.0":                "xpkg.upbound.io/upbound/provider-family-aws:v2.9.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0": "xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0":  "xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0",
+		},
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-account
+spec:
+  package: xpkg.upbound.io/upbound/provider-aws-account:v2.9.0
+`),
+			Settle{},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-account
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+`),
+			Settle{},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-account
+spec:
+  package: xpkg.upbound.io/upbound/provider-aws-account:v2.9.0
+`),
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: provider-aws-account@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/upbound/provider-aws-account
+  version: v2.9.0
+  dependencies:
+  - {package: xpkg.upbound.io/upbound/provider-family-aws, constraints: v2.9.0, type: Provider}
+- name: upbound-provider-family-aws@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/upbound/provider-family-aws
+  version: v2.9.0
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Provider
+  name: provider-aws-account
+  package: xpkg.upbound.io/upbound/provider-aws-account:v2.9.0
+  currentRevision: provider-aws-account@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Provider
+  name: upbound-provider-family-aws
+  package: xpkg.upbound.io/upbound/provider-family-aws:v2.9.0
+  currentRevision: upbound-provider-family-aws@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-family-aws@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-aws-account@v2.9.0
+  package: xpkg.upbound.io/upbound/provider-aws-account:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: provider-aws-account@v2.9.0#2
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: upbound-provider-family-aws@v2.9.0
+  package: xpkg.upbound.io/upbound/provider-family-aws:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/clusterproviderconfigs.aws.m.upbound.io, controller: ProviderRevision/upbound-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.m.upbound.io, controller: ProviderRevision/upbound-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.upbound.io, controller: ProviderRevision/upbound-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.m.upbound.io, controller: ProviderRevision/upbound-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.upbound.io, controller: ProviderRevision/upbound-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+deployments:
+- name: provider-aws-account@v2.9.0
+  image: xpkg.upbound.io/upbound/provider-aws-account:v2.9.0@sha256:c553c998eeb1e36417a4cf40baf2837d143c8ca04bc96325873233189e4e2a65
+  replicas: 1
+  controller: ProviderRevision/provider-aws-account@v2.9.0
+- name: upbound-provider-family-aws@v2.9.0
+  image: xpkg.upbound.io/upbound/provider-family-aws:v2.9.0@sha256:5457f69a027d65ecdcd1bfdd3fe1c1be9863e3548198173aea9da71bf7068062
+  replicas: 1
+  controller: ProviderRevision/upbound-provider-family-aws@v2.9.0
+services:
+- {name: crossplane-contrib-provider-family-aws, selects: crossplane-contrib-provider-family-aws@v2.9.0, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: provider-aws-account, selects: provider-aws-account@v2.9.0, controller: Provider/provider-aws-account}
+- {name: upbound-provider-family-aws, selects: upbound-provider-family-aws@v2.9.0, controller: Provider/upbound-provider-family-aws}
+secrets:
+- {name: crossplane-contrib-provider-family-aws-tls-client, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: crossplane-contrib-provider-family-aws-tls-server, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: provider-aws-account-tls-client, controller: Provider/provider-aws-account}
+- {name: provider-aws-account-tls-server, controller: Provider/provider-aws-account}
+- {name: upbound-provider-family-aws-tls-client, controller: Provider/upbound-provider-family-aws}
+- {name: upbound-provider-family-aws-tls-server, controller: Provider/upbound-provider-family-aws}
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "installs Crossplane Contrib's family provider beside Upbound's, and leaves both running", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
+		},
+	},
+	"TurnOnLockRevisions": {
+		Reason:         "Turning LockRevisions on adopts what runs without changing it, then upgrades as usual.",
+		Classification: Keep,
+		Evidence:       "Migration: the package manager creates the first LockRevision from the active PackageRevisions and the Lock. Until a root changes, the package manager leaves the cluster as it is.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1": "xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1",
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1":           "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
+			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0":      "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0",
+			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1":      "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1",
+		},
+		Steps: []Step{
+			Switch{To: CurrentPackageManager},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Configuration
+metadata:
+  name: depends-on-provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+`),
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-dummy
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+`),
+			Settle{},
+			Switch{To: LockRevisionsPackageManager},
+			Settle{},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-dummy
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+`),
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: crossplane-contrib-provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.2.1
+- name: depends-on-provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Configuration
+  source: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop
+  version: v0.2.1
+  dependencies:
+  - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: v0.2.1, type: Provider}
+- name: function-dummy@v0.4.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Function
+  source: xpkg.crossplane.io/crossplane-contrib/function-dummy
+  version: v0.4.1
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Configuration
+  name: depends-on-provider-nop
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  currentRevision: depends-on-provider-nop@v0.2.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Function
+  name: function-dummy
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  currentRevision: function-dummy@v0.4.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Provider
+  name: crossplane-contrib-provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  currentRevision: crossplane-contrib-provider-nop@v0.2.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ConfigurationRevision
+  name: depends-on-provider-nop@v0.2.1
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+- kind: FunctionRevision
+  name: function-dummy@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+  desiredState: Inactive
+- kind: FunctionRevision
+  name: function-dummy@v0.4.1
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+deployments:
+- name: crossplane-contrib-provider-nop@v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  replicas: 1
+  controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1
+- name: function-dummy@v0.4.1
+  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1@sha256:b8a8590f61fb002115313d8f5f756675aa6b55ef6c31568ebcbcf65d1f17a727
+  replicas: 1
+  controller: FunctionRevision/function-dummy@v0.4.1
+services:
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.2.1, controller: Provider/crossplane-contrib-provider-nop}
+- {name: function-dummy@v0.4.1, selects: function-dummy@v0.4.1, controller: FunctionRevision/function-dummy@v0.4.1}
+secrets:
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
+- {name: function-dummy@v0.4.1-tls-server, controller: FunctionRevision/function-dummy@v0.4.1}
+`),
+	},
+	"TurnOffLockRevisions": {
+		Reason:         "Turning LockRevisions off returns control to the package manager that ran before, which keeps running what LockRevisions installed, then upgrades as usual.",
+		Classification: Keep,
+		Evidence:       "Migration: turning the flag off returns control to the existing controllers, which find the Lock and the Deployments they expect.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1": "xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1",
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1":           "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
+			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0":      "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0",
+			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1":      "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1",
+		},
+		Steps: []Step{
+			Switch{To: LockRevisionsPackageManager},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Configuration
+metadata:
+  name: depends-on-provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+`),
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-dummy
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+`),
+			Settle{},
+			Switch{To: CurrentPackageManager},
+			Settle{},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-dummy
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+`),
+			Settle{},
+		},
+		// The current package manager names revisions differently, so it
+		// replaces each revision with one that runs the same package.
+		Want: MustParseState(`
+lock:
+- name: crossplane-contrib-provider-nop@v0.2.1#2
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.2.1
+- name: depends-on-provider-nop@v0.2.1#2
+  apiVersion: pkg.crossplane.io/v1
+  kind: Configuration
+  source: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop
+  version: v0.2.1
+  dependencies:
+  - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: v0.2.1, type: Provider}
+- name: function-dummy@v0.4.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Function
+  source: xpkg.crossplane.io/crossplane-contrib/function-dummy
+  version: v0.4.1
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Configuration
+  name: depends-on-provider-nop
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  currentRevision: depends-on-provider-nop@v0.2.1#2
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Function
+  name: function-dummy
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  currentRevision: function-dummy@v0.4.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Provider
+  name: crossplane-contrib-provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  currentRevision: crossplane-contrib-provider-nop@v0.2.1#2
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ConfigurationRevision
+  name: depends-on-provider-nop@v0.2.1
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  desiredState: Inactive
+- kind: ConfigurationRevision
+  name: depends-on-provider-nop@v0.2.1#2
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+- kind: FunctionRevision
+  name: function-dummy@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+  desiredState: Inactive
+- kind: FunctionRevision
+  name: function-dummy@v0.4.1
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-nop@v0.2.1#2
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1#2}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1#2}
+deployments:
+- name: crossplane-contrib-provider-nop@v0.2.1#2
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  replicas: 1
+  controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1#2
+- name: function-dummy@v0.4.1
+  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1@sha256:b8a8590f61fb002115313d8f5f756675aa6b55ef6c31568ebcbcf65d1f17a727
+  replicas: 1
+  controller: FunctionRevision/function-dummy@v0.4.1
+services:
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.2.1#2, controller: Provider/crossplane-contrib-provider-nop}
+- {name: function-dummy@v0.4.1, selects: function-dummy@v0.4.1, controller: FunctionRevision/function-dummy@v0.4.1}
+secrets:
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
+- {name: function-dummy@v0.4.1-tls-server, controller: FunctionRevision/function-dummy@v0.4.1}
+`),
+	},
+	"TurnLockRevisionsOnOffOn": {
+		Reason:         "Turning LockRevisions on again adopts what the package manager that ran in between changed.",
+		Classification: Keep,
+		Evidence:       "Migration: the package manager creates a LockRevision from the active PackageRevisions and the Lock.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1": "xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1",
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1":           "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
+			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0":      "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0",
+			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1":      "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1",
+		},
+		Steps: []Step{
+			Switch{To: CurrentPackageManager},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Configuration
+metadata:
+  name: depends-on-provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+`),
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-dummy
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+`),
+			Settle{},
+			Switch{To: LockRevisionsPackageManager},
+			Settle{},
+			Switch{To: CurrentPackageManager},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-dummy
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+`),
+			Settle{},
+			Switch{To: LockRevisionsPackageManager},
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: crossplane-contrib-provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.2.1
+- name: depends-on-provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Configuration
+  source: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop
+  version: v0.2.1
+  dependencies:
+  - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: v0.2.1, type: Provider}
+- name: function-dummy@v0.4.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Function
+  source: xpkg.crossplane.io/crossplane-contrib/function-dummy
+  version: v0.4.1
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Configuration
+  name: depends-on-provider-nop
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  currentRevision: depends-on-provider-nop@v0.2.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Function
+  name: function-dummy
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  currentRevision: function-dummy@v0.4.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Provider
+  name: crossplane-contrib-provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  currentRevision: crossplane-contrib-provider-nop@v0.2.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ConfigurationRevision
+  name: depends-on-provider-nop@v0.2.1
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+- kind: FunctionRevision
+  name: function-dummy@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+  desiredState: Inactive
+- kind: FunctionRevision
+  name: function-dummy@v0.4.1
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+deployments:
+- name: crossplane-contrib-provider-nop@v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  replicas: 1
+  controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1
+- name: function-dummy@v0.4.1
+  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1@sha256:b8a8590f61fb002115313d8f5f756675aa6b55ef6c31568ebcbcf65d1f17a727
+  replicas: 1
+  controller: FunctionRevision/function-dummy@v0.4.1
+services:
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.2.1, controller: Provider/crossplane-contrib-provider-nop}
+- {name: function-dummy@v0.4.1, selects: function-dummy@v0.4.1, controller: FunctionRevision/function-dummy@v0.4.1}
+secrets:
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
+- {name: function-dummy@v0.4.1-tls-server, controller: FunctionRevision/function-dummy@v0.4.1}
 `),
 	},
 	"InstallConfigurationWithDependency": {
@@ -190,14 +1843,14 @@ controllers:
 - {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
 deployments:
 - name: crossplane-contrib-provider-nop@v0.2.1
-  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
   replicas: 1
   controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1
 services:
-- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.2.1, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.2.1, controller: Provider/crossplane-contrib-provider-nop}
 secrets:
-- {name: crossplane-contrib-provider-nop-tls-client, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
-- {name: crossplane-contrib-provider-nop-tls-server, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
 `),
 	},
 	"UpgradeProvider": {
@@ -263,14 +1916,14 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.4.0}
 deployments:
 - name: provider-nop@v0.4.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0@sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331
   replicas: 1
   controller: ProviderRevision/provider-nop@v0.4.0
 services:
-- {name: provider-nop, selects: provider-nop@v0.4.0, controller: ProviderRevision/provider-nop@v0.4.0}
+- {name: provider-nop, selects: provider-nop@v0.4.0, controller: Provider/provider-nop}
 secrets:
-- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v0.4.0}
-- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.4.0}
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
 `),
 	},
 	"UpgradeFunction": {
@@ -332,7 +1985,7 @@ revisions:
   - {type: RuntimeHealthy, status: "True"}
 deployments:
 - name: function-dummy@v0.4.1
-  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1@sha256:b8a8590f61fb002115313d8f5f756675aa6b55ef6c31568ebcbcf65d1f17a727
   replicas: 1
   controller: FunctionRevision/function-dummy@v0.4.1
 services:
@@ -396,19 +2049,15 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@stable}
 deployments:
 - name: provider-nop@stable
-  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:stable
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:stable@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
   replicas: 1
   controller: ProviderRevision/provider-nop@stable
 services:
-- {name: provider-nop, selects: provider-nop@stable, controller: ProviderRevision/provider-nop@stable}
+- {name: provider-nop, selects: provider-nop@stable, controller: Provider/provider-nop}
 secrets:
-- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@stable}
-- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@stable}
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
 `),
-		Undecided: []Undecided{
-			{Question: qRuntimeImage, Redact: WithoutDeploymentImages},
-			{Question: qFetchByDigest, Redact: WithoutDigestRequests},
-		},
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {Reason: "resolves the tag again on every reconcile, and follows it", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Requests"}},
 		},
@@ -469,18 +2118,15 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@stable#2}
 deployments:
 - name: provider-nop@stable#2
-  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:stable
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:stable@sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331
   replicas: 1
   controller: ProviderRevision/provider-nop@stable#2
 services:
-- {name: provider-nop, selects: provider-nop@stable#2, controller: ProviderRevision/provider-nop@stable#2}
+- {name: provider-nop, selects: provider-nop@stable#2, controller: Provider/provider-nop}
 secrets:
-- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@stable#2}
-- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@stable#2}
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
 `),
-		Undecided: []Undecided{
-			{Question: qRuntimeImage, Redact: WithoutDeploymentImages},
-		},
 	},
 	"TagMovesMidChange": {
 		Reason:         "A tag that moves while a package installs doesn't change what the package installs. The package manager pins the digest it first resolved.",
@@ -534,18 +2180,15 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@stable}
 deployments:
 - name: provider-nop@stable
-  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:stable
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:stable@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
   replicas: 1
   controller: ProviderRevision/provider-nop@stable
 services:
-- {name: provider-nop, selects: provider-nop@stable, controller: ProviderRevision/provider-nop@stable}
+- {name: provider-nop, selects: provider-nop@stable, controller: Provider/provider-nop}
 secrets:
-- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@stable}
-- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@stable}
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
 `),
-		Undecided: []Undecided{
-			{Question: qRuntimeImage, Redact: WithoutDeploymentImages},
-		},
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {Reason: "the package and revision controllers resolve the tag separately, so the revision named for one digest installs another, then a second revision replaces it", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
 		},
@@ -598,6 +2241,8 @@ lock:
   version: v0.2.1
   dependencies:
   - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: v0.2.1, type: Provider}
+lockConditions:
+- {type: Resolved, status: "False"}
 packages:
 - kind: Configuration
   name: config-1
@@ -637,21 +2282,15 @@ controllers:
 - {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
 deployments:
 - name: crossplane-contrib-provider-nop@v0.2.1
-  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
   replicas: 1
   controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1
 services:
-- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.2.1, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.2.1, controller: Provider/crossplane-contrib-provider-nop}
 secrets:
-- {name: crossplane-contrib-provider-nop-tls-client, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
-- {name: crossplane-contrib-provider-nop-tls-server, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
 `),
-		Undecided: []Undecided{
-			{Question: qHeldBackRevision, Redact: WithoutRevisionsOf("config-1")},
-			{Question: qHeldBackHealthy, Redact: WithoutPackageCondition("Configuration", "config-1", "Healthy")},
-			{Question: qHeldBackCurrentRevision, Redact: WithoutCurrentRevision("Configuration", "config-1")},
-			{Question: qLockConditions, Redact: WithoutLockConditions},
-		},
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {Reason: "the Lock controller only tries the first missing dependency, so the unpullable one blocks the rest", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
 		},
@@ -782,21 +2421,21 @@ controllers:
 - {object: ManagedResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
 deployments:
 - name: provider-aws-account@v2.9.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0@sha256:24daad64969e7a0663ecad46c4d04f280ec7c32d039dae7eaf3af47aaa4d8ef9
   replicas: 1
   controller: ProviderRevision/provider-aws-account@v2.9.0
 - name: upbound-provider-family-aws@v2.9.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0@sha256:4b426b75d6c2b5cbc3270b4c2423c81cfd0ce7e7a7f5f02d2af305ba76944505
   replicas: 1
   controller: ProviderRevision/upbound-provider-family-aws@v2.9.0
 services:
-- {name: provider-aws-account, selects: provider-aws-account@v2.9.0, controller: ProviderRevision/provider-aws-account@v2.9.0}
-- {name: upbound-provider-family-aws, selects: upbound-provider-family-aws@v2.9.0, controller: ProviderRevision/upbound-provider-family-aws@v2.9.0}
+- {name: provider-aws-account, selects: provider-aws-account@v2.9.0, controller: Provider/provider-aws-account}
+- {name: upbound-provider-family-aws, selects: upbound-provider-family-aws@v2.9.0, controller: Provider/upbound-provider-family-aws}
 secrets:
-- {name: provider-aws-account-tls-client, controller: ProviderRevision/provider-aws-account@v2.9.0}
-- {name: provider-aws-account-tls-server, controller: ProviderRevision/provider-aws-account@v2.9.0}
-- {name: upbound-provider-family-aws-tls-client, controller: ProviderRevision/upbound-provider-family-aws@v2.9.0}
-- {name: upbound-provider-family-aws-tls-server, controller: ProviderRevision/upbound-provider-family-aws@v2.9.0}
+- {name: provider-aws-account-tls-client, controller: Provider/provider-aws-account}
+- {name: provider-aws-account-tls-server, controller: Provider/provider-aws-account}
+- {name: upbound-provider-family-aws-tls-client, controller: Provider/upbound-provider-family-aws}
+- {name: upbound-provider-family-aws-tls-server, controller: Provider/upbound-provider-family-aws}
 `),
 		Divergences: map[string]Divergence{
 			// Which of the two family providers wins control of the
@@ -901,21 +2540,21 @@ controllers:
 - {object: ManagedResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
 deployments:
 - name: crossplane-contrib-provider-family-aws@v2.9.0
-  image: xpkg.upbound.io/upbound/provider-family-aws:v2.9.0
+  image: xpkg.upbound.io/upbound/provider-family-aws:v2.9.0@sha256:5457f69a027d65ecdcd1bfdd3fe1c1be9863e3548198173aea9da71bf7068062
   replicas: 1
   controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0
 - name: provider-aws-account@v2.9.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0@sha256:24daad64969e7a0663ecad46c4d04f280ec7c32d039dae7eaf3af47aaa4d8ef9
   replicas: 1
   controller: ProviderRevision/provider-aws-account@v2.9.0
 services:
-- {name: crossplane-contrib-provider-family-aws, selects: crossplane-contrib-provider-family-aws@v2.9.0, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
-- {name: provider-aws-account, selects: provider-aws-account@v2.9.0, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {name: crossplane-contrib-provider-family-aws, selects: crossplane-contrib-provider-family-aws@v2.9.0, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: provider-aws-account, selects: provider-aws-account@v2.9.0, controller: Provider/provider-aws-account}
 secrets:
-- {name: crossplane-contrib-provider-family-aws-tls-client, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
-- {name: crossplane-contrib-provider-family-aws-tls-server, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
-- {name: provider-aws-account-tls-client, controller: ProviderRevision/provider-aws-account@v2.9.0}
-- {name: provider-aws-account-tls-server, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {name: crossplane-contrib-provider-family-aws-tls-client, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: crossplane-contrib-provider-family-aws-tls-server, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: provider-aws-account-tls-client, controller: Provider/provider-aws-account}
+- {name: provider-aws-account-tls-server, controller: Provider/provider-aws-account}
 `),
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {Reason: "the Lock controller tries to create the dependency, treats AlreadyExists as success, and the dependency is never satisfied", Differs: []string{"Packages", "Revisions", "Controllers", "Deployments"}},
@@ -958,6 +2597,8 @@ lock:
   kind: Provider
   source: xpkg.crossplane.io/crossplane-contrib/provider-family-aws
   version: v2.9.0
+lockConditions:
+- {type: Resolved, status: "False"}
 packages:
 - kind: Provider
   name: provider-family-aws
@@ -987,23 +2628,17 @@ controllers:
 - {object: CustomResourceDefinition/providerconfigusages.aws.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
 deployments:
 - name: provider-family-aws@v2.9.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0@sha256:4b426b75d6c2b5cbc3270b4c2423c81cfd0ce7e7a7f5f02d2af305ba76944505
   replicas: 1
   controller: ProviderRevision/provider-family-aws@v2.9.0
 services:
-- {name: provider-family-aws, selects: provider-family-aws@v2.9.0, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {name: provider-family-aws, selects: provider-family-aws@v2.9.0, controller: Provider/provider-family-aws}
 secrets:
-- {name: provider-family-aws-tls-client, controller: ProviderRevision/provider-family-aws@v2.9.0}
-- {name: provider-family-aws-tls-server, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {name: provider-family-aws-tls-client, controller: Provider/provider-family-aws}
+- {name: provider-family-aws-tls-server, controller: Provider/provider-family-aws}
 `),
-		Undecided: []Undecided{
-			{Question: qHeldBackRevision, Redact: WithoutRevisionsOf("upbound-provider-family-aws")},
-			{Question: qHeldBackHealthy, Redact: WithoutPackageCondition("Provider", "upbound-provider-family-aws", "Healthy")},
-			{Question: qHeldBackCurrentRevision, Redact: WithoutCurrentRevision("Provider", "upbound-provider-family-aws")},
-			{Question: qLockConditions, Redact: WithoutLockConditions},
-		},
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "installs the second package's revision, which can't take control of the APIs, and reports it Installed", Differs: []string{"Lock", "Packages", "Services", "Secrets"}},
+			CurrentPackageManager: {Reason: "installs the second package's revision, which can't take control of the APIs, and reports it Installed", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Services", "Secrets"}},
 		},
 	},
 	"FunctionRuntimeCrashloopsDuringUpgrade": {
@@ -1038,15 +2673,22 @@ spec:
 		// The new runtime crashloops well within the ten minute deadline, so
 		// the LockRevision is still activating: both revisions are active,
 		// and the old one keeps serving.
-		Want: MustParseState(`
+		Want: MustParseState(`lock:
+- name: function-dummy@v0.4.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Function
+  source: xpkg.crossplane.io/crossplane-contrib/function-dummy
+  version: v0.4.0
 lockConditions:
 - {type: Resolved, status: "True"}
 packages:
 - kind: Function
   name: function-dummy
   package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  currentRevision: function-dummy@v0.4.1
   conditions:
   - {type: Installed, status: "True"}
+  - {type: Healthy, status: "True"}
 revisions:
 - kind: FunctionRevision
   name: function-dummy@v0.4.0
@@ -1064,11 +2706,11 @@ revisions:
   - {type: RuntimeHealthy, status: "False"}
 deployments:
 - name: function-dummy@v0.4.0
-  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0@sha256:4f653679708df928c0b150700786339ec9ecb23bbb87210813b97ec7280e64ae
   replicas: 1
   controller: FunctionRevision/function-dummy@v0.4.0
 - name: function-dummy@v0.4.1
-  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1@sha256:b8a8590f61fb002115313d8f5f756675aa6b55ef6c31568ebcbcf65d1f17a727
   replicas: 1
   controller: FunctionRevision/function-dummy@v0.4.1
 services:
@@ -1078,17 +2720,11 @@ secrets:
 - {name: function-dummy@v0.4.0-tls-server, controller: FunctionRevision/function-dummy@v0.4.0}
 - {name: function-dummy@v0.4.1-tls-server, controller: FunctionRevision/function-dummy@v0.4.1}
 `),
-		Undecided: []Undecided{
-			{Question: qHeldBackHealthy, Redact: WithoutPackageCondition("Function", "function-dummy", "Healthy")},
-			{Question: qHeldBackCurrentRevision, Redact: WithoutCurrentRevision("Function", "function-dummy")},
-			{Question: qLockDuringActivation, Redact: WithoutLockEntriesOf("function-dummy")},
-		},
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "deactivates the old revision and deletes its Deployment as soon as the new revision exists", Differs: []string{"Revisions", "Deployments", "Services", "Secrets"}},
+			CurrentPackageManager: {Reason: "deactivates the old revision and deletes its Deployment as soon as the new revision exists", Differs: []string{"Lock", "Packages", "Revisions", "Deployments", "Services", "Secrets"}},
 		},
 	},
 	"ProviderRuntimeNeverReady": {
-		Question:       "The design aborts a LockRevision whose changed runtime isn't ready within ten minutes. The harness's stand-in kubelet reports a Deployment that will never be ready by setting Progressing to False with reason ProgressDeadlineExceeded at once. Should the LockRevision package manager treat that as the deadline, or expose its deadline so the harness can shorten it?",
 		Reason:         "When an upgraded provider's new runtime never becomes ready, the package manager restores the old runtime and holds the change back.",
 		Classification: CurrentBug,
 		Evidence:       "Activating a Lock Revision: if a changed runtime isn't ready within ten minutes, the controller aborts the LockRevision and restores the old runtimes. Decided: tearing down the running revision before the new one works is a bug.",
@@ -1096,6 +2732,9 @@ secrets:
 			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
 			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
 		},
+		// Shorter than the time the control plane must stay unchanged to
+		// settle, so the scenario settles after the deadline.
+		ActivationDeadline: 8 * time.Second,
 		Steps: []Step{
 			Apply(`
 apiVersion: pkg.crossplane.io/v1
@@ -1117,8 +2756,52 @@ spec:
 `),
 			Settle{},
 		},
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.3.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
+  version: v0.3.1
+lockConditions:
+- {type: Resolved, status: "False"}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  currentRevision: provider-nop@v0.3.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "False"}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.3.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Inactive
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.1}
+deployments:
+- name: provider-nop@v0.3.1
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.3.1
+services:
+- {name: provider-nop, selects: provider-nop@v0.3.1, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+`),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "deletes the old runtime and never restores it"},
+			CurrentPackageManager: {Reason: "deletes the old runtime and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
 		},
 	},
 	"UpgradeThatCannotApplyKeepsRunningRevision": {
@@ -1158,12 +2841,16 @@ lock:
   kind: Provider
   source: xpkg.crossplane.io/crossplane-contrib/provider-nop
   version: v0.4.0
+lockConditions:
+- {type: Resolved, status: "False"}
 packages:
 - kind: Provider
   name: provider-nop
   package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.5.0
+  currentRevision: provider-nop@v0.4.0
   conditions:
   - {type: Installed, status: "False"}
+  - {type: Healthy, status: "True"}
 revisions:
 - kind: ProviderRevision
   name: provider-nop@v0.4.0
@@ -1178,23 +2865,17 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.4.0}
 deployments:
 - name: provider-nop@v0.4.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0@sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331
   replicas: 1
   controller: ProviderRevision/provider-nop@v0.4.0
 services:
-- {name: provider-nop, selects: provider-nop@v0.4.0, controller: ProviderRevision/provider-nop@v0.4.0}
+- {name: provider-nop, selects: provider-nop@v0.4.0, controller: Provider/provider-nop}
 secrets:
-- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v0.4.0}
-- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.4.0}
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
 `),
-		Undecided: []Undecided{
-			{Question: qHeldBackRevision, Redact: WithoutRevision("provider-nop@v0.5.0")},
-			{Question: qHeldBackHealthy, Redact: WithoutPackageCondition("Provider", "provider-nop", "Healthy")},
-			{Question: qHeldBackCurrentRevision, Redact: WithoutCurrentRevision("Provider", "provider-nop")},
-			{Question: qLockConditions, Redact: WithoutLockConditions},
-		},
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "deactivates the running revision, deletes its runtime, and leaves the provider's objects with no controller when the new revision can't apply them", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
+			CurrentPackageManager: {Reason: "deactivates the running revision, deletes its runtime, and leaves the provider's objects with no controller when the new revision can't apply them", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
 		},
 	},
 	"DigestPinnedDependency": {
@@ -1272,16 +2953,16 @@ deployments:
   replicas: 1
   controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc
 services:
-- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@sha256:552a394a8acc, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc}
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@sha256:552a394a8acc, controller: Provider/crossplane-contrib-provider-nop}
 secrets:
-- {name: crossplane-contrib-provider-nop-tls-client, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc}
-- {name: crossplane-contrib-provider-nop-tls-server, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc}
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
 `),
 	},
 	"DigestPinSatisfiesVersionConstraint": {
-		Question: "When one root pins a dependency to a digest and another constrains it to a version, does the pinned digest satisfy the version constraint if the constraint's tag points at that digest? Here the digest is the one v0.2.1 points at, and the constraint is v0.2.1.",
-		Reason:   "Two roots constrain the same dependency, one by digest and one by version.",
-		Evidence: "Choosing Versions only says that only the pinned digest satisfies a dependency pinned to a digest.",
+		Classification: DeliberateChange,
+		Reason:         "Two roots constrain the same dependency, one by digest and one by version.",
+		Evidence:       "Choosing Versions: only the pinned digest satisfies a dependency pinned to a digest. Decided: a dependency installed by digest alone satisfies version constraints without checking them.",
 		Registry: map[string]string{
 			"xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.1":          "xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.1",
 			"xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1": "xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1",
@@ -1307,11 +2988,174 @@ spec:
 `),
 			Settle{},
 		},
+		Want: MustParseState(`
+lock:
+- name: crossplane-contrib-provider-nop@sha256:ecc25c121431
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+- name: depends-on-digest@v0.1.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Configuration
+  source: xpkg.upbound.io/crossplane/e2e-depends-on-digest
+  version: v0.1.1
+  dependencies:
+  - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904, type: Provider}
+- name: depends-on-provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Configuration
+  source: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop
+  version: v0.2.1
+  dependencies:
+  - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: v0.2.1, type: Provider}
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Configuration
+  name: depends-on-digest
+  package: xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.1
+  currentRevision: depends-on-digest@v0.1.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Configuration
+  name: depends-on-provider-nop
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  currentRevision: depends-on-provider-nop@v0.2.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Provider
+  name: crossplane-contrib-provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  currentRevision: crossplane-contrib-provider-nop@sha256:ecc25c121431
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ConfigurationRevision
+  name: depends-on-digest@v0.1.1
+  package: xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+- kind: ConfigurationRevision
+  name: depends-on-provider-nop@v0.2.1
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-nop@sha256:ecc25c121431
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:ecc25c121431}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:ecc25c121431}
+deployments:
+- name: crossplane-contrib-provider-nop@sha256:ecc25c121431
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  replicas: 1
+  controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:ecc25c121431
+services:
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@sha256:ecc25c121431, controller: Provider/crossplane-contrib-provider-nop}
+secrets:
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {
+				Reason: "reports the dependent unhealthy, because it checks the version constraint against a dependency installed by digest",
+				Want: new(MustParseState(`
+lock:
+- name: crossplane-contrib-provider-nop@sha256:ecc25c121431
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+- name: depends-on-digest@v0.1.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Configuration
+  source: xpkg.upbound.io/crossplane/e2e-depends-on-digest
+  version: v0.1.1
+  dependencies:
+  - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904, type: Provider}
+- name: depends-on-provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Configuration
+  source: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop
+  version: v0.2.1
+  dependencies:
+  - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: v0.2.1, type: Provider}
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Configuration
+  name: depends-on-digest
+  package: xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.1
+  currentRevision: depends-on-digest@v0.1.1
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Configuration
+  name: depends-on-provider-nop
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  currentRevision: depends-on-provider-nop@v0.2.1
+  conditions:
+  - {type: Healthy, status: "False"}
+  - {type: Installed, status: "True"}
+- kind: Provider
+  name: crossplane-contrib-provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  currentRevision: crossplane-contrib-provider-nop@sha256:ecc25c121431
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ConfigurationRevision
+  name: depends-on-digest@v0.1.1
+  package: xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+- kind: ConfigurationRevision
+  name: depends-on-provider-nop@v0.2.1
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "False"}
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-nop@sha256:ecc25c121431
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:ecc25c121431}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:ecc25c121431}
+deployments:
+- name: crossplane-contrib-provider-nop@sha256:ecc25c121431
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  replicas: 1
+  controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:ecc25c121431
+services:
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@sha256:ecc25c121431, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:ecc25c121431}
+secrets:
+- {name: crossplane-contrib-provider-nop-tls-client, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:ecc25c121431}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:ecc25c121431}
+`)),
+			},
+		},
 	},
 	"DigestPinExcludedByVersionConstraint": {
-		Question: "Can a dependency the package manager installed by digest satisfy another root's version constraint? 'A root installed by digest alone has no version to check against' could mean it satisfies any constraint, as a package matched by API does, or none. Here the digest is the one v0.2.0 points at, and the constraint is >v0.2.0.",
-		Reason:   "Two roots constrain the same dependency, one by digest and one by a version range that excludes the tag pointing at that digest.",
-		Evidence: "Choosing Versions: only the pinned digest satisfies a dependency pinned to a digest, and a root installed by digest alone has no version to check against.",
+		Classification: DeliberateChange,
+		Reason:         "Two roots constrain the same dependency, one by digest and one by a version range that excludes the tag pointing at that digest.",
+		Evidence:       "Choosing Versions: only the pinned digest satisfies a dependency pinned to a digest, and a root installed by digest alone has no version to check against. Decided: a dependency installed by digest alone satisfies version constraints without checking them.",
 		Registry: map[string]string{
 			"xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.0":             "xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.0",
 			"xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.0-gt": "xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.0-gt",
@@ -1339,6 +3183,169 @@ spec:
   package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.0-gt
 `),
 			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: crossplane-contrib-provider-nop@sha256:552a394a8acc
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: sha256:552a394a8accd2b4d37fc5858abe93d311e727eafb3c00636e11c72572873e48
+- name: depends-on-digest@v0.1.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Configuration
+  source: xpkg.upbound.io/crossplane/e2e-depends-on-digest
+  version: v0.1.0
+  dependencies:
+  - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: sha256:552a394a8accd2b4d37fc5858abe93d311e727eafb3c00636e11c72572873e48, type: Provider}
+- name: depends-on-provider-nop@v0.2.0-gt
+  apiVersion: pkg.crossplane.io/v1
+  kind: Configuration
+  source: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop
+  version: v0.2.0-gt
+  dependencies:
+  - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: '>v0.2.0', type: Provider}
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Configuration
+  name: depends-on-digest
+  package: xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.0
+  currentRevision: depends-on-digest@v0.1.0
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Configuration
+  name: depends-on-provider-nop
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.0-gt
+  currentRevision: depends-on-provider-nop@v0.2.0-gt
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Provider
+  name: crossplane-contrib-provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:552a394a8accd2b4d37fc5858abe93d311e727eafb3c00636e11c72572873e48
+  currentRevision: crossplane-contrib-provider-nop@sha256:552a394a8acc
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ConfigurationRevision
+  name: depends-on-digest@v0.1.0
+  package: xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+- kind: ConfigurationRevision
+  name: depends-on-provider-nop@v0.2.0-gt
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.0-gt
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-nop@sha256:552a394a8acc
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:552a394a8accd2b4d37fc5858abe93d311e727eafb3c00636e11c72572873e48
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc}
+deployments:
+- name: crossplane-contrib-provider-nop@sha256:552a394a8acc
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:552a394a8accd2b4d37fc5858abe93d311e727eafb3c00636e11c72572873e48
+  replicas: 1
+  controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc
+services:
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@sha256:552a394a8acc, controller: Provider/crossplane-contrib-provider-nop}
+secrets:
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {
+				Reason: "reports the dependent unhealthy, because it checks the version constraint against a dependency installed by digest",
+				Want: new(MustParseState(`
+lock:
+- name: crossplane-contrib-provider-nop@sha256:552a394a8acc
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: sha256:552a394a8accd2b4d37fc5858abe93d311e727eafb3c00636e11c72572873e48
+- name: depends-on-digest@v0.1.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Configuration
+  source: xpkg.upbound.io/crossplane/e2e-depends-on-digest
+  version: v0.1.0
+  dependencies:
+  - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: sha256:552a394a8accd2b4d37fc5858abe93d311e727eafb3c00636e11c72572873e48, type: Provider}
+- name: depends-on-provider-nop@v0.2.0-gt
+  apiVersion: pkg.crossplane.io/v1
+  kind: Configuration
+  source: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop
+  version: v0.2.0-gt
+  dependencies:
+  - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: '>v0.2.0', type: Provider}
+lockConditions:
+- {type: Resolved, status: "True"}
+packages:
+- kind: Configuration
+  name: depends-on-digest
+  package: xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.0
+  currentRevision: depends-on-digest@v0.1.0
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+- kind: Configuration
+  name: depends-on-provider-nop
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.0-gt
+  currentRevision: depends-on-provider-nop@v0.2.0-gt
+  conditions:
+  - {type: Healthy, status: "False"}
+  - {type: Installed, status: "True"}
+- kind: Provider
+  name: crossplane-contrib-provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:552a394a8accd2b4d37fc5858abe93d311e727eafb3c00636e11c72572873e48
+  currentRevision: crossplane-contrib-provider-nop@sha256:552a394a8acc
+  conditions:
+  - {type: Healthy, status: "True"}
+  - {type: Installed, status: "True"}
+revisions:
+- kind: ConfigurationRevision
+  name: depends-on-digest@v0.1.0
+  package: xpkg.upbound.io/crossplane/e2e-depends-on-digest:v0.1.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+- kind: ConfigurationRevision
+  name: depends-on-provider-nop@v0.2.0-gt
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.0-gt
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "False"}
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-nop@sha256:552a394a8acc
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:552a394a8accd2b4d37fc5858abe93d311e727eafb3c00636e11c72572873e48
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
+  - {type: RuntimeHealthy, status: "True"}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc}
+deployments:
+- name: crossplane-contrib-provider-nop@sha256:552a394a8acc
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:552a394a8accd2b4d37fc5858abe93d311e727eafb3c00636e11c72572873e48
+  replicas: 1
+  controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc
+services:
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@sha256:552a394a8acc, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc}
+secrets:
+- {name: crossplane-contrib-provider-nop-tls-client, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: ProviderRevision/crossplane-contrib-provider-nop@sha256:552a394a8acc}
+`)),
+			},
 		},
 	},
 	"ImageConfigRewrite": {
@@ -1424,14 +3431,14 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-crossplane-contrib-provider-nop, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.4.0}
 deployments:
 - name: crossplane-contrib-provider-nop@v0.4.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0@sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331
   replicas: 1
   controller: ProviderRevision/crossplane-contrib-provider-nop@v0.4.0
 services:
-- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.4.0, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.4.0}
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.4.0, controller: Provider/crossplane-contrib-provider-nop}
 secrets:
-- {name: crossplane-contrib-provider-nop-tls-client, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.4.0}
-- {name: crossplane-contrib-provider-nop-tls-server, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.4.0}
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
 `),
 	},
 	"ImageConfigPullSecret": {
@@ -1526,15 +3533,15 @@ controllers:
 - {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
 deployments:
 - name: crossplane-contrib-provider-nop@v0.2.1
-  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
   replicas: 1
   pullSecrets: [upbound-pull-secret]
   controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1
 services:
-- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.2.1, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.2.1, controller: Provider/crossplane-contrib-provider-nop}
 secrets:
-- {name: crossplane-contrib-provider-nop-tls-client, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
-- {name: crossplane-contrib-provider-nop-tls-server, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
 `),
 	},
 	"ExternalFunctionRevision": {
@@ -1596,6 +3603,7 @@ revisions:
 controllers:
 - {object: CompositeResourceDefinition/upgradefns.example.org, controller: ConfigurationRevision/composition-function-upgrade@v0.2.0}
 - {object: Composition/upgradefn-composition, controller: ConfigurationRevision/composition-function-upgrade@v0.2.0}
+- {object: CustomResourceDefinition/upgradefns.example.org, controller: CompositeResourceDefinition/upgradefns.example.org}
 deployments:
 - name: crossplane-contrib-function-dummy@sha256:b8a8590f61fb
   image: xpkg.crossplane.io/crossplane-contrib/function-dummy@sha256:b8a8590f61fb002115313d8f5f756675aa6b55ef6c31568ebcbcf65d1f17a727
@@ -1653,6 +3661,7 @@ revisions:
 controllers:
 - {object: CompositeResourceDefinition/upgradefns.example.org, controller: ConfigurationRevision/composition-function-upgrade@v0.2.0}
 - {object: Composition/upgradefn-composition, controller: ConfigurationRevision/composition-function-upgrade@v0.2.0}
+- {object: CustomResourceDefinition/upgradefns.example.org, controller: CompositeResourceDefinition/upgradefns.example.org}
 deployments:
 - name: crossplane-contrib-function-dummy@sha256:b8a8590f61fb
   image: xpkg.crossplane.io/crossplane-contrib/function-dummy@sha256:b8a8590f61fb002115313d8f5f756675aa6b55ef6c31568ebcbcf65d1f17a727
@@ -1762,13 +3771,14 @@ revisions:
 controllers:
 - {object: CompositeResourceDefinition/upgradefns.example.org, controller: ConfigurationRevision/composition-function-upgrade@v0.1.0}
 - {object: Composition/upgradefn-composition, controller: ConfigurationRevision/composition-function-upgrade@v0.1.0}
+- {object: CustomResourceDefinition/upgradefns.example.org, controller: CompositeResourceDefinition/upgradefns.example.org}
 deployments:
 - name: crossplane-contrib-function-dummy@sha256:b8a8590f61fb
   image: xpkg.crossplane.io/crossplane-contrib/function-dummy@sha256:b8a8590f61fb002115313d8f5f756675aa6b55ef6c31568ebcbcf65d1f17a727
   replicas: 1
   controller: FunctionRevision/crossplane-contrib-function-dummy@sha256:b8a8590f61fb
 - name: crossplane-contrib-function-dummy@v0.4.0
-  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0@sha256:4f653679708df928c0b150700786339ec9ecb23bbb87210813b97ec7280e64ae
   replicas: 1
   controller: FunctionRevision/crossplane-contrib-function-dummy@v0.4.0
 services:
@@ -1845,6 +3855,7 @@ revisions:
 controllers:
 - {object: CompositeResourceDefinition/upgradefns.example.org, controller: ConfigurationRevision/composition-function-upgrade@v0.1.0}
 - {object: Composition/upgradefn-composition, controller: ConfigurationRevision/composition-function-upgrade@v0.1.0}
+- {object: CustomResourceDefinition/upgradefns.example.org, controller: CompositeResourceDefinition/upgradefns.example.org}
 deployments:
 - name: crossplane-contrib-function-dummy@sha256:b8a8590f61fb
   image: xpkg.crossplane.io/crossplane-contrib/function-dummy@sha256:b8a8590f61fb002115313d8f5f756675aa6b55ef6c31568ebcbcf65d1f17a727
@@ -1954,14 +3965,14 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-crossplane-contrib-provider-nop, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.3.1}
 deployments:
 - name: crossplane-contrib-provider-nop@v0.3.1
-  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
   replicas: 1
   controller: ProviderRevision/crossplane-contrib-provider-nop@v0.3.1
 services:
-- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.3.1, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.3.1}
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.3.1, controller: Provider/crossplane-contrib-provider-nop}
 secrets:
-- {name: crossplane-contrib-provider-nop-tls-client, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.3.1}
-- {name: crossplane-contrib-provider-nop-tls-server, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.3.1}
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
 `),
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {
@@ -2082,12 +4093,16 @@ lock:
   version: v0.3.1
   dependencies:
   - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: =v0.3.1, apiVersion: pkg.crossplane.io/v1, kind: Provider}
+lockConditions:
+- {type: Resolved, status: "False"}
 packages:
 - kind: Configuration
   name: depends-on-provider-nop
   package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  currentRevision: depends-on-provider-nop@v0.3.1
   conditions:
   - {type: Installed, status: "False"}
+  - {type: Healthy, status: "True"}
 - kind: Provider
   name: crossplane-contrib-provider-nop
   package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1
@@ -2115,21 +4130,15 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-crossplane-contrib-provider-nop, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.3.1}
 deployments:
 - name: crossplane-contrib-provider-nop@v0.3.1
-  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
   replicas: 1
   controller: ProviderRevision/crossplane-contrib-provider-nop@v0.3.1
 services:
-- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.3.1, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.3.1}
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.3.1, controller: Provider/crossplane-contrib-provider-nop}
 secrets:
-- {name: crossplane-contrib-provider-nop-tls-client, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.3.1}
-- {name: crossplane-contrib-provider-nop-tls-server, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.3.1}
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
 `),
-		Undecided: []Undecided{
-			{Question: qHeldBackRevision, Redact: WithoutRevision("depends-on-provider-nop@v0.2.1")},
-			{Question: qHeldBackHealthy, Redact: WithoutPackageCondition("Configuration", "depends-on-provider-nop", "Healthy")},
-			{Question: qHeldBackCurrentRevision, Redact: WithoutCurrentRevision("Configuration", "depends-on-provider-nop")},
-			{Question: qLockConditions, Redact: WithoutLockConditions},
-		},
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {
 				Reason: "downgrades the dependency when the downgrade feature flag is on",
@@ -2149,12 +4158,16 @@ lock:
   version: v0.2.1
   dependencies:
   - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: v0.2.1, type: Provider}
+lockConditions:
+- {type: Resolved, status: "True"}
 packages:
 - kind: Configuration
   name: depends-on-provider-nop
   package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  currentRevision: depends-on-provider-nop@v0.2.1
   conditions:
   - {type: Installed, status: "True"}
+  - {type: Healthy, status: "True"}
 - kind: Provider
   name: crossplane-contrib-provider-nop
   package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
@@ -2178,6 +4191,12 @@ revisions:
   name: crossplane-contrib-provider-nop@v0.3.1
   package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1
   desiredState: Inactive
+- kind: ConfigurationRevision
+  name: depends-on-provider-nop@v0.2.1
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
 controllers:
 - {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
 - {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
@@ -2236,6 +4255,8 @@ lock:
   kind: Provider
   source: xpkg.upbound.io/crossplane-contrib/provider-nop
   version: v0.3.0
+lockConditions:
+- {type: Resolved, status: "False"}
 packages:
 - kind: Configuration
   name: upgrade-dependency-version
@@ -2263,21 +4284,15 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-cool-provider, controller: ProviderRevision/cool-provider@v0.3.0}
 deployments:
 - name: cool-provider@v0.3.0
-  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0@sha256:37f3300ebfa7c0b5efae15008e2ff05d94fdc3bdbd1ebc43d33cd0f488fa257f
   replicas: 1
   controller: ProviderRevision/cool-provider@v0.3.0
 services:
-- {name: cool-provider, selects: cool-provider@v0.3.0, controller: ProviderRevision/cool-provider@v0.3.0}
+- {name: cool-provider, selects: cool-provider@v0.3.0, controller: Provider/cool-provider}
 secrets:
-- {name: cool-provider-tls-client, controller: ProviderRevision/cool-provider@v0.3.0}
-- {name: cool-provider-tls-server, controller: ProviderRevision/cool-provider@v0.3.0}
+- {name: cool-provider-tls-client, controller: Provider/cool-provider}
+- {name: cool-provider-tls-server, controller: Provider/cool-provider}
 `),
-		Undecided: []Undecided{
-			{Question: qHeldBackRevision, Redact: WithoutRevisionsOf("upgrade-dependency-version")},
-			{Question: qHeldBackHealthy, Redact: WithoutPackageCondition("Configuration", "upgrade-dependency-version", "Healthy")},
-			{Question: qHeldBackCurrentRevision, Redact: WithoutCurrentRevision("Configuration", "upgrade-dependency-version")},
-			{Question: qLockConditions, Redact: WithoutLockConditions},
-		},
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {
 				Reason: "rewrites the user's Provider to the version the dependent needs when the upgrade feature flag is on",
@@ -2295,12 +4310,16 @@ lock:
   version: v0.3.1
   dependencies:
   - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: v0.3.1, type: Provider}
+lockConditions:
+- {type: Resolved, status: "True"}
 packages:
 - kind: Configuration
   name: upgrade-dependency-version
   package: xpkg.crossplane.io/crossplane/e2e-upgrade-dependency-version:v0.3.1
+  currentRevision: upgrade-dependency-version@v0.3.1
   conditions:
   - {type: Installed, status: "True"}
+  - {type: Healthy, status: "True"}
 - kind: Provider
   name: cool-provider
   package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1
@@ -2320,6 +4339,12 @@ revisions:
   conditions:
   - {type: RevisionHealthy, status: "True"}
   - {type: RuntimeHealthy, status: "True"}
+- kind: ConfigurationRevision
+  name: upgrade-dependency-version@v0.3.1
+  package: xpkg.crossplane.io/crossplane/e2e-upgrade-dependency-version:v0.3.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True"}
 controllers:
 - {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/cool-provider@v0.3.1}
 - {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/cool-provider@v0.3.1}
@@ -2424,14 +4449,14 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.4.0}
 deployments:
 - name: provider-nop@v0.4.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0@sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331
   replicas: 1
   controller: ProviderRevision/provider-nop@v0.4.0
 services:
-- {name: provider-nop, selects: provider-nop@v0.4.0, controller: ProviderRevision/provider-nop@v0.4.0}
+- {name: provider-nop, selects: provider-nop@v0.4.0, controller: Provider/provider-nop}
 secrets:
-- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v0.4.0}
-- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.4.0}
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
 `),
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {
@@ -2482,8 +4507,10 @@ packages:
 - kind: Provider
   name: provider-nop
   package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  currentRevision: provider-nop@v0.4.0
   conditions:
   - {type: Installed, status: "False"}
+  - {type: Healthy, status: "True"}
 revisions:
 - kind: ProviderRevision
   name: provider-nop@v0.3.1
@@ -2492,30 +4519,29 @@ revisions:
   conditions:
   - {type: RevisionHealthy, status: "True"}
   - {type: RuntimeHealthy, status: "True"}
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Inactive
 controllers:
 - {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
 - {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
 - {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.1}
 deployments:
 - name: provider-nop@v0.3.1
-  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
   replicas: 1
   controller: ProviderRevision/provider-nop@v0.3.1
 services:
-- {name: provider-nop, selects: provider-nop@v0.3.1, controller: ProviderRevision/provider-nop@v0.3.1}
+- {name: provider-nop, selects: provider-nop@v0.3.1, controller: Provider/provider-nop}
 secrets:
-- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v0.3.1}
-- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.3.1}
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
 `),
-		Undecided: []Undecided{
-			{Question: qHeldBackRevision, Redact: WithoutRevision("provider-nop@v0.4.0")},
-			{Question: qHeldBackHealthy, Redact: WithoutPackageCondition("Provider", "provider-nop", "Healthy")},
-			{Question: qHeldBackCurrentRevision, Redact: WithoutCurrentRevision("Provider", "provider-nop")},
-		},
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {
 				Reason:  "deactivates the running revision as soon as the new revision exists, whatever the activation policy, and records the inactive new revision in the Lock",
-				Differs: []string{"Lock", "Revisions", "Controllers", "Deployments", "Services", "Secrets"},
+				Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"},
 			},
 		},
 	},
@@ -2581,14 +4607,14 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.1}
 deployments:
 - name: provider-nop@v0.3.1
-  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
   replicas: 1
   controller: ProviderRevision/provider-nop@v0.3.1
 services:
-- {name: provider-nop, selects: provider-nop@v0.3.1, controller: ProviderRevision/provider-nop@v0.3.1}
+- {name: provider-nop, selects: provider-nop@v0.3.1, controller: Provider/provider-nop}
 secrets:
-- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v0.3.1}
-- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.3.1}
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
 `),
 	},
 	"SkipDependencyResolution": {
@@ -2628,10 +4654,6 @@ revisions:
   conditions:
   - {type: RevisionHealthy, status: "True"}
 `),
-		Undecided: []Undecided{
-			{Question: qSkipDependencyLock, Redact: WithoutLockEntriesOf("depends-on-provider-nop")},
-			{Question: qSkipDependencyLock, Redact: WithoutLockConditions},
-		},
 	},
 	"CrossplaneVersionConstraintHoldsBackPackage": {
 		Reason:         "A package whose Crossplane version constraint the running Crossplane doesn't satisfy is held back.",
@@ -2656,6 +4678,8 @@ spec:
 		// Planning holds the provider back. It's new, so it doesn't install,
 		// and has no runtime.
 		Want: MustParseState(`
+lockConditions:
+- {type: Resolved, status: "False"}
 packages:
 - kind: Provider
   name: provider-family-aws
@@ -2663,16 +4687,10 @@ packages:
   conditions:
   - {type: Installed, status: "False"}
 `),
-		Undecided: []Undecided{
-			{Question: qHeldBackRevision, Redact: WithoutRevisionsOf("provider-family-aws")},
-			{Question: qHeldBackHealthy, Redact: WithoutPackageCondition("Provider", "provider-family-aws", "Healthy")},
-			{Question: qHeldBackCurrentRevision, Redact: WithoutCurrentRevision("Provider", "provider-family-aws")},
-			{Question: qLockConditions, Redact: WithoutLockConditions},
-		},
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {
 				Reason:  "installs a revision that reports the incompatibility, starts its runtime's Service, and reports the package Installed",
-				Differs: []string{"Packages", "Services", "Secrets"},
+				Differs: []string{"LockConditions", "Packages", "Revisions", "Services", "Secrets"},
 			},
 		},
 	},
@@ -2729,14 +4747,14 @@ controllers:
 - {object: CustomResourceDefinition/providerconfigusages.aws.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
 deployments:
 - name: provider-family-aws@v2.9.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0@sha256:4b426b75d6c2b5cbc3270b4c2423c81cfd0ce7e7a7f5f02d2af305ba76944505
   replicas: 1
   controller: ProviderRevision/provider-family-aws@v2.9.0
 services:
-- {name: provider-family-aws, selects: provider-family-aws@v2.9.0, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {name: provider-family-aws, selects: provider-family-aws@v2.9.0, controller: Provider/provider-family-aws}
 secrets:
-- {name: provider-family-aws-tls-client, controller: ProviderRevision/provider-family-aws@v2.9.0}
-- {name: provider-family-aws-tls-server, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {name: provider-family-aws-tls-client, controller: Provider/provider-family-aws}
+- {name: provider-family-aws-tls-server, controller: Provider/provider-family-aws}
 `),
 	},
 	"RevisionHistoryLimit": {
@@ -2759,11 +4777,15 @@ spec:
   revisionHistoryLimit: 1
 `),
 			Settle{},
+			// v0.3.0 removes a field from v0.2.1's schema, so the
+			// LockRevision package manager needs the change approved.
 			Apply(`
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:
   name: provider-nop
+  annotations:
+    pkg.crossplane.io/approve-breaking-changes: v0.3.0
 spec:
   package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
   revisionHistoryLimit: 1
@@ -2819,14 +4841,14 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.1}
 deployments:
 - name: provider-nop@v0.3.1
-  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
   replicas: 1
   controller: ProviderRevision/provider-nop@v0.3.1
 services:
-- {name: provider-nop, selects: provider-nop@v0.3.1, controller: ProviderRevision/provider-nop@v0.3.1}
+- {name: provider-nop, selects: provider-nop@v0.3.1, controller: Provider/provider-nop}
 secrets:
-- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v0.3.1}
-- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.3.1}
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
 `),
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {
@@ -2880,8 +4902,8 @@ secrets:
 	},
 	"PackageCacheKeyCollision": {
 		Reason:         "Upgrading to a package whose digest shares a prefix with the installed one installs the new package, not the cached old one.",
-		Classification: CurrentBug,
-		Evidence:       "Decided: package cache key collisions are a bug. The cache keys a package by its source and the first twelve characters of its digest, which include the sha256: prefix, so two digests that share five hex digits share a key.",
+		Classification: Keep,
+		Evidence:       "Decided: package cache key collisions are a bug. The cache used to key a package by its source and the first twelve characters of its digest, which include the sha256: prefix, so two digests that share five hex digits shared a key. It now keys a package by its full digest.",
 		Steps: []Step{
 			// These variants were found with the find-cache-collision
 			// command. Both digests start with sha256:716d4. v1.0.0 is
@@ -2910,6 +4932,9 @@ apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:
   name: provider-nop
+  annotations:
+    # v2.0.0 removes a field from v1.0.0's schema.
+    pkg.crossplane.io/approve-breaking-changes: v2.0.0
 spec:
   package: xpkg.crossplane.io/acme/provider-nop:v2.0.0
 `),
@@ -2950,21 +4975,15 @@ controllers:
 - {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v2.0.0}
 deployments:
 - name: provider-nop@v2.0.0
-  image: xpkg.crossplane.io/acme/provider-nop:v2.0.0
+  image: xpkg.crossplane.io/acme/provider-nop:v2.0.0@sha256:716d4acb3eedb82578b204f58d5e76c9d76b6016cd2170fc1bf74e698bce696e
   replicas: 1
   controller: ProviderRevision/provider-nop@v2.0.0
 services:
-- {name: provider-nop, selects: provider-nop@v2.0.0, controller: ProviderRevision/provider-nop@v2.0.0}
+- {name: provider-nop, selects: provider-nop@v2.0.0, controller: Provider/provider-nop}
 secrets:
-- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v2.0.0}
-- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v2.0.0}
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
 `),
-		Divergences: map[string]Divergence{
-			CurrentPackageManager: {
-				Reason:  "finds v1.0.0's package in its cache under v2.0.0's key, and installs it again",
-				Differs: []string{"Controllers"},
-			},
-		},
 	},
 	"RestartChangesNothing": {
 		Reason:         "A restarted package manager resumes where it left off, and changes nothing that was settled.",
@@ -3064,19 +5083,19 @@ controllers:
 - {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
 deployments:
 - name: crossplane-contrib-provider-nop@v0.2.1
-  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
   replicas: 1
   controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1
 - name: function-dummy@v0.4.1
-  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1@sha256:b8a8590f61fb002115313d8f5f756675aa6b55ef6c31568ebcbcf65d1f17a727
   replicas: 1
   controller: FunctionRevision/function-dummy@v0.4.1
 services:
-- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.2.1, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.2.1, controller: Provider/crossplane-contrib-provider-nop}
 - {name: function-dummy@v0.4.1, selects: function-dummy@v0.4.1, controller: FunctionRevision/function-dummy@v0.4.1}
 secrets:
-- {name: crossplane-contrib-provider-nop-tls-client, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
-- {name: crossplane-contrib-provider-nop-tls-server, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
 - {name: function-dummy@v0.4.1-tls-server, controller: FunctionRevision/function-dummy@v0.4.1}
 `),
 	},
