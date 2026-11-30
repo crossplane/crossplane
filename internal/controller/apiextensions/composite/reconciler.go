@@ -1113,7 +1113,7 @@ func (r *Reconciler) startWatches(ctx context.Context, log logging.Logger) error
 	for i, gvk := range gvks {
 		cr := &kunstructured.Unstructured{}
 		cr.SetGroupVersionKind(gvk)
-		ws[i] = engine.WatchFor(cr, engine.WatchTypeDependency, r.watchHandler)
+		ws[i] = engine.WatchFor(cr, engine.WatchTypeDependency, r.watchHandler, IgnoreMetadataChurn())
 	}
 
 	// The ControllerEngine that starts this controller also starts a

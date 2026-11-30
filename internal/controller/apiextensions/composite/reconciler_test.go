@@ -542,7 +542,7 @@ func TestReconcile(t *testing.T) {
 						cd.SetKind("ComposedResource")
 						want := []engine.Watch{engine.WatchFor(cd, engine.WatchTypeDependency, nil)}
 
-						if diff := cmp.Diff(want, ws, cmp.AllowUnexported(engine.Watch{})); diff != "" {
+						if diff := cmp.Diff(want, ws, cmp.AllowUnexported(engine.Watch{}), cmpopts.IgnoreFields(engine.Watch{}, "predicates")); diff != "" {
 							t.Errorf("StartWatches(...): -want, +got:\n%s", diff)
 						}
 
