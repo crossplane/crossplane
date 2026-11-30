@@ -25,27 +25,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const lastAppliedConfigAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
-
-// transformSlimObjectMeta keeps managed fields entries, since internal/ssa reads
-// their managers.
+// Annotations are kept: full Updates of cached objects would otherwise drop last-applied-configuration.
 func transformSlimObjectMeta(in any) (any, error) {
 	obj, err := kmeta.Accessor(in)
 	if err != nil {
 		return in, nil //nolint:nilerr // Transforms must not fail on unknown types.
-	}
-
-	if a := obj.GetAnnotations(); a != nil {
-		if _, ok := a[lastAppliedConfigAnnotation]; ok {
-			// Mutating in place is safe because the cache owns the object.
-			delete(a, lastAppliedConfigAnnotation)
-
-			if len(a) == 0 {
-				a = nil
-			}
-
-			obj.SetAnnotations(a)
-		}
 	}
 
 	if mf := obj.GetManagedFields(); mf != nil {

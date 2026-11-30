@@ -32,6 +32,8 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/customresourcesgate"
 )
 
+const lastAppliedConfigAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
+
 func TestTransformSlimObjectMeta(t *testing.T) {
 	now := metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	fields := &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{}}}`)}
@@ -74,8 +76,8 @@ func TestTransformSlimObjectMeta(t *testing.T) {
 		in     any
 		want   want
 	}{
-		"StripsLastAppliedAndFieldsV1": {
-			reason: "Should drop the last-applied-configuration annotation and each entry's FieldsV1, keeping everything else.",
+		"ClearsFieldsV1PreservesAnnotations": {
+			reason: "Should clear each entry's FieldsV1 and preserve all annotations, including last-applied-configuration.",
 			in: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
 				Name: "cm",
 				Annotations: map[string]string{
@@ -85,7 +87,10 @@ func TestTransformSlimObjectMeta(t *testing.T) {
 				ManagedFields: entries(true),
 			}},
 			want: want{
-				annotations:   map[string]string{"keep": "me"},
+				annotations: map[string]string{
+					lastAppliedConfigAnnotation: `{"big":"blob"}`,
+					"keep":                      "me",
+				},
 				managedFields: entries(false),
 			},
 		},
@@ -95,7 +100,7 @@ func TestTransformSlimObjectMeta(t *testing.T) {
 			want:   want{},
 		},
 		"Unstructured": {
-			reason: "Should also slim unstructured objects.",
+			reason: "Should also clear FieldsV1 on unstructured objects and preserve annotations.",
 			in: &kunstructured.Unstructured{Object: map[string]any{
 				"apiVersion": "example.org/v1",
 				"kind":       "Thing",
@@ -117,7 +122,10 @@ func TestTransformSlimObjectMeta(t *testing.T) {
 				},
 			}},
 			want: want{
-				annotations: map[string]string{"keep": "me"},
+				annotations: map[string]string{
+					lastAppliedConfigAnnotation: "blob",
+					"keep":                      "me",
+				},
 				managedFields: []metav1.ManagedFieldsEntry{{
 					Manager:    "crossplane",
 					Operation:  metav1.ManagedFieldsOperationApply,
@@ -236,7 +244,10 @@ func TestCoreCacheByObject(t *testing.T) {
 						t.Fatalf("unexpected error: %v", err)
 					}
 
-					want := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s"}}
+					want := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+						Name:        "s",
+						Annotations: secret.Annotations,
+					}}
 					if diff := cmp.Diff(want, out); diff != "" {
 						t.Errorf("\n%s\nSecret transform: -want, +got:\n%s", tc.reason, diff)
 					}
@@ -281,7 +292,7 @@ func TestCRDTransformChain(t *testing.T) {
 	}
 
 	if len(out.Annotations) != 0 {
-		t.Errorf("want last-applied annotation to be stripped, got %v", out.Annotations)
+		t.Errorf("want last-applied annotation to be stripped by the CRD transform, got %v", out.Annotations)
 	}
 
 	for _, e := range out.ManagedFields {
