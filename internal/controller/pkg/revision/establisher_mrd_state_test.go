@@ -298,8 +298,9 @@ func TestAPIEstablisherMRDState(t *testing.T) {
 			t.Fatal("e.prepareApply(...): want the changed package to need an apply")
 		}
 
-		if err := e.patch(context.Background(), apply, FieldOwnerAPIEstablisher); err != nil {
-			t.Errorf("e.patch(...): applying what an Inactive read of a since-activated MRD produced: %v", err)
+		// The stale resourceVersion must conflict rather than deactivate the MRD.
+		if err := e.patch(context.Background(), apply, FieldOwnerAPIEstablisher); !kerrors.IsConflict(err) {
+			t.Errorf("e.patch(...): want a conflict applying what an Inactive read of a since-activated MRD produced, got: %v", err)
 		}
 		if got := c.state(t, "widgets.example.org"); got != active {
 			t.Errorf("want state %q, got %q", active, got)

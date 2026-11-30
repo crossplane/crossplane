@@ -147,8 +147,6 @@ func TestAPIEstablisherPrepareApply(t *testing.T) {
 		current.SetAnnotations(map[string]string{
 			annotationKeyEstablisherHash: apply.GetAnnotations()[annotationKeyEstablisherHash],
 		})
-		// Another actor removed and re-added its finalizer, changing its
-		// position without changing the resource's set of finalizers.
 		current.SetFinalizers([]string{"b.example.org", "a.example.org"})
 
 		_, needed, err := e.prepareApply(context.Background(), current, desired, parent, true)
@@ -157,6 +155,97 @@ func TestAPIEstablisherPrepareApply(t *testing.T) {
 		}
 		if needed {
 			t.Error("prepareApply(...) reported a change caused only by finalizer order")
+		}
+	})
+
+	t.Run("AllowExtraFinalizers", func(t *testing.T) {
+		desired := &corev1.ConfigMap{
+			TypeMeta:   metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{Name: "test", Finalizers: []string{"a.example.org"}},
+		}
+		current := desired.DeepCopy()
+		current.SetOwnerReferences([]metav1.OwnerReference{pkgRef, controllerRef})
+
+		e := newAPIEstablisher(nil)
+		apply, _, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.SetAnnotations(map[string]string{
+			annotationKeyEstablisherHash: apply.GetAnnotations()[annotationKeyEstablisherHash],
+		})
+
+		current.SetFinalizers([]string{"other.example.org", "a.example.org"})
+		_, needed, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if needed {
+			t.Error("prepareApply(...) reported a change caused only by an extra finalizer")
+		}
+
+		current.SetFinalizers([]string{"other.example.org"})
+		_, needed, err = e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !needed {
+			t.Error("prepareApply(...) did not report a missing desired finalizer")
+		}
+	})
+
+	t.Run("ResourceVersionPrecondition", func(t *testing.T) {
+		desired := &corev1.ConfigMap{
+			TypeMeta:   metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{Name: "test"},
+			Data:       map[string]string{"a": "b"},
+		}
+		current := desired.DeepCopy()
+		current.SetResourceVersion("42")
+		current.SetOwnerReferences([]metav1.OwnerReference{pkgRef, controllerRef})
+
+		e := newAPIEstablisher(nil)
+
+		apply, _, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := apply.GetResourceVersion(); got != "42" {
+			t.Errorf("controlled apply resourceVersion: want %q, got %q", "42", got)
+		}
+		hash := apply.GetAnnotations()[annotationKeyEstablisherHash]
+
+		// resourceVersion changes must not alter the intent hash or force an apply.
+		current.SetAnnotations(map[string]string{annotationKeyEstablisherHash: hash})
+		current.SetResourceVersion("43")
+		apply, needed, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if needed {
+			t.Error("prepareApply(...) reported a change caused only by resourceVersion")
+		}
+		if got := apply.GetAnnotations()[annotationKeyEstablisherHash]; got != hash {
+			t.Errorf("intent hash changed with resourceVersion: want %q, got %q", hash, got)
+		}
+		if got := apply.GetResourceVersion(); got != "43" {
+			t.Errorf("controlled apply resourceVersion: want %q, got %q", "43", got)
+		}
+
+		apply, _, err = e.prepareApply(context.Background(), nil, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := apply.GetResourceVersion(); got != "" {
+			t.Errorf("create apply resourceVersion: want empty, got %q", got)
+		}
+
+		apply, _, err = e.prepareApply(context.Background(), current, desired, parent, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := apply.GetResourceVersion(); got != "" {
+			t.Errorf("non-controlled apply resourceVersion: want empty, got %q", got)
 		}
 	})
 
@@ -321,9 +410,7 @@ func TestAPIEstablisherPrepareApply(t *testing.T) {
 		desired := current.DeepCopy()
 		desired.SetOwnerReferences(nil)
 
-		// The old revision is inactive - it's being replaced by parent, but
-		// hasn't relinquished control of this object yet (or never will,
-		// because it was paused, deleted, or replaced).
+		// The inactive old revision still holds control of this object.
 		oldRevision := &v1.ProviderRevision{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "old-revision-name",
@@ -1585,7 +1672,6 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 
 	prAPIVersion := v1.ProviderRevisionGroupVersionKind.GroupVersion().String()
 
-	// The revision that wants to take control.
 	newParent := func() *v1.ProviderRevision {
 		pr := &v1.ProviderRevision{
 			ObjectMeta: metav1.ObjectMeta{
@@ -1599,7 +1685,6 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		return pr
 	}
 
-	// The controlling owner reference newParent() wants.
 	want := metav1.OwnerReference{
 		APIVersion:         prAPIVersion,
 		Kind:               v1.ProviderRevisionGroupVersionKind.Kind,
@@ -1609,7 +1694,6 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		BlockOwnerDeletion: new(true),
 	}
 
-	// A controlling owner reference held by the revision we're replacing.
 	outgoing := metav1.OwnerReference{
 		APIVersion:         prAPIVersion,
 		Kind:               v1.ProviderRevisionGroupVersionKind.Kind,
@@ -1619,8 +1703,7 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		BlockOwnerDeletion: new(true),
 	}
 
-	// The parent package's owner reference, which every established object
-	// carries alongside the revision's, and which we must never touch.
+	// The parent package's reference, which must never be touched.
 	pkgOwner := metav1.OwnerReference{
 		APIVersion:         v1.ProviderGroupVersionKind.GroupVersion().String(),
 		Kind:               v1.ProviderGroupVersionKind.Kind,
@@ -1630,8 +1713,7 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		BlockOwnerDeletion: new(true),
 	}
 
-	// The same reference, as an older version of Crossplane would have written
-	// it, through the API version it served our type at back then.
+	// outgoing as an older Crossplane wrote it, through the v1beta1 API version.
 	outgoingOldAPIVersion := func() metav1.OwnerReference {
 		r := outgoing
 		r.APIVersion = "pkg.crossplane.io/v1beta1"
@@ -1639,7 +1721,6 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		return r
 	}()
 
-	// The same reference, demoted to a plain owner.
 	released := func() metav1.OwnerReference {
 		r := outgoing
 		r.Controller = new(false)
@@ -1647,7 +1728,6 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		return r
 	}()
 
-	// The older-API-version reference, demoted to a plain owner.
 	releasedOldAPIVersion := func() metav1.OwnerReference {
 		r := outgoingOldAPIVersion
 		r.Controller = new(false)
@@ -1655,7 +1735,6 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		return r
 	}()
 
-	// Returns a revision with the supplied UID, package label, and desired state.
 	revision := func(uid types.UID, pkg string, state v1.PackageRevisionDesiredState) func(context.Context, client.ObjectKey, client.Object) error {
 		return func(_ context.Context, key client.ObjectKey, obj client.Object) error {
 			pr, ok := obj.(*v1.ProviderRevision)
