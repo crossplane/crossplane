@@ -68,6 +68,7 @@ rules:
   - pkg.crossplane.io
   resources:
   - providerrevisions
+  - lockrevisions
   verbs:
   - get
   - list

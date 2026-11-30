@@ -42,6 +42,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/v2/internal/controller/rbac/controller"
 	"github.com/crossplane/crossplane/v2/internal/controller/rbac/grant"
 )
@@ -80,9 +81,27 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 	name := "rbac-roles/" + strings.ToLower(v1.ProviderRevisionGroupKind)
 	sfh := &EnqueueRequestForAllRevisionsInFamily{client: mgr.GetClient()}
 
-	r := NewReconciler(mgr,
+	opts := []ReconcilerOption{
 		WithLogger(o.Logger.WithValues("controller", name)),
-		WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)))
+		WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)),
+	}
+	if o.LockRevisions {
+		opts = append(opts, WithLockRevisions())
+	}
+	r := NewReconciler(mgr, opts...)
+
+	if o.LockRevisions {
+		deps := &EnqueueRequestForDependents{client: mgr.GetClient()}
+		return ctrl.NewControllerManagedBy(mgr).
+			Named(name).
+			For(&v1.ProviderRevision{}).
+			Owns(&rbacv1.ClusterRole{}).
+			Watches(grant.CRDMetadata(), handler.EnqueueRequestsFromMapFunc(deps.ForCRD)).
+			Watches(&v1.ProviderRevision{}, handler.EnqueueRequestsFromMapFunc(deps.ForProviderRevision)).
+			Watches(&v1alpha1.LockRevision{}, handler.EnqueueRequestsFromMapFunc(deps.ForLockRevision)).
+			WithOptions(o.ForControllerRuntime()).
+			Complete(errors.WithSilentRequeueOnConflict(r))
+	}
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(name).
@@ -116,6 +135,15 @@ func WithRecorder(er event.Recorder) ReconcilerOption {
 func WithClientApplicator(ca resource.ClientApplicator) ReconcilerOption {
 	return func(r *Reconciler) {
 		r.client = ca
+	}
+}
+
+// WithLockRevisions grants each provider revision the resources of the
+// providers it depends on, as LockRevisions record them, rather than those of
+// its provider family.
+func WithLockRevisions() ReconcilerOption {
+	return func(r *Reconciler) {
+		r.lockRevisions = true
 	}
 }
 
@@ -160,6 +188,10 @@ type Reconciler struct {
 	client resource.ClientApplicator
 	rbac   rbac
 	org    OrgDiffer
+
+	// lockRevisions grants access to the APIs of the providers a revision
+	// depends on, rather than to those of its family.
+	lockRevisions bool
 
 	log    logging.Logger
 	record event.Recorder
@@ -252,17 +284,29 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// TODO(negz): Add a condition that indicates the RBAC manager is
 	// managing cluster roles for this ProviderRevision?
 
-	// There's no need to requeue explicitly - we're watching all PRs.
+	// There's no need to requeue explicitly. We watch everything that
+	// changes which resources a revision may use.
 	return reconcile.Result{Requeue: false}, nil
 }
 
-// definedResources discovers the CRDs owned by this revision and its family.
+// definedResources discovers the CRDs owned by this revision, and by its family
+// or the providers it depends on.
 func (r *Reconciler) definedResources(ctx context.Context, pr *v1.ProviderRevision) ([]Resource, error) {
 	crds, err := grant.OwnedCRDs(ctx, r.client, pr, v1.ProviderRevisionGroupVersionKind.GroupKind())
 	if err != nil {
 		return nil, err
 	}
 	resources := DefinedResources(crds)
+
+	if r.lockRevisions {
+		// A revision may use the APIs of the providers it depends on,
+		// for example a family provider's ProviderConfig.
+		deps, err := r.dependencyResources(ctx, pr)
+		if err != nil {
+			return nil, err
+		}
+		return append(resources, deps...), nil
+	}
 
 	// If this revision is part of a provider family we consider it to 'own' all
 	// of the family's CRDs (despite it not actually being an owner reference).

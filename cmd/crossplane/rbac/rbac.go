@@ -59,6 +59,8 @@ type startCommand struct {
 	PollInterval            time.Duration `default:"1m"                 help:"How often individual resources will be checked for drift from the desired state."`
 	MaxConcurrentReconciles int           `aliases:"max-reconcile-rate" default:"10"                                                                            help:"The maximum number of concurrent reconcile operations (worker pool size)."`
 
+	EnableLockRevisions bool `group:"Alpha Features:" help:"Grant each provider access to the APIs of the providers it depends on, rather than its provider family. Use when core Crossplane runs with --enable-lock-revisions."`
+
 	// These are features that we've removed support for. Crossplane returns an
 	// error when you enable them. This ensures you'll see an explicit and
 	// informative error on startup, instead of a potentially surprising one
@@ -103,7 +105,8 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error {
 			MaxConcurrentReconciles: c.MaxConcurrentReconciles,
 			PollInterval:            c.PollInterval,
 		},
-		Namespace: c.Namespace,
+		Namespace:     c.Namespace,
+		LockRevisions: c.EnableLockRevisions,
 	}
 
 	if err := rbac.Setup(mgr, o); err != nil {

@@ -28,4 +28,10 @@ type Options struct {
 	// Namespace in which core Crossplane creates package runtimes. It must match
 	// core Crossplane's --namespace.
 	Namespace string
+
+	// LockRevisions grants each provider access to the APIs of the
+	// providers it depends on, as LockRevisions record them, rather than to
+	// the APIs of its provider family. Core Crossplane must run the
+	// LockRevision package manager.
+	LockRevisions bool
 }
