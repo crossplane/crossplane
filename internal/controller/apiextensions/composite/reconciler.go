@@ -1025,7 +1025,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	if !cmp.Equal(statusBefore, xr.Object["status"]) {
-		if err := r.client.Status().Update(updateCtx, xr); err != nil {
+		err := r.client.Status().Update(updateCtx, xr)
+		if err != nil && pendingToken != "" && kerrors.IsInvalid(err) {
+			// The XR schema may not declare the token, so the API server can reject it.
+			kunstructured.RemoveNestedField(xr.Object, "status", "lastHandledReconcileAt")
+			err = r.client.Status().Update(updateCtx, xr)
+		}
+
+		if err != nil {
 			return result, errors.Wrap(err, errUpdateStatus)
 		}
 	}

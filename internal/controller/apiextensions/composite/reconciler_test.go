@@ -2497,6 +2497,8 @@ type fakeXRServer struct {
 
 	pruneToken bool
 
+	rejectToken bool
+
 	statusUpdates int
 }
 
@@ -2519,6 +2521,10 @@ func (s *fakeXRServer) client() client.Client {
 			s.statusUpdates++
 
 			if o, ok := obj.(*composite.Unstructured); ok {
+				if _, found, _ := kunstructured.NestedString(o.Object, "status", "lastHandledReconcileAt"); found && s.rejectToken {
+					return kerrors.NewInvalid(schema.GroupKind{Kind: "XR"}, "xr", nil)
+				}
+
 				s.xr.Object = runtime.DeepCopyJSON(o.Object)
 
 				if s.pruneToken {
@@ -2628,11 +2634,17 @@ func TestReconcileRequestTokenSurvivesCompose(t *testing.T) {
 
 func TestReconcileRequestTokenHandledOnce(t *testing.T) {
 	cases := map[string]struct {
-		reason     string
-		pruneToken bool
+		reason      string
+		pruneToken  bool
+		rejectToken bool
 	}{
 		"TokenPersisted": {
 			reason: "When the XR's schema persists the token, we shouldn't handle it twice.",
+		},
+		"TokenRejected": {
+			reason:      "When the API server rejects the token as an unknown field, we must retry without it, and not fail every reconcile.",
+			pruneToken:  true,
+			rejectToken: true,
 		},
 		"TokenPruned": {
 			reason:     "When the XR's schema prunes the token, we shouldn't handle it again and again, emitting events and updating status on every poll.",
@@ -2643,7 +2655,8 @@ func TestReconcileRequestTokenHandledOnce(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			s := &fakeXRServer{
-				pruneToken: tc.pruneToken,
+				pruneToken:  tc.pruneToken,
+				rejectToken: tc.rejectToken,
 				xr: NewComposite(func(cr *composite.Unstructured) {
 					cr.SetUID("uid-1")
 					cr.SetAnnotations(map[string]string{meta.AnnotationKeyReconcileRequestedAt: "token-1"})
