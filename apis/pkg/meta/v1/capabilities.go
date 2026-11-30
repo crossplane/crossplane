@@ -37,6 +37,15 @@ const (
 	// supports "safe" starting of its controller gated on the existence of
 	// dependent kinds in the cluster.
 	ProviderCapabilitySafeStart = "safe-start"
+
+	// ProviderCapabilitySafeHandoff is a capability key for a provider that
+	// can hand over to another version of itself without both writing at
+	// once. It uses leader election by default, with a lease name that's the
+	// same across versions. It stops writing before it releases its lease,
+	// and reports ready only while it holds the lease. The LockRevision
+	// package manager starts a new version of such a provider beside the old
+	// one, rather than stopping the old one first.
+	ProviderCapabilitySafeHandoff = "safe-handoff"
 )
 
 // CapabilitiesContainFuzzyMatch will look in the list of capabilities and fuzzy match it to the given key.
