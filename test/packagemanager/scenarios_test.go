@@ -3028,7 +3028,7 @@ packages:
 - kind: Provider
   name: provider-nop
   package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
-  currentRevision: provider-nop@v0.3.1
+  currentRevision: provider-nop@v0.4.0
   conditions:
   - {type: Healthy, status: "True", reason: HealthyPackageRevision}
   - {type: Installed, status: "False", reason: ActivationFailed}
@@ -3064,6 +3064,11 @@ lockRevisions:
 `),
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {Reason: "deletes the old runtime and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
+		},
+		// currentRevision names the revision for the package's spec once one
+		// exists, even though activating it failed.
+		ExpectedFailures: map[string]ExpectedFailure{
+			LockRevisionsPackageManager: {Finding: "H5", Reason: "names the running revision as currentRevision, because it ignores failed LockRevisions when it looks for the revision for the package's spec"},
 		},
 	},
 	"UpgradeThatCannotApplyKeepsRunningRevision": {
