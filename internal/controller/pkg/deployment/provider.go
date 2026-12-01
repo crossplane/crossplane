@@ -24,6 +24,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
+
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/revision"
@@ -178,6 +180,18 @@ func ProviderDeployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1.Deployment
 // ProviderService builds the Service of a provider revision's runtime in the
 // supplied namespace. It is shared by all revisions of a provider.
 func ProviderService(pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig, namespace string) *corev1.Service {
+	svc := providerService(pr.GetLabels()[v1.LabelParentPackage], owner(pr), rc, namespace)
+	ServiceWithSelectors(providerPodSelectors(pr))(svc)
+	return svc
+}
+
+// ProviderPackageService builds the Service a provider's revisions share, in
+// the supplied namespace. The provider controls it. It selects no pods.
+func ProviderPackageService(p *v1.Provider, rc *v1beta1.DeploymentRuntimeConfig, namespace string) *corev1.Service {
+	return providerService(p.GetName(), meta.AsController(meta.TypedReferenceTo(p, v1.ProviderGroupVersionKind)), rc, namespace)
+}
+
+func providerService(name string, ref metav1.OwnerReference, rc *v1beta1.DeploymentRuntimeConfig, namespace string) *corev1.Service {
 	svc := &corev1.Service{}
 	if rc != nil {
 		svc = serviceFromRuntimeConfig(rc.Spec.ServiceTemplate)
@@ -191,12 +205,11 @@ func ProviderService(pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRun
 	for _, o := range []ServiceOverride{
 		// Optional defaults, will be used only if the runtime config does not
 		// specify them.
-		ServiceWithOptionalName(pr.GetLabels()[v1.LabelParentPackage]),
+		ServiceWithOptionalName(name),
 
 		// Overrides that we are opinionated about.
 		ServiceWithNamespace(namespace),
-		ServiceWithOwnerReferences([]metav1.OwnerReference{owner(pr)}),
-		ServiceWithSelectors(providerPodSelectors(pr)),
+		ServiceWithOwnerReferences([]metav1.OwnerReference{ref}),
 
 		// Provider specific overrides. They go last so that they win.
 		ServiceWithAdditionalPorts([]corev1.ServicePort{

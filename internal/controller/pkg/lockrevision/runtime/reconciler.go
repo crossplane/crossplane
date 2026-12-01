@@ -55,13 +55,17 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/revision"
 	"github.com/crossplane/crossplane/v2/internal/initializer"
+	"github.com/crossplane/crossplane/v2/internal/ssa"
 )
 
 const (
 	timeout = 2 * time.Minute
 
-	// FieldOwner is the field manager runtimes are applied with.
-	FieldOwner = "pkg.crossplane.io/runtime"
+	// FieldOwner is the field manager the runtime controllers apply
+	// runtime objects with. Crossplane's other package manager uses
+	// another, so the first time we apply an object it created we take
+	// over every field it set.
+	FieldOwner = "pkg.crossplane.io/lock-revision-runtime"
 
 	// How often to check on a runtime whose pods we wait for. Nothing
 	// watches pods, so nothing tells us when they start or stop.
@@ -107,30 +111,49 @@ func (fn ApplyFn) Apply(ctx context.Context, o client.Object) error {
 
 // An APIApplier applies runtime objects with server-side apply, as FieldOwner.
 type APIApplier struct {
-	client client.Client
+	client   client.Client
+	upgrader ssa.ManagedFieldsUpgrader
+}
+
+// An APIApplierOption configures an APIApplier.
+type APIApplierOption func(a *APIApplier)
+
+// WithManagedFieldsUpgrader specifies how the APIApplier takes over the
+// fields of existing objects.
+func WithManagedFieldsUpgrader(u ssa.ManagedFieldsUpgrader) APIApplierOption {
+	return func(a *APIApplier) {
+		a.upgrader = u
+	}
 }
 
 // NewAPIApplier returns an Applier that applies runtime objects with
 // server-side apply.
-func NewAPIApplier(c client.Client) *APIApplier {
-	return &APIApplier{client: c}
+func NewAPIApplier(c client.Client, opts ...APIApplierOption) *APIApplier {
+	a := &APIApplier{client: c, upgrader: ssa.NewPatchingManagedFieldsUpgrader(c, ssa.ExactMatch(FieldOwner))}
+	for _, o := range opts {
+		o(a)
+	}
+	return a
 }
 
 // Apply the supplied object, and update it with the applied object. It first
-// demotes an existing object's controller to an owner. Server-side apply only
-// removes owner references the applier owns, and the API server rejects an
-// object with two controllers.
+// takes over the fields of an existing object, so applying can remove fields
+// another writer set, and demotes its controller to an owner. Server-side
+// apply only removes owner references the applier owns, and the API server
+// rejects an object with two controllers.
 func (a *APIApplier) Apply(ctx context.Context, o client.Object) error {
 	u, err := content.ToUnstructured(o)
 	if err != nil {
 		return errors.Wrapf(err, "cannot read %s %s", o.GetObjectKind().GroupVersionKind().Kind, o.GetName())
 	}
-	live := u.DeepCopy()
-	err = a.client.Get(ctx, types.NamespacedName{Namespace: u.GetNamespace(), Name: u.GetName()}, live)
+	live, err := apply.Get(ctx, a.client, u)
 	if resource.IgnoreNotFound(err) != nil {
 		return errors.Wrapf(err, "cannot get %s %s", u.GetKind(), u.GetName())
 	}
 	if err == nil {
+		if err := a.upgrader.Upgrade(ctx, live); err != nil {
+			return errors.Wrapf(err, "cannot take over the fields of %s %s", u.GetKind(), u.GetName())
+		}
 		if err := apply.Demote(ctx, a.client, live, metav1.GetControllerOf(o)); err != nil {
 			return err
 		}

@@ -145,50 +145,16 @@ func TestProviderReconcile(t *testing.T) {
 			want: want{err: cmpopts.AnyError},
 		},
 		"ApplyServiceWithoutSelector": {
-			reason: "The provider should control its Service and TLS Secrets. The Service should be applied without a selector, which the activation controller owns.",
+			reason: "The provider should control its Service and TLS Secrets. The Service should be applied without a selector, which activation applies with its own field manager.",
 			params: params{cluster: cluster{objects: []client.Object{
 				provider(),
 				revision,
 				defaultConfig,
-				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "provider-a",
-						ManagedFields: []metav1.ManagedFieldsEntry{{
-							Manager:  "pkg.crossplane.io/lock-revision",
-							FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:selector":{}}}`)},
-						}},
-					},
-					Spec: corev1.ServiceSpec{Selector: map[string]string{v1.LabelRevision: "provider-a-1"}},
-				},
 				rootCA,
 				secret("provider-a-tls-server", controlledByProvider),
 				secret("provider-a-tls-client", controlledByProvider),
 			}}},
 			want: want{writes: writes{Services: []*corev1.Service{service("provider-a", nil)}}},
-		},
-		"KeepSelectorThisManagerOwns": {
-			reason: "A selector the runtime controller's field manager owns, because the current package manager applied it, should be kept until activation takes it over.",
-			params: params{cluster: cluster{objects: []client.Object{
-				provider(),
-				revision,
-				defaultConfig,
-				&corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "provider-a",
-						ManagedFields: []metav1.ManagedFieldsEntry{{
-							Manager:  FieldOwner,
-							FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:selector":{}}}`)},
-						}},
-					},
-					Spec: corev1.ServiceSpec{Selector: map[string]string{v1.LabelRevision: "provider-a-1"}},
-				},
-				rootCA,
-				secret("provider-a-tls-server", controlledByProvider),
-				secret("provider-a-tls-client", controlledByProvider),
-			}}},
-			want: want{writes: writes{Services: []*corev1.Service{service("provider-a", map[string]string{v1.LabelRevision: "provider-a-1"})}}},
 		},
 		"ImageConfigRuntimeConfig": {
 			reason: "The provider's Service should use the runtime config an ImageConfig selects for its package, as its runtime does.",
@@ -228,14 +194,6 @@ func TestProviderReconcile(t *testing.T) {
 					ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "provider-a-tls-server", OwnerReferences: controlledByProvider},
 				}},
 			}},
-		},
-		"GetServiceError": {
-			reason: "We should return an error if we can't tell whether the provider's Service exists.",
-			params: params{cluster: cluster{
-				objects: []client.Object{provider(), revision, defaultConfig},
-				getErr:  map[string]error{"Service": errBoom},
-			}},
-			want: want{err: cmpopts.AnyError},
 		},
 		"ApplyServiceError": {
 			reason: "We should return an error if we can't apply the provider's Service.",
@@ -306,69 +264,6 @@ func TestProviderReconcile(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.want.writes, got, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nr.Reconcile(...): -want writes, +got writes:\n%s", tc.reason, diff)
-			}
-		})
-	}
-}
-
-func TestOwnsSelector(t *testing.T) {
-	type args struct {
-		svc     *corev1.Service
-		manager string
-	}
-
-	cases := map[string]struct {
-		reason string
-		args   args
-		want   bool
-	}{
-		"Owns": {
-			reason: "A manager whose managed fields include the selector owns it.",
-			args: args{
-				svc: &corev1.Service{ObjectMeta: metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{
-					{Manager: "someone-else", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:ports":{}}}`)}},
-					{Manager: FieldOwner, FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:ownerReferences":{}},"f:spec":{"f:ports":{},"f:selector":{}}}`)}},
-				}}},
-				manager: FieldOwner,
-			},
-			want: true,
-		},
-		"AnotherManagerOwns": {
-			reason: "A manager doesn't own a selector only another manager's managed fields include.",
-			args: args{
-				svc: &corev1.Service{ObjectMeta: metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{
-					{Manager: "pkg.crossplane.io/activation", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:selector":{}}}`)}},
-					{Manager: FieldOwner, FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:ports":{}}}`)}},
-				}}},
-				manager: FieldOwner,
-			},
-			want: false,
-		},
-		"NoFields": {
-			reason: "A managed fields entry without fields owns nothing.",
-			args: args{
-				svc:     &corev1.Service{ObjectMeta: metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{{Manager: FieldOwner}}}},
-				manager: FieldOwner,
-			},
-			want: false,
-		},
-		"InvalidFields": {
-			reason: "A managed fields entry that can't be parsed owns nothing.",
-			args: args{
-				svc: &corev1.Service{ObjectMeta: metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{
-					{Manager: FieldOwner, FieldsV1: &metav1.FieldsV1{Raw: []byte(`{`)}},
-				}}},
-				manager: FieldOwner,
-			},
-			want: false,
-		},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			got := ownsSelector(tc.args.svc, tc.args.manager)
-			if diff := cmp.Diff(tc.want, got); diff != "" {
-				t.Errorf("\n%s\nownsSelector(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}

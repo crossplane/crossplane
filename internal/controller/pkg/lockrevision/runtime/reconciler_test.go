@@ -36,6 +36,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1603,6 +1604,16 @@ func TestConfigName(t *testing.T) {
 	}
 }
 
+// A MockUpgrader takes over an object's fields.
+type MockUpgrader struct {
+	MockUpgrade func(ctx context.Context, obj client.Object) error
+}
+
+// Upgrade calls MockUpgrade.
+func (m *MockUpgrader) Upgrade(ctx context.Context, obj client.Object) error {
+	return m.MockUpgrade(ctx, obj)
+}
+
 func TestAPIApplierApply(t *testing.T) {
 	revision := metav1.OwnerReference{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision", Name: "rev-1", UID: "rev-uid", Controller: new(true)}
 	other := metav1.OwnerReference{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision", Name: "rev-0", UID: "rev-0-uid", Controller: new(true)}
@@ -1615,34 +1626,39 @@ func TestAPIApplierApply(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: []metav1.OwnerReference{revision}},
 		}
 	}
-	live := func(refs ...metav1.OwnerReference) *unstructured.Unstructured {
-		u := &unstructured.Unstructured{}
-		u.SetAPIVersion("v1")
-		u.SetKind("Service")
-		u.SetNamespace(namespace)
-		u.SetName("rev-1")
-		u.SetOwnerReferences(refs)
-		return u
+	live := func(refs ...metav1.OwnerReference) *corev1.Service {
+		return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: refs}}
 	}
 
 	// applied is what Apply sends: the desired object, as unstructured.
 	applied := func() *unstructured.Unstructured {
-		u := live(revision)
-		u.Object["spec"] = map[string]any{}
+		u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
+		u.SetAPIVersion("v1")
+		u.SetKind("Service")
+		u.SetNamespace(namespace)
+		u.SetName("rev-1")
+		u.SetOwnerReferences([]metav1.OwnerReference{revision})
 		return u
 	}
 
+	s := runtime.NewScheme()
+	if err := corev1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+
 	type args struct {
-		live   *unstructured.Unstructured
-		get    error
-		update error
-		patch  error
+		live    *corev1.Service
+		get     error
+		upgrade error
+		update  error
+		patch   error
 	}
 	type want struct {
-		err     error
-		updated client.Object
-		applied client.Object
-		opts    client.PatchOptions
+		err      error
+		upgraded client.Object
+		updated  client.Object
+		applied  client.Object
+		opts     client.PatchOptions
 	}
 	applyOpts := client.PatchOptions{FieldManager: FieldOwner, Force: new(true)}
 
@@ -1661,20 +1677,30 @@ func TestAPIApplierApply(t *testing.T) {
 			args:   args{get: errBoom},
 			want:   want{err: cmpopts.AnyError},
 		},
+		"TakeOver": {
+			reason: "An existing object's fields are taken over before applying, so applying can remove fields another writer set.",
+			args:   args{live: live(revision)},
+			want:   want{upgraded: live(revision), applied: applied(), opts: applyOpts},
+		},
+		"TakeOverError": {
+			reason: "We should return an error if we can't take over an existing object's fields.",
+			args:   args{live: live(revision), upgrade: errBoom},
+			want:   want{err: cmpopts.AnyError, upgraded: live(revision)},
+		},
 		"DemoteOtherController": {
 			reason: "Another controller is demoted to an owner before applying, so the object never has two controllers.",
 			args:   args{live: live(other)},
-			want:   want{updated: live(demoted), applied: applied(), opts: applyOpts},
+			want:   want{upgraded: live(other), updated: live(demoted), applied: applied(), opts: applyOpts},
 		},
 		"DemoteError": {
 			reason: "We should return an error if we can't demote another controller.",
 			args:   args{live: live(other), update: errBoom},
-			want:   want{err: cmpopts.AnyError, updated: live(demoted)},
+			want:   want{err: cmpopts.AnyError, upgraded: live(other), updated: live(demoted)},
 		},
 		"ApplyError": {
 			reason: "We should return an error if we can't apply the object.",
 			args:   args{live: live(revision), patch: errBoom},
-			want:   want{err: cmpopts.AnyError, applied: applied(), opts: applyOpts},
+			want:   want{err: cmpopts.AnyError, upgraded: live(revision), applied: applied(), opts: applyOpts},
 		},
 	}
 
@@ -1686,7 +1712,7 @@ func TestAPIApplierApply(t *testing.T) {
 					if tc.args.get != nil {
 						return tc.args.get
 					}
-					tc.args.live.DeepCopyInto(obj.(*unstructured.Unstructured))
+					tc.args.live.DeepCopyInto(obj.(*corev1.Service))
 					return nil
 				},
 				MockUpdate: func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
@@ -1698,9 +1724,14 @@ func TestAPIApplierApply(t *testing.T) {
 					got.opts.ApplyOptions(opts)
 					return tc.args.patch
 				},
+				MockScheme: func() *runtime.Scheme { return s },
 			}
+			u := &MockUpgrader{MockUpgrade: func(_ context.Context, obj client.Object) error {
+				got.upgraded = obj.DeepCopyObject().(client.Object)
+				return tc.args.upgrade
+			}}
 
-			got.err = NewAPIApplier(c).Apply(context.Background(), desired())
+			got.err = NewAPIApplier(c, WithManagedFieldsUpgrader(u)).Apply(context.Background(), desired())
 			if diff := cmp.Diff(tc.want, got, cmpopts.EquateErrors(), cmp.AllowUnexported(want{})); diff != "" {
 				t.Errorf("\n%s\na.Apply(...): -want, +got:\n%s", tc.reason, diff)
 			}

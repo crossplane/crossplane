@@ -18,7 +18,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -159,35 +158,16 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 		return reconcile.Result{}, err
 	}
 
-	// The builders build objects for a revision. These belong to the
-	// provider, so build them for a stand-in revision with the provider's
-	// name, then make the provider their controller.
-	rev := &v1.ProviderRevision{}
-	rev.SetName(p.GetName())
-	rev.SetLabels(map[string]string{v1.LabelParentPackage: p.GetName()})
-	owner := []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(p, v1.ProviderGroupVersionKind))}
-
-	svc := deployment.ProviderService(rev, rc, r.namespace)
-	svc.SetOwnerReferences(owner)
-	// The activation controller owns the selector. The current package
-	// manager applied it with this controller's field manager, so keep
-	// it until activation takes it over, or applying would remove it.
-	svc.Spec.Selector = nil
-	live := &corev1.Service{}
-	if err := r.client.Get(ctx, types.NamespacedName{Namespace: r.namespace, Name: svc.GetName()}, live); resource.IgnoreNotFound(err) != nil {
-		err = errors.Wrap(err, "cannot get provider Service")
-		r.record.Event(p, event.Warning(reasonRunShared, err))
-		return reconcile.Result{}, err
-	}
-	if ownsSelector(live, FieldOwner) {
-		svc.Spec.Selector = live.Spec.Selector
-	}
+	// The Service has no selector. Activation points it at the revision
+	// that serves, with its own field manager.
+	svc := deployment.ProviderPackageService(p, rc, r.namespace)
 	if err := r.apply.Apply(ctx, svc); err != nil {
 		err = errors.Wrap(err, "cannot apply provider Service")
 		r.record.Event(p, event.Warning(reasonRunShared, err))
 		return reconcile.Result{}, err
 	}
 
+	owner := []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(p, v1.ProviderGroupVersionKind))}
 	server := v1.GetSecretNameWithSuffix(p.GetName(), v1.TLSServerSecretNameSuffix)
 	clientSecret := v1.GetSecretNameWithSuffix(p.GetName(), v1.TLSClientSecretNameSuffix)
 	if err := initializer.NewTLSCertificateGenerator(r.namespace, initializer.RootCACertSecretName,
@@ -219,23 +199,4 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 		}
 	}
 	return reconcile.Result{}, nil
-}
-
-// ownsSelector returns true if the supplied field manager owns a Service's
-// selector.
-func ownsSelector(svc *corev1.Service, manager string) bool {
-	for _, mf := range svc.GetManagedFields() {
-		if mf.Manager != manager || mf.FieldsV1 == nil {
-			continue
-		}
-		fields := map[string]any{}
-		if err := json.Unmarshal(mf.FieldsV1.GetRawBytes(), &fields); err != nil {
-			continue
-		}
-		spec, _ := fields["f:spec"].(map[string]any)
-		if _, ok := spec["f:selector"]; ok {
-			return true
-		}
-	}
-	return false
 }

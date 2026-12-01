@@ -475,6 +475,90 @@ func TestProviderService(t *testing.T) {
 	}
 }
 
+func TestProviderPackageService(t *testing.T) {
+	p := &v1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName, UID: "provider-uid"}}
+
+	type args struct {
+		provider      *v1.Provider
+		runtimeConfig *v1beta1.DeploymentRuntimeConfig
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   *corev1.Service
+	}{
+		"NoRuntimeConfig": {
+			reason: "A provider's Service is named after it, controlled by it, and selects no pods.",
+			args:   args{provider: p},
+			want: &corev1.Service{
+				TypeMeta: metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Service"},
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      providerName,
+					Namespace: namespace,
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion:         "pkg.crossplane.io/v1",
+						Kind:               "Provider",
+						Name:               providerName,
+						UID:                "provider-uid",
+						Controller:         new(true),
+						BlockOwnerDeletion: new(true),
+					}},
+				},
+				Spec: corev1.ServiceSpec{
+					Ports: []corev1.ServicePort{{
+						Name:       WebhookPortName,
+						Port:       int32(revision.ServicePort),
+						TargetPort: intstr.FromString(WebhookPortName),
+						Protocol:   corev1.ProtocolTCP,
+					}},
+				},
+			},
+		},
+		"RuntimeConfigNamesService": {
+			reason: "A DeploymentRuntimeConfig's service template names a provider's Service and adds to its metadata.",
+			args: args{
+				provider: p,
+				runtimeConfig: &v1beta1.DeploymentRuntimeConfig{Spec: v1beta1.DeploymentRuntimeConfigSpec{ServiceTemplate: &v1beta1.ServiceTemplate{
+					Metadata: &v1beta1.ObjectMeta{Name: new("custom"), Labels: map[string]string{"k": "v"}},
+				}}},
+			},
+			want: &corev1.Service{
+				TypeMeta: metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "Service"},
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "custom",
+					Namespace: namespace,
+					Labels:    map[string]string{"k": "v"},
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion:         "pkg.crossplane.io/v1",
+						Kind:               "Provider",
+						Name:               providerName,
+						UID:                "provider-uid",
+						Controller:         new(true),
+						BlockOwnerDeletion: new(true),
+					}},
+				},
+				Spec: corev1.ServiceSpec{
+					Ports: []corev1.ServicePort{{
+						Name:       WebhookPortName,
+						Port:       int32(revision.ServicePort),
+						TargetPort: intstr.FromString(WebhookPortName),
+						Protocol:   corev1.ProtocolTCP,
+					}},
+				},
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := ProviderPackageService(tc.args.provider, tc.args.runtimeConfig, namespace)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("\n%s\nProviderPackageService(...): -want, +got:\n%s\n", tc.reason, diff)
+			}
+		})
+	}
+}
+
 func deploymentProvider(provider string, rev string, image string, overrides ...Override) *appsv1.Deployment {
 	d := &appsv1.Deployment{
 		TypeMeta: metav1.TypeMeta{
