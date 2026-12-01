@@ -23,10 +23,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"fmt"
 	"math/big"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -38,18 +36,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
-	xpkgfake "github.com/crossplane/crossplane-runtime/v2/pkg/xpkg/fake"
 
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
@@ -57,6 +51,7 @@ import (
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
 )
 
 var errBoom = errors.New("boom")
@@ -67,165 +62,255 @@ const (
 	digest    = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 )
 
-var deleted = metav1.NewTime(time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC))
-
-// A writeRecorder records the writes a client makes, and the objects whose
-// status it updates.
-type writeRecorder struct {
-	client.Client
-
-	// writes summarises each write as its verb, kind, and key.
-	writes []string
-
-	// objects are the objects written, as they were when they were
-	// written.
+// A cluster serves objects to a reconciler, and records what it writes.
+type cluster struct {
 	objects []client.Object
+	pods    []corev1.Pod
 
-	statusUpdated []client.Object
+	// deployment is the status the Deployment controller reports for
+	// every Deployment the reconciler applies.
+	deployment appsv1.DeploymentStatus
+
+	// Errors to return. getErr is keyed by the Go type name of the object
+	// to get, like ServiceAccount.
+	getErr    map[string]error
+	listErr   error
+	createErr error
+	updateErr error
+	deleteErr error
+	applyErr  error
+	statusErr error
 }
 
-func (r *writeRecorder) record(verb string, obj client.Object) {
-	kind := reflect.TypeOf(obj).Elem().Name()
-	if u, ok := obj.(*unstructured.Unstructured); ok {
-		kind = u.GetKind()
-	}
-	o, _ := obj.DeepCopyObject().(client.Object)
-	r.writes = append(r.writes, fmt.Sprintf("%s %s %s", verb, kind, client.ObjectKeyFromObject(obj)))
-	r.objects = append(r.objects, o)
-}
-
-func (r *writeRecorder) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
-	r.record("create", obj)
-	return r.Client.Create(ctx, obj, opts...)
-}
-
-func (r *writeRecorder) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
-	r.record("update", obj)
-	return r.Client.Update(ctx, obj, opts...)
-}
-
-func (r *writeRecorder) Patch(ctx context.Context, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
-	r.record("apply", obj)
-	return r.Client.Patch(ctx, obj, p, opts...)
-}
-
-func (r *writeRecorder) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
-	r.record("delete", obj)
-	return r.Client.Delete(ctx, obj, opts...)
-}
-
-func (r *writeRecorder) Status() client.SubResourceWriter {
-	return &statusRecorder{SubResourceWriter: r.Client.Status(), r: r}
-}
-
-type statusRecorder struct {
-	client.SubResourceWriter
-
-	r *writeRecorder
-}
-
-func (s *statusRecorder) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-	o, _ := obj.DeepCopyObject().(client.Object)
-	s.r.statusUpdated = append(s.r.statusUpdated, o)
-	return s.SubResourceWriter.Update(ctx, obj, opts...)
-}
-
-// NewMockGetObjectsFn returns a MockGetFn that gets the supplied objects by
-// key, and by type or GroupVersionKind. Getting any other object returns
-// NotFound.
-func NewMockGetObjectsFn(objs ...client.Object) test.MockGetFn {
-	return func(_ context.Context, key client.ObjectKey, obj client.Object) error {
-		for _, o := range objs {
-			if o.GetName() != key.Name || o.GetNamespace() != key.Namespace {
-				continue
-			}
-			if out, ok := obj.(*unstructured.Unstructured); ok {
-				u, ok := o.(*unstructured.Unstructured)
-				if !ok || u.GroupVersionKind() != out.GroupVersionKind() {
-					continue
-				}
-				u.DeepCopyInto(out)
-				return nil
-			}
-			if reflect.TypeOf(o) != reflect.TypeOf(obj) {
-				continue
-			}
-			reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(o.DeepCopyObject()).Elem())
-			return nil
-		}
-		return kerrors.NewNotFound(schema.GroupResource{}, key.Name)
-	}
-}
-
-// NewMockListPodsFn returns a MockListFn that lists the supplied pods that
-// match the list's namespace and label selector.
-func NewMockListPodsFn(pods ...corev1.Pod) test.MockListFn {
-	return func(_ context.Context, l client.ObjectList, opts ...client.ListOption) error {
-		lo := &client.ListOptions{}
-		lo.ApplyOptions(opts)
-		pl, _ := l.(*corev1.PodList)
-		for _, p := range pods {
-			if p.GetNamespace() != lo.Namespace {
-				continue
-			}
-			if lo.LabelSelector != nil && !lo.LabelSelector.Matches(labels.Set(p.GetLabels())) {
-				continue
-			}
-			pl.Items = append(pl.Items, p)
-		}
-		return nil
-	}
-}
-
-// NewMockApplyFn returns a MockPatchFn that applies an object, and returns
-// any Deployment with the supplied generation and status, as the API server
-// and the Deployment controller would.
-func NewMockApplyFn(generation int64, status appsv1.DeploymentStatus) test.MockPatchFn {
-	return func(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
-		u, _ := obj.(*unstructured.Unstructured)
-		if u.GetKind() != "Deployment" {
-			return nil
-		}
-		s, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&status)
-		if err != nil {
-			return err
-		}
-		u.Object["status"] = s
-		u.SetGeneration(generation)
-		return nil
-	}
+// writes the reconciler made. An applied Deployment is summarised, because the
+// deployment package builds it. Secrets omit their data, which holds generated
+// certificates.
+type writes struct {
+	Deployment     *runtimeDeployment
+	Services       []*corev1.Service
+	ServiceAccount *corev1.ServiceAccount
+	Secrets        []*corev1.Secret
+	Deleted        []client.Object
+	Status         client.Object
 }
 
 // A runtimeDeployment is what the runtime controller decides about a
 // runtime's Deployment. The deployment package builds the rest.
 type runtimeDeployment struct {
+	Name             string
 	Image            string
 	Replicas         *int32
 	ImagePullSecrets []corev1.LocalObjectReference
 	ServiceAccount   string
 }
 
-// appliedDeployment returns the runtime Deployment the recorder saw applied,
-// if any.
-func appliedDeployment(t *testing.T, r *writeRecorder) *runtimeDeployment {
-	t.Helper()
-	for i, o := range r.objects {
-		u, ok := o.(*unstructured.Unstructured)
-		if !ok || !strings.HasPrefix(r.writes[i], "apply Deployment ") {
-			continue
-		}
-		d := &appsv1.Deployment{}
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, d); err != nil {
-			t.Fatalf("cannot convert applied Deployment: %v", err)
-		}
-		return &runtimeDeployment{
-			Image:            d.Spec.Template.Spec.Containers[0].Image,
-			Replicas:         d.Spec.Replicas,
-			ImagePullSecrets: d.Spec.Template.Spec.ImagePullSecrets,
-			ServiceAccount:   d.Spec.Template.Spec.ServiceAccountName,
-		}
+func typeName(o any) string {
+	return reflect.TypeOf(o).Elem().Name()
+}
+
+func (c *cluster) client(w *writes) *test.MockClient {
+	return &test.MockClient{
+		MockGet: func(_ context.Context, key client.ObjectKey, obj client.Object) error {
+			if err := c.getErr[typeName(obj)]; err != nil {
+				return err
+			}
+			for _, o := range c.objects {
+				if reflect.TypeOf(o) != reflect.TypeOf(obj) || o.GetName() != key.Name || o.GetNamespace() != key.Namespace {
+					continue
+				}
+				reflect.ValueOf(obj).Elem().Set(reflect.ValueOf(o.DeepCopyObject()).Elem())
+				return nil
+			}
+			return kerrors.NewNotFound(schema.GroupResource{}, key.Name)
+		},
+		MockList: func(_ context.Context, l client.ObjectList, opts ...client.ListOption) error {
+			if c.listErr != nil {
+				return c.listErr
+			}
+			lo := &client.ListOptions{}
+			lo.ApplyOptions(opts)
+			switch l := l.(type) {
+			case *v1.ProviderRevisionList:
+				for _, o := range c.objects {
+					if r, ok := o.(*v1.ProviderRevision); ok && lo.LabelSelector.Matches(labels.Set(r.GetLabels())) {
+						l.Items = append(l.Items, *r)
+					}
+				}
+			case *extv1alpha1.ManagedResourceDefinitionList:
+				for _, o := range c.objects {
+					if m, ok := o.(*extv1alpha1.ManagedResourceDefinition); ok {
+						l.Items = append(l.Items, *m)
+					}
+				}
+			case *corev1.PodList:
+				for _, p := range c.pods {
+					if p.GetNamespace() == lo.Namespace && lo.LabelSelector.Matches(labels.Set(p.GetLabels())) {
+						l.Items = append(l.Items, p)
+					}
+				}
+			default:
+				return errors.Errorf("unexpected list %T", l)
+			}
+			return nil
+		},
+		MockCreate: func(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+			w.record(obj)
+			return c.createErr
+		},
+		MockUpdate: func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
+			w.record(obj)
+			return c.updateErr
+		},
+		MockDelete: func(_ context.Context, obj client.Object, _ ...client.DeleteOption) error {
+			w.Deleted = append(w.Deleted, obj.DeepCopyObject().(client.Object))
+			return c.deleteErr
+		},
+		MockStatusUpdate: func(_ context.Context, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+			w.Status = obj.DeepCopyObject().(client.Object)
+			return c.statusErr
+		},
 	}
-	return nil
+}
+
+// record a created or updated object.
+func (w *writes) record(obj client.Object) {
+	switch o := obj.(type) {
+	case *corev1.ServiceAccount:
+		w.ServiceAccount = o.DeepCopy()
+	case *corev1.Secret:
+		s := o.DeepCopy()
+		s.Data = nil
+		w.Secrets = append(w.Secrets, s)
+	}
+}
+
+// applier records the objects a reconciler applies, and reports the
+// cluster's Deployment status for any Deployment, as the API server and the
+// Deployment controller would.
+func (c *cluster) applier(w *writes) ApplyFn {
+	return func(_ context.Context, o client.Object) error {
+		switch o := o.(type) {
+		case *appsv1.Deployment:
+			w.Deployment = &runtimeDeployment{
+				Name:             o.GetName(),
+				Image:            o.Spec.Template.Spec.Containers[0].Image,
+				Replicas:         o.Spec.Replicas,
+				ImagePullSecrets: o.Spec.Template.Spec.ImagePullSecrets,
+				ServiceAccount:   o.Spec.Template.Spec.ServiceAccountName,
+			}
+			o.SetGeneration(1)
+			o.Status = c.deployment
+		case *corev1.Service:
+			w.Services = append(w.Services, o.DeepCopy())
+		}
+		return c.applyErr
+	}
+}
+
+type revisionModifier func(r v1.PackageRevisionWithRuntime)
+
+func withDesiredState(s v1.PackageRevisionDesiredState) revisionModifier {
+	return func(r v1.PackageRevisionWithRuntime) { r.GetPackageRevisionSpec().DesiredState = s }
+}
+
+func withDigest(d string) revisionModifier {
+	return func(r v1.PackageRevisionWithRuntime) {
+		meta.AddAnnotations(r, map[string]string{v1alpha1.AnnotationDigest: d})
+	}
+}
+
+func withPackage(pkg string) revisionModifier {
+	return func(r v1.PackageRevisionWithRuntime) { r.GetPackageRevisionSpec().Package = pkg }
+}
+
+func withResolvedPackage(pkg string) revisionModifier {
+	return func(r v1.PackageRevisionWithRuntime) { r.GetPackageRevisionStatus().ResolvedPackage = pkg }
+}
+
+func withCapabilities(cs ...string) revisionModifier {
+	return func(r v1.PackageRevisionWithRuntime) { r.GetPackageRevisionStatus().Capabilities = cs }
+}
+
+func withImageConfigRefs(refs ...v1.ImageConfigRef) revisionModifier {
+	return func(r v1.PackageRevisionWithRuntime) { r.GetPackageRevisionStatus().AppliedImageConfigRefs = refs }
+}
+
+func withRuntimeConfig(name string) revisionModifier {
+	return func(r v1.PackageRevisionWithRuntime) {
+		r.GetPackageRevisionRuntimeSpec().RuntimeConfigReference = &v1.RuntimeConfigReference{Name: name}
+	}
+}
+
+func withTLSSecretNames(server, client *string) revisionModifier {
+	return func(r v1.PackageRevisionWithRuntime) {
+		r.GetPackageRevisionRuntimeStatus().TLSServerSecretName = server
+		r.GetPackageRevisionRuntimeStatus().TLSClientSecretName = client
+	}
+}
+
+func withConditions(cs ...xpv2.Condition) revisionModifier {
+	return func(r v1.PackageRevisionWithRuntime) { r.SetConditions(cs...) }
+}
+
+func withEndpoint(e string) revisionModifier {
+	return func(r v1.PackageRevisionWithRuntime) { r.(*v1.FunctionRevision).Status.Endpoint = e }
+}
+
+// providerRevision returns an active revision of provider-a, pinned to a
+// digest, whose package the revision controller resolved.
+func providerRevision(mods ...revisionModifier) *v1.ProviderRevision {
+	r := &v1.ProviderRevision{
+		TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "rev-1",
+			UID:    "rev-uid",
+			Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
+		},
+	}
+	for _, m := range append([]revisionModifier{
+		withDesiredState(v1.PackageRevisionActive),
+		withDigest(digest),
+		withPackage("xpkg.example.io/org/provider-a:v1.0.0"),
+		withResolvedPackage("xpkg.example.io/org/provider-a:v1.0.0"),
+	}, mods...) {
+		m(r)
+	}
+	return r
+}
+
+// functionRevision returns an active revision of function-a, pinned to a
+// digest, whose package the revision controller resolved.
+func functionRevision(mods ...revisionModifier) *v1.FunctionRevision {
+	r := &v1.FunctionRevision{
+		TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "FunctionRevision"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "rev-1",
+			UID:    "rev-uid",
+			Labels: map[string]string{v1.LabelParentPackage: "function-a"},
+		},
+	}
+	for _, m := range append([]revisionModifier{
+		withDesiredState(v1.PackageRevisionActive),
+		withDigest(digest),
+		withPackage("xpkg.example.io/org/function-a:v1.0.0"),
+		withResolvedPackage("xpkg.example.io/org/function-a:v1.0.0"),
+	}, mods...) {
+		m(r)
+	}
+	return r
+}
+
+// controlledBy returns an owner reference that makes revision rev-1 the
+// controller.
+func controlledBy(kind string) []metav1.OwnerReference {
+	return []metav1.OwnerReference{{
+		APIVersion:         "pkg.crossplane.io/v1",
+		Kind:               kind,
+		Name:               "rev-1",
+		UID:                "rev-uid",
+		Controller:         new(true),
+		BlockOwnerDeletion: new(true),
+	}}
 }
 
 // newCA returns the PEM encoded key and certificate of a certificate
@@ -253,9 +338,15 @@ func newCA(t *testing.T) (key, cert []byte) {
 		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-func newProviderRevision() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }
+// A MockImageConfigStore returns the supplied runtime ImageConfig.
+type MockImageConfigStore struct {
+	MockRuntimeConfigFor func(ctx context.Context, image string) (string, *v1beta1.ImageRuntime, error)
+}
 
-func newFunctionRevision() v1.PackageRevisionWithRuntime { return &v1.FunctionRevision{} }
+// RuntimeConfigFor calls MockRuntimeConfigFor.
+func (m *MockImageConfigStore) RuntimeConfigFor(ctx context.Context, image string) (string, *v1beta1.ImageRuntime, error) {
+	return m.MockRuntimeConfigFor(ctx, image)
+}
 
 func TestReconcile(t *testing.T) {
 	caKey, caCert := newCA(t)
@@ -272,232 +363,147 @@ func TestReconcile(t *testing.T) {
 			Message: "Deployment does not have minimum availability.",
 		}},
 	}
+	defaultConfig := &v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	core := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}}
+	providerSA := &corev1.ServiceAccount{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: controlledBy("ProviderRevision")},
+	}
+	providerTLS := withTLSSecretNames(new("provider-a-tls-server"), new("provider-a-tls-client"))
+	providerPod := func(rev string, cs ...corev1.ContainerStatus) corev1.Pod {
+		return corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: namespace,
+				Name:      rev + "-abc",
+				Labels:    map[string]string{v1.LabelRevision: rev, v1.LabelProvider: "provider-a"},
+			},
+			Status: corev1.PodStatus{ContainerStatuses: cs},
+		}
+	}
+	running := corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}
+	waiting := corev1.ContainerStatus{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{}}}
+	mrd := func(state extv1alpha1.ManagedResourceDefinitionState) *extv1alpha1.ManagedResourceDefinition {
+		m := &extv1alpha1.ManagedResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org", OwnerReferences: controlledBy("ProviderRevision")}}
+		m.Spec.State = state
+		return m
+	}
+	controlledDeployment := func(kind string) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", UID: "deploy-uid", OwnerReferences: controlledBy(kind)}}
+	}
 
 	type params struct {
-		newRev func() v1.PackageRevisionWithRuntime
-		client *test.MockClient
-		pods   client.Reader
-		config xpkg.ConfigStore
+		newRev  func() v1.PackageRevisionWithRuntime
+		cluster cluster
+		config  ImageConfigStore
 	}
 	type want struct {
-		result         reconcile.Result
-		err            error
-		writes         []string
-		serviceAccount *corev1.ServiceAccount
-		deployment     *runtimeDeployment
-		statusUpdated  []client.Object
+		result reconcile.Result
+		err    error
+		writes writes
 	}
 
 	cases := map[string]struct {
 		reason string
-		skip   string
 		params params
 		want   want
 	}{
 		"RevisionNotFound": {
 			reason: "A revision that no longer exists needs nothing.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(),
-				},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 			},
-			want: want{},
 		},
 		"GetRevisionError": {
 			reason: "We should return an error if we can't get the revision.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: test.NewMockGetFn(errBoom),
-				},
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{getErr: map[string]error{"ProviderRevision": errBoom}},
 			},
-			want: want{
-				err: cmpopts.AnyError,
-			},
+			want: want{err: cmpopts.AnyError},
 		},
 		"Paused": {
 			reason: "A paused revision's runtime is left alone.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Annotations: map[string]string{meta.AnnotationKeyReconciliationPaused: "true"},
-						},
-					}),
-				},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(func(r v1.PackageRevisionWithRuntime) {
+					meta.AddAnnotations(r, map[string]string{meta.AnnotationKeyReconciliationPaused: "true"})
+				})}},
 			},
-			want: want{},
 		},
 		"Deleted": {
 			reason: "A deleted revision's runtime is left to garbage collection.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "rev-1",
-							UID:               "rev-uid",
-							DeletionTimestamp: &deleted,
-							Finalizers:        []string{"someone"},
-						},
-					}),
-				},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(func(r v1.PackageRevisionWithRuntime) {
+					r.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
+					r.SetFinalizers([]string{"someone"})
+				})}},
 			},
-			want: want{},
 		},
 		"ProviderHealthy": {
 			reason: "An active provider revision's runtime should run the digest the package manager pinned, at its resolved location, and be healthy once its Deployment is available. A runtime ImageConfig that no longer applies should be cleared.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState:       v1.PackageRevisionActive,
-								Package:            "xpkg.example.io/org/provider-a:v1.0.0",
-								PackagePullSecrets: []corev1.LocalObjectReference{{Name: "rev-pull"}},
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "mirror.example.io/org/provider-a:v1.0.0",
-								AppliedImageConfigRefs: []v1.ImageConfigRef{
-									{Name: "rewrite-ic", Reason: v1.ImageConfigReasonRewrite},
-									{Name: "stale-runtime-ic", Reason: v1.ImageConfigReasonRuntime},
-								},
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        NewMockApplyFn(1, available),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
-			},
-			want: want{
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{
+						providerRevision(
+							withResolvedPackage("mirror.example.io/org/provider-a:v1.0.0"),
+							withImageConfigRefs(
+								v1.ImageConfigRef{Name: "rewrite-ic", Reason: v1.ImageConfigReasonRewrite},
+								v1.ImageConfigRef{Name: "stale-runtime-ic", Reason: v1.ImageConfigReasonRuntime},
+							),
+						),
+						defaultConfig,
+						core,
 					},
-					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "rev-pull"}},
-				},
-				deployment: &runtimeDeployment{
-					Image:            "mirror.example.io/org/provider-a:v1.0.0@" + digest,
-					Replicas:         new(int32(1)),
-					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "rev-pull"}},
-					ServiceAccount:   "rev-1",
-				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState:       v1.PackageRevisionActive,
-							Package:            "xpkg.example.io/org/provider-a:v1.0.0",
-							PackagePullSecrets: []corev1.LocalObjectReference{{Name: "rev-pull"}},
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy(), v1.RuntimeActive()}},
-								ResolvedPackage:   "mirror.example.io/org/provider-a:v1.0.0",
-								AppliedImageConfigRefs: []v1.ImageConfigRef{
-									{Name: "rewrite-ic", Reason: v1.ImageConfigReasonRewrite},
-								},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
+					deployment: available,
 				},
 			},
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:           "rev-1",
+					Image:          "mirror.example.io/org/provider-a:v1.0.0@" + digest,
+					Replicas:       new(int32(1)),
+					ServiceAccount: "rev-1",
+				},
+				ServiceAccount: providerSA,
+				Status: providerRevision(
+					withResolvedPackage("mirror.example.io/org/provider-a:v1.0.0"),
+					withImageConfigRefs(v1.ImageConfigRef{Name: "rewrite-ic", Reason: v1.ImageConfigReasonRewrite}),
+					providerTLS,
+					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
+				),
+			}},
 		},
 		"RuntimeImageConfig": {
-			reason: "A runtime ImageConfig should choose the revision's DeploymentRuntimeConfig, and be recorded in place. A ServiceAccount the DeploymentRuntimeConfig names should be owned, not controlled, by the revision.",
+			reason: "A runtime ImageConfig should choose the revision's DeploymentRuntimeConfig, and be recorded. A ServiceAccount the DeploymentRuntimeConfig names should be owned, not controlled, by the revision.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{
-								PackageRevisionSpec: v1.PackageRevisionSpec{
-									DesiredState: v1.PackageRevisionActive,
-									Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-								},
-								PackageRevisionRuntimeSpec: v1.PackageRevisionRuntimeSpec{PackageRuntimeSpec: v1.PackageRuntimeSpec{
-									RuntimeConfigReference: &v1.RuntimeConfigReference{Name: "default"},
-								}},
-							},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-								AppliedImageConfigRefs: []v1.ImageConfigRef{
-									{Name: "old-runtime-ic", Reason: v1.ImageConfigReasonRuntime},
-									{Name: "rewrite-ic", Reason: v1.ImageConfigReasonRewrite},
-								},
-							}},
-						},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{
+						providerRevision(withRuntimeConfig("default")),
 						&v1beta1.DeploymentRuntimeConfig{
 							ObjectMeta: metav1.ObjectMeta{Name: "custom"},
 							Spec: v1beta1.DeploymentRuntimeConfigSpec{ServiceAccountTemplate: &v1beta1.ServiceAccountTemplate{
 								Metadata: &v1beta1.ObjectMeta{Name: new("shared-sa")},
 							}},
 						},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        NewMockApplyFn(1, available),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+						core,
+					},
+					deployment: available,
 				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("runtime-ic", &v1beta1.ImageRuntime{
-					ConfigReference: &v1beta1.RuntimeConfigReference{Name: "custom"},
-				}, nil)},
+				config: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+					return "runtime-ic", &v1beta1.ImageRuntime{ConfigReference: &v1beta1.RuntimeConfigReference{Name: "custom"}}, nil
+				}},
 			},
-			want: want{
-				writes: []string{
-					"create ServiceAccount crossplane-system/shared-sa",
-					"apply Deployment crossplane-system/rev-1",
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:           "rev-1",
+					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+					Replicas:       new(int32(1)),
+					ServiceAccount: "shared-sa",
 				},
-				serviceAccount: &corev1.ServiceAccount{
+				ServiceAccount: &corev1.ServiceAccount{
 					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
 					ObjectMeta: metav1.ObjectMeta{
 						Namespace: namespace,
@@ -510,1689 +516,621 @@ func TestReconcile(t *testing.T) {
 						}},
 					},
 				},
-				deployment: &runtimeDeployment{
-					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
-					Replicas:       new(int32(1)),
-					ServiceAccount: "shared-sa",
-				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{
-							PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							},
-							PackageRevisionRuntimeSpec: v1.PackageRevisionRuntimeSpec{PackageRuntimeSpec: v1.PackageRuntimeSpec{
-								RuntimeConfigReference: &v1.RuntimeConfigReference{Name: "default"},
-							}},
-						},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy(), v1.RuntimeActive()}},
-								ResolvedPackage:   "xpkg.example.io/org/provider-a:v1.0.0",
-								AppliedImageConfigRefs: []v1.ImageConfigRef{
-									{Name: "runtime-ic", Reason: v1.ImageConfigReasonRuntime},
-									{Name: "rewrite-ic", Reason: v1.ImageConfigReasonRewrite},
-								},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
-			},
+				Status: providerRevision(
+					withRuntimeConfig("default"),
+					withImageConfigRefs(v1.ImageConfigRef{Name: "runtime-ic", Reason: v1.ImageConfigReasonRuntime}),
+					providerTLS,
+					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
+				),
+			}},
 		},
-		"RuntimeImageConfigLookupError": {
-			reason: "An active revision's runtime is unhealthy if we can't tell which runtime ImageConfig applies to it.",
+		"RuntimeImageConfigError": {
+			reason: "An active revision's runtime is unhealthy if we can't look up the ImageConfig that chooses its runtime config.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-						}},
-						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-							ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, errBoom)},
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core}},
+				config: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+					return "", nil, errBoom
+				}},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-						}},
-						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-								v1.RuntimeUnhealthy().WithMessage("cannot look up the runtime ImageConfig for xpkg.example.io/org/provider-a:v1.0.0: boom"),
-							}},
-							ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-					},
-				},
+				writes: writes{Status: providerRevision(
+					providerTLS,
+					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot get runtime config: cannot look up the runtime ImageConfig for xpkg.example.io/org/provider-a:v1.0.0: boom")),
+				)},
 			},
 		},
 		"RuntimeConfigNotFound": {
 			reason: "An active revision's runtime is unhealthy if its DeploymentRuntimeConfig doesn't exist.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-						}},
-						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-							ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(), core}},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-						}},
-						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-								v1.RuntimeUnhealthy().WithMessage(`cannot get DeploymentRuntimeConfig default:  "default" not found`),
-							}},
-							ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-					},
-				},
+				writes: writes{Status: providerRevision(
+					providerTLS,
+					withConditions(v1.RuntimeUnhealthy().WithMessage(`cannot get runtime config: cannot get DeploymentRuntimeConfig default:  "default" not found`)),
+				)},
 			},
 		},
 		"WaitForResolvedPackage": {
-			reason: "An active revision's runtime should wait for the revision controller to resolve its package.",
+			reason: "We wait to run a revision's runtime until the revision controller resolves its package.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(withResolvedPackage("")), defaultConfig, core}},
 			},
-			want: want{
-				result: reconcile.Result{RequeueAfter: unhealthyWait},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnknownHealth().WithMessage("Waiting for the revision to resolve its package"),
-								}},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
-			},
+			want: want{writes: writes{Status: providerRevision(
+				withResolvedPackage(""),
+				providerTLS,
+				withConditions(v1.RuntimeUnknownHealth().WithMessage("Waiting for the revision to resolve its package")),
+			)}},
 		},
 		"WaitForDigest": {
-			reason: "An active revision's runtime should never run a tag. It should wait for the package manager to pin a digest, and leave any existing runtime alone.",
+			reason: "We never run a tag. We wait until the package manager pins the revision to a digest.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{
+					providerRevision(func(r v1.PackageRevisionWithRuntime) { r.SetAnnotations(nil) }),
+					defaultConfig,
+					core,
+				}},
+			},
+			want: want{writes: writes{Status: providerRevision(
+				func(r v1.PackageRevisionWithRuntime) { r.SetAnnotations(nil) },
+				providerTLS,
+				withConditions(v1.RuntimeUnknownHealth().WithMessage("Waiting for the package manager to pin the revision to a digest")),
+			)}},
+		},
+		"DigestReference": {
+			reason: "A revision whose package reference is a digest runs that digest.",
+			params: params{
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{
+						providerRevision(
+							func(r v1.PackageRevisionWithRuntime) { r.SetAnnotations(nil) },
+							withPackage("xpkg.example.io/org/provider-a@"+digest),
+							withResolvedPackage("xpkg.example.io/org/provider-a@"+digest),
+						),
+						defaultConfig,
+						core,
+					},
+					deployment: available,
 				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+			},
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:           "rev-1",
+					Image:          "xpkg.example.io/org/provider-a@" + digest,
+					Replicas:       new(int32(1)),
+					ServiceAccount: "rev-1",
+				},
+				ServiceAccount: providerSA,
+				Status: providerRevision(
+					func(r v1.PackageRevisionWithRuntime) { r.SetAnnotations(nil) },
+					withPackage("xpkg.example.io/org/provider-a@"+digest),
+					withResolvedPackage("xpkg.example.io/org/provider-a@"+digest),
+					providerTLS,
+					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
+				),
+			}},
+		},
+		"InvalidPackage": {
+			reason: "An active revision's runtime is unhealthy if we can't parse its package reference.",
+			params: params{
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(withPackage("not a reference")), defaultConfig, core}},
 			},
 			want: want{
-				result: reconcile.Result{RequeueAfter: unhealthyWait},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "rev-1",
-							UID:    "rev-uid",
-							Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnknownHealth().WithMessage("Waiting for the package manager to pin the revision to a digest"),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
+				err: cmpopts.AnyError,
+				writes: writes{Status: providerRevision(
+					withPackage("not a reference"),
+					providerTLS,
+					withConditions(v1.RuntimeUnhealthy().WithMessage(`cannot determine runtime image: cannot parse the revision's package: cannot parse package reference "not a reference": could not parse reference: not a reference`)),
+				)},
 			},
 		},
 		"TLSSecretNamesFromSpec": {
-			reason: "A revision that names its TLS Secrets should use those names.",
+			reason: "A revision whose spec names its TLS Secrets should use them.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-							},
-							Spec: v1.ProviderRevisionSpec{
-								PackageRevisionSpec: v1.PackageRevisionSpec{
-									DesiredState: v1.PackageRevisionActive,
-									Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-								},
-								PackageRevisionRuntimeSpec: v1.PackageRevisionRuntimeSpec{
-									TLSServerSecretName: new("server"),
-									TLSClientSecretName: new("client"),
-								},
-							},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
-			},
-			want: want{
-				result: reconcile.Result{RequeueAfter: unhealthyWait},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "rev-1",
-							UID:    "rev-uid",
-							Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-						},
-						Spec: v1.ProviderRevisionSpec{
-							PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							},
-							PackageRevisionRuntimeSpec: v1.PackageRevisionRuntimeSpec{
-								TLSServerSecretName: new("server"),
-								TLSClientSecretName: new("client"),
-							},
-						},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnknownHealth().WithMessage("Waiting for the revision to resolve its package"),
-								}},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("server"),
-								TLSClientSecretName: new("client"),
-							},
-						},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{
+						providerRevision(func(r v1.PackageRevisionWithRuntime) {
+							r.GetPackageRevisionRuntimeSpec().TLSServerSecretName = new("custom-server")
+							r.GetPackageRevisionRuntimeSpec().TLSClientSecretName = new("custom-client")
+						}),
+						defaultConfig,
+						core,
 					},
+					deployment: available,
 				},
 			},
-		},
-		"ProviderUnavailable": {
-			reason: "An active revision's runtime is unhealthy, and checked again later, while its Deployment is unavailable.",
-			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        NewMockApplyFn(1, unavailable),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
-			},
-			want: want{
-				result: reconcile.Result{RequeueAfter: unhealthyWait},
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
-					},
-				},
-				deployment: &runtimeDeployment{
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:           "rev-1",
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
 				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: Deployment does not have minimum availability."),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
+				ServiceAccount: providerSA,
+				Status: providerRevision(
+					func(r v1.PackageRevisionWithRuntime) {
+						r.GetPackageRevisionRuntimeSpec().TLSServerSecretName = new("custom-server")
+						r.GetPackageRevisionRuntimeSpec().TLSClientSecretName = new("custom-client")
 					},
+					withTLSSecretNames(new("custom-server"), new("custom-client")),
+					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
+				),
+			}},
+		},
+		"ProviderUnavailable": {
+			reason: "A runtime whose Deployment isn't available is unhealthy, and we check on it again.",
+			params: params{
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core}, deployment: unavailable},
+			},
+			want: want{
+				result: reconcile.Result{RequeueAfter: podWait},
+				writes: writes{
+					Deployment: &runtimeDeployment{
+						Name:           "rev-1",
+						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+						Replicas:       new(int32(1)),
+						ServiceAccount: "rev-1",
+					},
+					ServiceAccount: providerSA,
+					Status: providerRevision(
+						providerTLS,
+						withConditions(v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: Deployment does not have minimum availability.")),
+					),
 				},
 			},
 		},
 		"ProviderAvailableAtOldGeneration": {
-			reason: "A Deployment that was available before its latest change isn't known to be available now.",
+			reason: "A runtime whose Deployment the Deployment controller hasn't observed since we applied it isn't healthy yet.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        NewMockApplyFn(2, available),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{providerRevision(), defaultConfig, core},
+					deployment: appsv1.DeploymentStatus{
+						Conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue}},
+					},
 				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
 			want: want{
-				result: reconcile.Result{RequeueAfter: unhealthyWait},
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
+				result: reconcile.Result{RequeueAfter: podWait},
+				writes: writes{
+					Deployment: &runtimeDeployment{
+						Name:           "rev-1",
+						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+						Replicas:       new(int32(1)),
+						ServiceAccount: "rev-1",
 					},
-				},
-				deployment: &runtimeDeployment{
-					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
-					Replicas:       new(int32(1)),
-					ServiceAccount: "rev-1",
-				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: "),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
+					ServiceAccount: providerSA,
+					Status: providerRevision(
+						providerTLS,
+						withConditions(v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: ")),
+					),
 				},
 			},
 		},
 		"ProviderNoAvailableCondition": {
-			reason: "A Deployment without an Available condition isn't healthy yet.",
+			reason: "A runtime whose Deployment has no Available condition is unhealthy.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        NewMockApplyFn(1, appsv1.DeploymentStatus{}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core}},
 			},
 			want: want{
-				result: reconcile.Result{RequeueAfter: unhealthyWait},
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
+				result: reconcile.Result{RequeueAfter: podWait},
+				writes: writes{
+					Deployment: &runtimeDeployment{
+						Name:           "rev-1",
+						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+						Replicas:       new(int32(1)),
+						ServiceAccount: "rev-1",
 					},
-				},
-				deployment: &runtimeDeployment{
-					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
-					Replicas:       new(int32(1)),
-					ServiceAccount: "rev-1",
-				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 has no Available condition yet"),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
+					ServiceAccount: providerSA,
+					Status: providerRevision(
+						providerTLS,
+						withConditions(v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 has no Available condition yet")),
+					),
 				},
 			},
 		},
 		"ProviderStandby": {
 			reason: "A provider that can hand off safely, whose runtime's pods have all started, is on standby. Pods of other revisions don't count.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-								Capabilities:    []string{pkgmetav1.ProviderCapabilitySafeHandoff},
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        NewMockApplyFn(1, unavailable),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core},
+					pods:       []corev1.Pod{providerPod("rev-1", running), providerPod("rev-0", waiting)},
+					deployment: unavailable,
 				},
-				pods: &test.MockClient{
-					MockList: NewMockListPodsFn(
-						corev1.Pod{
-							ObjectMeta: metav1.ObjectMeta{
-								Namespace: namespace,
-								Name:      "rev-1-abc",
-								Labels:    map[string]string{v1.LabelRevision: "rev-1", v1.LabelProvider: "provider-a"},
-							},
-							Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
-								{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
-							}},
-						},
-						corev1.Pod{
-							ObjectMeta: metav1.ObjectMeta{
-								Namespace: namespace,
-								Name:      "rev-0-abc",
-								Labels:    map[string]string{v1.LabelRevision: "rev-0", v1.LabelProvider: "provider-a"},
-							},
-							Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
-								{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{}}},
-							}},
-						},
-					),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
 			want: want{
-				result: reconcile.Result{RequeueAfter: unhealthyWait},
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
+				result: reconcile.Result{RequeueAfter: podWait},
+				writes: writes{
+					Deployment: &runtimeDeployment{
+						Name:           "rev-1",
+						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+						Replicas:       new(int32(1)),
+						ServiceAccount: "rev-1",
 					},
-				},
-				deployment: &runtimeDeployment{
-					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
-					Replicas:       new(int32(1)),
-					ServiceAccount: "rev-1",
-				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over"),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-								Capabilities:    []string{pkgmetav1.ProviderCapabilitySafeHandoff},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
+					ServiceAccount: providerSA,
+					Status: providerRevision(
+						withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff),
+						providerTLS,
+						withConditions(v1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over")),
+					),
 				},
 			},
 		},
 		"ProviderStandbyPodsNotStarted": {
 			reason: "A provider that can hand off safely isn't on standby until all its runtime's containers have started.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-								Capabilities:    []string{pkgmetav1.ProviderCapabilitySafeHandoff},
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        NewMockApplyFn(1, unavailable),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core},
+					pods:       []corev1.Pod{providerPod("rev-1", running, waiting)},
+					deployment: unavailable,
 				},
-				pods: &test.MockClient{
-					MockList: NewMockListPodsFn(
-						corev1.Pod{
-							ObjectMeta: metav1.ObjectMeta{
-								Namespace: namespace,
-								Name:      "rev-1-abc",
-								Labels:    map[string]string{v1.LabelRevision: "rev-1", v1.LabelProvider: "provider-a"},
-							},
-							Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
-								{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
-								{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{}}},
-							}},
-						},
-					),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
 			want: want{
-				result: reconcile.Result{RequeueAfter: unhealthyWait},
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
+				result: reconcile.Result{RequeueAfter: podWait},
+				writes: writes{
+					Deployment: &runtimeDeployment{
+						Name:           "rev-1",
+						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+						Replicas:       new(int32(1)),
+						ServiceAccount: "rev-1",
 					},
+					ServiceAccount: providerSA,
+					Status: providerRevision(
+						withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff),
+						providerTLS,
+						withConditions(v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: Deployment does not have minimum availability.")),
+					),
 				},
-				deployment: &runtimeDeployment{
-					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
-					Replicas:       new(int32(1)),
-					ServiceAccount: "rev-1",
+			},
+		},
+		"ProviderStandbyListPodsError": {
+			reason: "We should return an error if we can't list a provider's pods to see whether it's on standby.",
+			params: params{
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core},
+					listErr:    errBoom,
+					deployment: unavailable,
 				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: Deployment does not have minimum availability."),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-								Capabilities:    []string{pkgmetav1.ProviderCapabilitySafeHandoff},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
+			},
+			want: want{
+				err: cmpopts.AnyError,
+				writes: writes{
+					Deployment: &runtimeDeployment{
+						Name:           "rev-1",
+						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+						Replicas:       new(int32(1)),
+						ServiceAccount: "rev-1",
 					},
+					ServiceAccount: providerSA,
+					Status: providerRevision(
+						withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff),
+						providerTLS,
+						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot determine whether runtime is on standby: cannot list runtime pods: boom")),
+					),
 				},
 			},
 		},
 		"ProviderAwaitingActivation": {
 			reason: "A safe-start provider whose MRDs are all inactive, and whose runtime has never been active, should be scaled to zero and healthy.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-								Capabilities:    []string{pkgmetav1.ProviderCapabilitySafeStart},
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockList: test.NewMockListFn(nil, func(l client.ObjectList) error {
-						l.(*extv1alpha1.ManagedResourceDefinitionList).Items = []extv1alpha1.ManagedResourceDefinition{
-							{
-								ObjectMeta: metav1.ObjectMeta{Name: "theirs.example.org", OwnerReferences: []metav1.OwnerReference{{UID: "other-uid", Controller: new(true)}}},
-								Spec:       extv1alpha1.ManagedResourceDefinitionSpec{State: extv1alpha1.ManagedResourceDefinitionActive},
-							},
-							{
-								ObjectMeta: metav1.ObjectMeta{Name: "things.example.org", OwnerReferences: []metav1.OwnerReference{{UID: "rev-uid", Controller: new(true)}}},
-								Spec:       extv1alpha1.ManagedResourceDefinitionSpec{State: extv1alpha1.ManagedResourceDefinitionInactive},
-							},
-						}
-						return nil
-					}),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        NewMockApplyFn(1, available),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeStart)), defaultConfig, core, mrd(extv1alpha1.ManagedResourceDefinitionInactive)},
+					deployment: available,
 				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
-			want: want{
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
-					},
-				},
-				deployment: &runtimeDeployment{
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:           "rev-1",
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(0)),
 					ServiceAccount: "rev-1",
 				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeHealthy(),
-									v1.RuntimeAwaitingActivation().WithMessage("Package runtime is scaled to zero; awaiting the first ManagedResourceDefinition to be activated"),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-								Capabilities:    []string{pkgmetav1.ProviderCapabilitySafeStart},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
-			},
+				ServiceAccount: providerSA,
+				Status: providerRevision(
+					withCapabilities(pkgmetav1.ProviderCapabilitySafeStart),
+					providerTLS,
+					withConditions(
+						v1.RuntimeHealthy(),
+						v1.RuntimeAwaitingActivation().WithMessage("Package runtime is scaled to zero; awaiting the first ManagedResourceDefinition to be activated"),
+					),
+				),
+			}},
 		},
 		"ProviderMRDActive": {
 			reason: "A safe-start provider runs once one of its MRDs is active.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-								Capabilities:    []string{pkgmetav1.ProviderCapabilitySafeStart},
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockList: test.NewMockListFn(nil, func(l client.ObjectList) error {
-						l.(*extv1alpha1.ManagedResourceDefinitionList).Items = []extv1alpha1.ManagedResourceDefinition{
-							{
-								ObjectMeta: metav1.ObjectMeta{Name: "inactive.example.org", OwnerReferences: []metav1.OwnerReference{{UID: "rev-uid", Controller: new(true)}}},
-								Spec:       extv1alpha1.ManagedResourceDefinitionSpec{State: extv1alpha1.ManagedResourceDefinitionInactive},
-							},
-							{
-								ObjectMeta: metav1.ObjectMeta{Name: "active.example.org", OwnerReferences: []metav1.OwnerReference{{UID: "rev-uid", Controller: new(true)}}},
-								Spec:       extv1alpha1.ManagedResourceDefinitionSpec{State: extv1alpha1.ManagedResourceDefinitionActive},
-							},
-						}
-						return nil
-					}),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        NewMockApplyFn(1, available),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeStart)), defaultConfig, core, mrd(extv1alpha1.ManagedResourceDefinitionActive)},
+					deployment: available,
 				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
-			want: want{
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
-					},
-				},
-				deployment: &runtimeDeployment{
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:           "rev-1",
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
 				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy(), v1.RuntimeActive()}},
-								ResolvedPackage:   "xpkg.example.io/org/provider-a:v1.0.0",
-								Capabilities:      []string{pkgmetav1.ProviderCapabilitySafeStart},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
-			},
+				ServiceAccount: providerSA,
+				Status: providerRevision(
+					withCapabilities(pkgmetav1.ProviderCapabilitySafeStart),
+					providerTLS,
+					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
+				),
+			}},
 		},
 		"ProviderWasActive": {
-			reason: "A safe-start provider whose runtime has been active stays scaled up, without checking its MRDs.",
+			reason: "A safe-start provider whose runtime was ever active keeps running, even if no MRD is active.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeActive()}},
-								ResolvedPackage:   "xpkg.example.io/org/provider-a:v1.0.0",
-								Capabilities:      []string{pkgmetav1.ProviderCapabilitySafeStart},
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockList:         test.NewMockListFn(errBoom),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        NewMockApplyFn(1, available),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
-			},
-			want: want{
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{
+						providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeStart), withConditions(v1.RuntimeActive())),
+						defaultConfig,
+						core,
+						mrd(extv1alpha1.ManagedResourceDefinitionInactive),
 					},
+					deployment: available,
 				},
-				deployment: &runtimeDeployment{
+			},
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:           "rev-1",
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
 				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy(), v1.RuntimeActive()}},
-								ResolvedPackage:   "xpkg.example.io/org/provider-a:v1.0.0",
-								Capabilities:      []string{pkgmetav1.ProviderCapabilitySafeStart},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
-			},
+				ServiceAccount: providerSA,
+				Status: providerRevision(
+					withCapabilities(pkgmetav1.ProviderCapabilitySafeStart),
+					providerTLS,
+					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
+				),
+			}},
 		},
 		"ListMRDsError": {
-			reason: "A safe-start provider's runtime is unhealthy if we can't tell whether its MRDs are active.",
+			reason: "We should return an error if we can't list MRDs to see whether a safe-start provider awaits activation.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-								Capabilities:    []string{pkgmetav1.ProviderCapabilitySafeStart},
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockList:         test.NewMockListFn(errBoom),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeStart)), defaultConfig, core},
+					listErr: errBoom,
 				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnhealthy().WithMessage("cannot list ManagedResourceDefinitions: boom"),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-								Capabilities:    []string{pkgmetav1.ProviderCapabilitySafeStart},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
+				writes: writes{Status: providerRevision(
+					withCapabilities(pkgmetav1.ProviderCapabilitySafeStart),
+					providerTLS,
+					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot determine whether runtime awaits activation: cannot list ManagedResourceDefinitions: boom")),
+				)},
 			},
 		},
 		"CoreServiceAccountError": {
-			reason: "An active revision's runtime is unhealthy if we can't read the pull secrets of Crossplane's ServiceAccount.",
+			reason: "We should return an error if we can't get Crossplane's ServiceAccount, whose pull secrets the runtime uses.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{providerRevision(), defaultConfig},
+					getErr:  map[string]error{"ServiceAccount": errBoom},
 				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnhealthy().WithMessage(`cannot get Crossplane's ServiceAccount:  "crossplane" not found`),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
+				writes: writes{Status: providerRevision(
+					providerTLS,
+					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot get Crossplane's ServiceAccount: boom")),
+				)},
 			},
 		},
 		"PullSecrets": {
-			reason: "A runtime's ServiceAccount should get Crossplane's pull secrets, and its Deployment the pull secret of the ImageConfig the revision controller applied.",
+			reason: "A runtime's ServiceAccount pulls with Crossplane's pull secrets, and its Deployment with the one an ImageConfig sets.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage:        "xpkg.example.io/org/provider-a:v1.0.0",
-								AppliedImageConfigRefs: []v1.ImageConfigRef{{Name: "pull-ic", Reason: v1.ImageConfigReasonSetPullSecret}},
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{
+						providerRevision(withImageConfigRefs(v1.ImageConfigRef{Name: "pull-ic", Reason: v1.ImageConfigReasonSetPullSecret})),
+						defaultConfig,
 						&corev1.ServiceAccount{
 							ObjectMeta:       metav1.ObjectMeta{Namespace: namespace, Name: coreSA},
 							ImagePullSecrets: []corev1.LocalObjectReference{{Name: "core-pull"}},
 						},
 						&v1beta1.ImageConfig{
 							ObjectMeta: metav1.ObjectMeta{Name: "pull-ic"},
-							Spec: v1beta1.ImageConfigSpec{Registry: &v1beta1.RegistryConfig{
-								Authentication: &v1beta1.RegistryAuthentication{PullSecretRef: corev1.LocalObjectReference{Name: "registry-pull"}},
-							}},
+							Spec: v1beta1.ImageConfigSpec{Registry: &v1beta1.RegistryConfig{Authentication: &v1beta1.RegistryAuthentication{
+								PullSecretRef: corev1.LocalObjectReference{Name: "ic-pull"},
+							}}},
 						},
-					),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        NewMockApplyFn(1, available),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
-			},
-			want: want{
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
 					},
-					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "core-pull"}},
+					deployment: available,
 				},
-				deployment: &runtimeDeployment{
+			},
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:             "rev-1",
 					Image:            "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:         new(int32(1)),
-					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "registry-pull"}},
+					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "ic-pull"}},
 					ServiceAccount:   "rev-1",
 				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus:      xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy(), v1.RuntimeActive()}},
-								ResolvedPackage:        "xpkg.example.io/org/provider-a:v1.0.0",
-								AppliedImageConfigRefs: []v1.ImageConfigRef{{Name: "pull-ic", Reason: v1.ImageConfigReasonSetPullSecret}},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
+				ServiceAccount: &corev1.ServiceAccount{
+					TypeMeta:         metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
+					ObjectMeta:       metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: controlledBy("ProviderRevision")},
+					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "core-pull"}},
 				},
-			},
+				Status: providerRevision(
+					withImageConfigRefs(v1.ImageConfigRef{Name: "pull-ic", Reason: v1.ImageConfigReasonSetPullSecret}),
+					providerTLS,
+					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
+				),
+			}},
 		},
 		"GetImageConfigError": {
-			reason: "An active revision's runtime is unhealthy if we can't read the ImageConfig that gives it a pull secret.",
+			reason: "We should return an error if we can't get the ImageConfig that sets a revision's pull secret.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage:        "xpkg.example.io/org/provider-a:v1.0.0",
-								AppliedImageConfigRefs: []v1.ImageConfigRef{{Name: "pull-ic", Reason: v1.ImageConfigReasonSetPullSecret}},
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{
+						providerRevision(withImageConfigRefs(v1.ImageConfigRef{Name: "pull-ic", Reason: v1.ImageConfigReasonSetPullSecret})),
+						defaultConfig,
+						core,
+					},
+					getErr: map[string]error{"ImageConfig": errBoom},
 				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnhealthy().WithMessage(`cannot get ImageConfig:  "pull-ic" not found`),
-								}},
-								ResolvedPackage:        "xpkg.example.io/org/provider-a:v1.0.0",
-								AppliedImageConfigRefs: []v1.ImageConfigRef{{Name: "pull-ic", Reason: v1.ImageConfigReasonSetPullSecret}},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
+				writes: writes{Status: providerRevision(
+					withImageConfigRefs(v1.ImageConfigRef{Name: "pull-ic", Reason: v1.ImageConfigReasonSetPullSecret}),
+					providerTLS,
+					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot get the pull secret ImageConfig sets: cannot get ImageConfig pull-ic: boom")),
+				)},
 			},
 		},
 		"UserManagedServiceAccount": {
-			reason: "We shouldn't apply a ServiceAccount the runtime's Deployment doesn't use, because its DeploymentRuntimeConfig names one a user manages.",
+			reason: "A runtime whose DeploymentRuntimeConfig sets the Deployment's ServiceAccount uses one a user manages, which we don't write.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-						},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{
+						providerRevision(withRuntimeConfig("custom")),
 						&v1beta1.DeploymentRuntimeConfig{
-							ObjectMeta: metav1.ObjectMeta{Name: "default"},
+							ObjectMeta: metav1.ObjectMeta{Name: "custom"},
 							Spec: v1beta1.DeploymentRuntimeConfigSpec{DeploymentTemplate: &v1beta1.DeploymentTemplate{
-								Spec: &appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ServiceAccountName: "user-sa"}}},
+								Spec: &appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ServiceAccountName: "users-sa"}}},
 							}},
 						},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockPatch:        NewMockApplyFn(1, available),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+						core,
+					},
+					deployment: available,
 				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
-			want: want{
-				writes: []string{
-					"apply Deployment crossplane-system/rev-1",
-				},
-				deployment: &runtimeDeployment{
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:           "rev-1",
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
-					ServiceAccount: "user-sa",
+					ServiceAccount: "users-sa",
 				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+				Status: providerRevision(
+					withRuntimeConfig("custom"),
+					providerTLS,
+					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
+				),
+			}},
+		},
+		"ExistingServiceAccount": {
+			reason: "A runtime's existing ServiceAccount keeps the labels and pull secrets other controllers add.",
+			params: params{
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{
+						providerRevision(),
+						defaultConfig,
+						&corev1.ServiceAccount{
+							ObjectMeta:       metav1.ObjectMeta{Namespace: namespace, Name: coreSA},
+							ImagePullSecrets: []corev1.LocalObjectReference{{Name: "core-pull"}},
 						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy(), v1.RuntimeActive()}},
-								ResolvedPackage:   "xpkg.example.io/org/provider-a:v1.0.0",
+						&corev1.ServiceAccount{
+							ObjectMeta: metav1.ObjectMeta{
+								Namespace:       namespace,
+								Name:            "rev-1",
+								Labels:          map[string]string{"someone": "else"},
+								OwnerReferences: controlledBy("ProviderRevision"),
 							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
+							ImagePullSecrets: []corev1.LocalObjectReference{{Name: "added-by-someone"}},
 						},
 					},
+					deployment: available,
 				},
 			},
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:           "rev-1",
+					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+					Replicas:       new(int32(1)),
+					ServiceAccount: "rev-1",
+				},
+				ServiceAccount: &corev1.ServiceAccount{
+					ObjectMeta: metav1.ObjectMeta{
+						Namespace:       namespace,
+						Name:            "rev-1",
+						Labels:          map[string]string{"someone": "else"},
+						OwnerReferences: controlledBy("ProviderRevision"),
+					},
+					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "added-by-someone"}, {Name: "core-pull"}},
+				},
+				Status: providerRevision(
+					providerTLS,
+					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
+				),
+			}},
 		},
 		"ApplyServiceAccountError": {
-			reason: "An active revision's runtime is unhealthy if we can't apply its ServiceAccount.",
+			reason: "We should return an error if we can't create a runtime's ServiceAccount.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockCreate:       test.NewMockCreateFn(errBoom),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core}, createErr: errBoom},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
-					},
-				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnhealthy().WithMessage("cannot create runtime ServiceAccount: boom"),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
+				writes: writes{
+					ServiceAccount: providerSA,
+					Status: providerRevision(
+						providerTLS,
+						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot apply runtime ServiceAccount: cannot create ServiceAccount: boom")),
+					),
 				},
 			},
 		},
 		"ApplyDeploymentError": {
-			reason: "An active revision's runtime is unhealthy if we can't apply its Deployment.",
+			reason: "We should return an error if we can't apply a runtime's Deployment.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        test.NewMockPatchFn(errBoom),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core}, applyErr: errBoom},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
+				writes: writes{
+					Deployment: &runtimeDeployment{
+						Name:           "rev-1",
+						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+						Replicas:       new(int32(1)),
+						ServiceAccount: "rev-1",
 					},
-				},
-				deployment: &runtimeDeployment{
-					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
-					Replicas:       new(int32(1)),
-					ServiceAccount: "rev-1",
-				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnhealthy().WithMessage("cannot apply runtime Deployment: boom"),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
-			},
-		},
-		"DemoteOtherController": {
-			reason: "A Deployment another revision controls should be demoted before we apply ours, so the API server accepts our controller reference.",
-			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-						&unstructured.Unstructured{Object: map[string]any{
-							"apiVersion": "apps/v1",
-							"kind":       "Deployment",
-							"metadata": map[string]any{
-								"namespace":       namespace,
-								"name":            "rev-1",
-								"ownerReferences": []any{map[string]any{"apiVersion": "pkg.crossplane.io/v1", "kind": "ProviderRevision", "name": "rev-0", "uid": "other-uid", "controller": true}},
-							},
-						}},
+					ServiceAccount: providerSA,
+					Status: providerRevision(
+						providerTLS,
+						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot apply runtime Deployment: boom")),
 					),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockUpdate:       test.NewMockUpdateFn(nil),
-					MockPatch:        NewMockApplyFn(1, available),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
-			},
-			want: want{
-				writes: []string{
-					"create ServiceAccount crossplane-system/rev-1",
-					"update Deployment crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
-					},
-				},
-				deployment: &runtimeDeployment{
-					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
-					Replicas:       new(int32(1)),
-					ServiceAccount: "rev-1",
-				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "provider-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy(), v1.RuntimeActive()}},
-								ResolvedPackage:   "xpkg.example.io/org/provider-a:v1.0.0",
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
 				},
 			},
 		},
 		"FunctionHealthy": {
 			reason: "An active function revision's runtime should have its own Service and TLS server certificate, record the endpoint to call it at, and run the digest the package manager pinned.",
 			params: params{
-				newRev: newFunctionRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.FunctionRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "FunctionRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "function-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.FunctionRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/function-a:v1.0.0",
-							}},
-							Status: v1.FunctionRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/function-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.FunctionRevision{} },
+				cluster: cluster{
+					objects: []client.Object{
+						functionRevision(),
+						defaultConfig,
+						core,
 						&corev1.Secret{
 							ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "crossplane-root-ca"},
 							Data:       map[string][]byte{corev1.TLSPrivateKeyKey: caKey, corev1.TLSCertKey: caCert},
@@ -2201,875 +1139,286 @@ func TestReconcile(t *testing.T) {
 							ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1-tls-server"},
 							Data:       map[string][]byte{corev1.TLSCertKey: []byte("cert")},
 						},
-					),
-					MockCreate:       test.NewMockCreateFn(nil),
-					MockPatch:        NewMockApplyFn(1, available),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
-			},
-			want: want{
-				writes: []string{
-					"apply Service crossplane-system/rev-1",
-					"create ServiceAccount crossplane-system/rev-1",
-					"apply Deployment crossplane-system/rev-1",
-				},
-				serviceAccount: &corev1.ServiceAccount{
-					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "FunctionRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
 					},
+					deployment: available,
 				},
-				deployment: &runtimeDeployment{
+			},
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:           "rev-1",
 					Image:          "xpkg.example.io/org/function-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
 				},
-				statusUpdated: []client.Object{
-					&v1.FunctionRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "FunctionRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "function-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.FunctionRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/function-a:v1.0.0",
-						}},
-						Status: v1.FunctionRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy(), v1.RuntimeActive()}},
-								ResolvedPackage:   "xpkg.example.io/org/function-a:v1.0.0",
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("rev-1-tls-server"),
-							},
-							Endpoint: "dns:///rev-1.crossplane-system:9443",
-						},
-					},
+				Services: []*corev1.Service{deployment.FunctionService(functionRevision(), defaultConfig, namespace)},
+				ServiceAccount: &corev1.ServiceAccount{
+					TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
+					ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: controlledBy("FunctionRevision")},
 				},
-			},
+				Status: functionRevision(
+					withTLSSecretNames(new("rev-1-tls-server"), nil),
+					withEndpoint("dns:///rev-1.crossplane-system:9443"),
+					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
+				),
+			}},
 		},
 		"FunctionApplyServiceError": {
-			reason: "An active function revision's runtime is unhealthy if we can't apply its Service.",
+			reason: "We should return an error if we can't apply a function revision's Service.",
 			params: params{
-				newRev: newFunctionRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.FunctionRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "FunctionRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "function-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.FunctionRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/function-a:v1.0.0",
-							}},
-							Status: v1.FunctionRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/function-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-					),
-					MockPatch:        test.NewMockPatchFn(errBoom),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.FunctionRevision{} },
+				cluster: cluster{objects: []client.Object{functionRevision(), defaultConfig, core}, applyErr: errBoom},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: []string{
-					"apply Service crossplane-system/rev-1",
-				},
-				statusUpdated: []client.Object{
-					&v1.FunctionRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "FunctionRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "function-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.FunctionRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/function-a:v1.0.0",
-						}},
-						Status: v1.FunctionRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnhealthy().WithMessage("cannot apply function Service: boom"),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/function-a:v1.0.0",
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("rev-1-tls-server"),
-							},
-						},
-					},
+				writes: writes{
+					Services: []*corev1.Service{deployment.FunctionService(functionRevision(), defaultConfig, namespace)},
+					Status: functionRevision(
+						withTLSSecretNames(new("rev-1-tls-server"), nil),
+						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot apply function Service: boom")),
+					),
 				},
 			},
 		},
 		"FunctionTLSError": {
-			reason: "An active function revision's runtime is unhealthy if we can't generate its TLS server certificate.",
+			reason: "We should return an error if we can't generate a function revision's TLS server certificate.",
 			params: params{
-				newRev: newFunctionRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.FunctionRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "FunctionRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								UID:         "rev-uid",
-								Labels:      map[string]string{v1.LabelParentPackage: "function-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-							},
-							Spec: v1.FunctionRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-								Package:      "xpkg.example.io/org/function-a:v1.0.0",
-							}},
-							Status: v1.FunctionRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ResolvedPackage: "xpkg.example.io/org/function-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}},
-						&corev1.Secret{
-							ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "crossplane-root-ca"},
-							Data:       map[string][]byte{corev1.TLSPrivateKeyKey: []byte("not a key"), corev1.TLSCertKey: caCert},
-						},
-					),
-					MockPatch:        NewMockApplyFn(1, available),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.FunctionRevision{} },
+				cluster: cluster{objects: []client.Object{functionRevision(), defaultConfig, core}, getErr: map[string]error{"Secret": errBoom}},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: []string{
-					"apply Service crossplane-system/rev-1",
-				},
-				statusUpdated: []client.Object{
-					&v1.FunctionRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "FunctionRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							UID:         "rev-uid",
-							Labels:      map[string]string{v1.LabelParentPackage: "function-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.FunctionRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/function-a:v1.0.0",
-						}},
-						Status: v1.FunctionRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnhealthy().WithMessage("cannot generate TLS certificates for rev-1: cannot load or generate certificate signer: cannot decode key"),
-								}},
-								ResolvedPackage: "xpkg.example.io/org/function-a:v1.0.0",
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("rev-1-tls-server"),
-							},
-							Endpoint: "dns:///rev-1.crossplane-system:9443",
-						},
-					},
+				writes: writes{
+					Services: []*corev1.Service{deployment.FunctionService(functionRevision(), defaultConfig, namespace)},
+					Status: functionRevision(
+						withTLSSecretNames(new("rev-1-tls-server"), nil),
+						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot generate function TLS certificates: cannot load or generate certificate signer: cannot get TLS secret: crossplane-root-ca: boom")),
+					),
 				},
 			},
 		},
 		"InactiveStopped": {
 			reason: "An inactive revision's runtime has stopped once its Deployment and its pods are gone. Pods of other revisions don't count.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionInactive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy()}},
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				pods: &test.MockClient{
-					MockList: NewMockListPodsFn(corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-2-abc",
-						Labels:    map[string]string{v1.LabelRevision: "rev-2", v1.LabelProvider: "provider-a"},
-					}}),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
-			},
-			want: want{
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "rev-1",
-							UID:    "rev-uid",
-							Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionInactive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"),
-								}},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{providerRevision(withDesiredState(v1.PackageRevisionInactive), withConditions(v1.RuntimeHealthy())), defaultConfig},
+					pods:    []corev1.Pod{providerPod("rev-2", running)},
 				},
 			},
+			want: want{writes: writes{Status: providerRevision(
+				withDesiredState(v1.PackageRevisionInactive),
+				providerTLS,
+				withConditions(v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped")),
+			)}},
 		},
 		"InactiveDeletesDeployment": {
 			reason: "An inactive revision's runtime should delete the Deployment it controls, and not report it stopped until the Deployment is gone.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionInactive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy()}},
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-							Namespace:       namespace,
-							Name:            "rev-1",
-							OwnerReferences: []metav1.OwnerReference{{UID: "rev-uid", Controller: new(true)}},
-						}},
-					),
-					MockDelete:       test.NewMockDeleteFn(nil),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{
+					providerRevision(withDesiredState(v1.PackageRevisionInactive)),
+					defaultConfig,
+					controlledDeployment("ProviderRevision"),
+				}},
 			},
 			want: want{
-				// It checks again until the runtime has stopped.
-				result: reconcile.Result{RequeueAfter: unhealthyWait},
-				writes: []string{
-					"delete Deployment crossplane-system/rev-1",
-				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "rev-1",
-							UID:    "rev-uid",
-							Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionInactive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy()}},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
+				result: reconcile.Result{RequeueAfter: podWait},
+				writes: writes{
+					Deleted: []client.Object{controlledDeployment("ProviderRevision")},
+					Status: providerRevision(
+						withDesiredState(v1.PackageRevisionInactive),
+						providerTLS,
+					),
 				},
 			},
 		},
 		"InactivePodsRemain": {
-			reason: "An inactive revision's runtime hasn't stopped while its pods remain, even once its Deployment is gone. Nothing watches pods, so we should check again later.",
+			reason: "An inactive revision's runtime hasn't stopped while its pods remain.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionInactive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy()}},
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{providerRevision(withDesiredState(v1.PackageRevisionInactive)), defaultConfig},
+					pods:    []corev1.Pod{providerPod("rev-1", running)},
 				},
-				pods: &test.MockClient{
-					MockList: NewMockListPodsFn(corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1-abc",
-						Labels:    map[string]string{v1.LabelRevision: "rev-1", v1.LabelProvider: "provider-a"},
-					}}),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
 			want: want{
-				result: reconcile.Result{RequeueAfter: unhealthyWait},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "rev-1",
-							UID:    "rev-uid",
-							Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionInactive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy()}},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
+				result: reconcile.Result{RequeueAfter: podWait},
+				writes: writes{Status: providerRevision(
+					withDesiredState(v1.PackageRevisionInactive),
+					providerTLS,
+				)},
 			},
 		},
 		"InactiveDeploymentNotControlled": {
-			reason: "An inactive revision's runtime shouldn't delete a Deployment it doesn't control, for example one another revision took over.",
+			reason: "An inactive revision's runtime leaves a Deployment it doesn't control alone.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionInactive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-							Namespace:       namespace,
-							Name:            "rev-1",
-							OwnerReferences: []metav1.OwnerReference{{UID: "rev-uid", Controller: new(false)}, {UID: "other-uid", Controller: new(true)}},
-						}},
-					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				pods: &test.MockClient{
-					MockList: NewMockListPodsFn(),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{
+					providerRevision(withDesiredState(v1.PackageRevisionInactive)),
+					defaultConfig,
+					&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1"}},
+				}},
 			},
-			want: want{
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "rev-1",
-							UID:    "rev-uid",
-							Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionInactive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"),
-								}},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
-			},
+			want: want{writes: writes{Status: providerRevision(
+				withDesiredState(v1.PackageRevisionInactive),
+				providerTLS,
+				withConditions(v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped")),
+			)}},
 		},
 		"InactiveRuntimeConfigMissing": {
-			reason: "An inactive revision's runtime should stop even if its DeploymentRuntimeConfig is gone.",
+			reason: "An inactive revision's runtime stops even if its DeploymentRuntimeConfig is gone, by looking for its objects by their default names.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-							},
-							Spec: v1.ProviderRevisionSpec{
-								PackageRevisionSpec: v1.PackageRevisionSpec{
-									DesiredState: v1.PackageRevisionInactive,
-									Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-								},
-								PackageRevisionRuntimeSpec: v1.PackageRevisionRuntimeSpec{PackageRuntimeSpec: v1.PackageRuntimeSpec{
-									RuntimeConfigReference: &v1.RuntimeConfigReference{Name: "deleted"},
-								}},
-							},
-						},
-						&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-							Namespace:       namespace,
-							Name:            "rev-1",
-							OwnerReferences: []metav1.OwnerReference{{UID: "rev-uid", Controller: new(true)}},
-						}},
-					),
-					MockDelete:       test.NewMockDeleteFn(nil),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{
+					providerRevision(withDesiredState(v1.PackageRevisionInactive), withRuntimeConfig("gone")),
+					controlledDeployment("ProviderRevision"),
+				}},
 			},
 			want: want{
-				// It checks again until the runtime has stopped.
-				result: reconcile.Result{RequeueAfter: unhealthyWait},
-				writes: []string{
-					"delete Deployment crossplane-system/rev-1",
-				},
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "rev-1",
-							UID:    "rev-uid",
-							Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-						},
-						Spec: v1.ProviderRevisionSpec{
-							PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionInactive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							},
-							PackageRevisionRuntimeSpec: v1.PackageRevisionRuntimeSpec{PackageRuntimeSpec: v1.PackageRuntimeSpec{
-								RuntimeConfigReference: &v1.RuntimeConfigReference{Name: "deleted"},
-							}},
-						},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
-			},
-		},
-		"InactiveRuntimeConfigLookupError": {
-			reason: "An inactive revision should report its runtime stopped even if we cannot tell which runtime ImageConfig applies to it.",
-			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionInactive,
-								Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-							}},
-						},
+				result: reconcile.Result{RequeueAfter: podWait},
+				writes: writes{
+					Deleted: []client.Object{controlledDeployment("ProviderRevision")},
+					Status: providerRevision(
+						withDesiredState(v1.PackageRevisionInactive),
+						withRuntimeConfig("gone"),
+						providerTLS,
 					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				pods: &test.MockClient{
-					MockList: NewMockListPodsFn(),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, errBoom)},
-			},
-			want: want{
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "rev-1",
-							UID:    "rev-uid",
-							Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionInactive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"),
-								}},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
 				},
 			},
 		},
 		"InactiveFunctionDeletesServiceAndSecret": {
-			reason: "An inactive function revision's runtime should delete its own Service and TLS Secret too.",
+			reason: "An inactive function revision's runtime deletes its own Service and TLS Secret too.",
 			params: params{
-				newRev: newFunctionRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.FunctionRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "FunctionRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "function-a"},
-							},
-							Spec: v1.FunctionRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionInactive,
-								Package:      "xpkg.example.io/org/function-a:v1.0.0",
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&corev1.Service{ObjectMeta: metav1.ObjectMeta{
-							Namespace:       namespace,
-							Name:            "rev-1",
-							OwnerReferences: []metav1.OwnerReference{{UID: "rev-uid", Controller: new(true)}},
-						}},
-						&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-							Namespace:       namespace,
-							Name:            "rev-1-tls-server",
-							OwnerReferences: []metav1.OwnerReference{{UID: "rev-uid", Controller: new(true)}},
-						}},
-					),
-					MockDelete:       test.NewMockDeleteFn(nil),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.FunctionRevision{} },
+				cluster: cluster{objects: []client.Object{
+					functionRevision(withDesiredState(v1.PackageRevisionInactive)),
+					defaultConfig,
+					&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: controlledBy("FunctionRevision")}},
+					&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1-tls-server", OwnerReferences: controlledBy("FunctionRevision")}},
+				}},
 			},
 			want: want{
-				// It checks again until the runtime has stopped.
-				result: reconcile.Result{RequeueAfter: unhealthyWait},
-				writes: []string{
-					"delete Service crossplane-system/rev-1",
-					"delete Secret crossplane-system/rev-1-tls-server",
-				},
-				statusUpdated: []client.Object{
-					&v1.FunctionRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "FunctionRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "rev-1",
-							UID:    "rev-uid",
-							Labels: map[string]string{v1.LabelParentPackage: "function-a"},
-						},
-						Spec: v1.FunctionRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionInactive,
-							Package:      "xpkg.example.io/org/function-a:v1.0.0",
-						}},
-						Status: v1.FunctionRevisionStatus{
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("rev-1-tls-server"),
-							},
-						},
+				result: reconcile.Result{RequeueAfter: podWait},
+				writes: writes{
+					Deleted: []client.Object{
+						&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: controlledBy("FunctionRevision")}},
+						&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1-tls-server", OwnerReferences: controlledBy("FunctionRevision")}},
 					},
+					Status: functionRevision(
+						withDesiredState(v1.PackageRevisionInactive),
+						withTLSSecretNames(new("rev-1-tls-server"), nil),
+					),
 				},
 			},
 		},
 		"InactiveGetDeploymentError": {
-			reason: "We should return an error if we can't tell whether an inactive revision's Deployment exists.",
+			reason: "We should return an error if we can't get an inactive revision's Deployment.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-						if _, ok := obj.(*appsv1.Deployment); ok {
-							return errBoom
-						}
-						return NewMockGetObjectsFn(
-							&v1.ProviderRevision{
-								TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-								ObjectMeta: metav1.ObjectMeta{
-									Name:   "rev-1",
-									UID:    "rev-uid",
-									Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-								},
-								Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-									DesiredState: v1.PackageRevisionInactive,
-								}},
-							},
-							&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						)(ctx, key, obj)
-					},
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{providerRevision(withDesiredState(v1.PackageRevisionInactive)), defaultConfig},
+					getErr:  map[string]error{"Deployment": errBoom},
 				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
 			want: want{
 				err: cmpopts.AnyError,
+				writes: writes{Status: providerRevision(
+					withDesiredState(v1.PackageRevisionInactive),
+					providerTLS,
+					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot stop runtime: cannot get Deployment rev-1: boom")),
+				)},
 			},
 		},
 		"InactiveDeleteError": {
 			reason: "We should return an error if we can't delete an inactive revision's Deployment.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionInactive,
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-						&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-							Namespace:       namespace,
-							Name:            "rev-1",
-							OwnerReferences: []metav1.OwnerReference{{UID: "rev-uid", Controller: new(true)}},
-						}},
-					),
-					MockDelete: test.NewMockDeleteFn(errBoom),
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects:   []client.Object{providerRevision(withDesiredState(v1.PackageRevisionInactive)), defaultConfig, controlledDeployment("ProviderRevision")},
+					deleteErr: errBoom,
 				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: []string{
-					"delete Deployment crossplane-system/rev-1",
+				writes: writes{
+					Deleted: []client.Object{controlledDeployment("ProviderRevision")},
+					Status: providerRevision(
+						withDesiredState(v1.PackageRevisionInactive),
+						providerTLS,
+						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot stop runtime: cannot delete Deployment rev-1: boom")),
+					),
 				},
 			},
 		},
 		"InactiveListPodsError": {
-			reason: "We should return an error if we can't tell whether an inactive revision's pods are gone.",
+			reason: "We should return an error if we can't list an inactive revision's pods.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionInactive,
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-					),
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{providerRevision(withDesiredState(v1.PackageRevisionInactive)), defaultConfig},
+					listErr: errBoom,
 				},
-				pods: &test.MockClient{
-					MockList: test.NewMockListFn(errBoom),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 			},
 			want: want{
 				err: cmpopts.AnyError,
+				writes: writes{Status: providerRevision(
+					withDesiredState(v1.PackageRevisionInactive),
+					providerTLS,
+					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot stop runtime: cannot list runtime pods: boom")),
+				)},
 			},
 		},
-		"StatusUpdateNotFound": {
-			reason: "A revision deleted while we reconciled it isn't an error.",
+		"StatusError": {
+			reason: "We should return an error if we can't write the revision's status.",
 			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionInactive,
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(kerrors.NewNotFound(schema.GroupResource{}, "rev-1")),
-				},
-				pods: &test.MockClient{
-					MockList: NewMockListPodsFn(),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
-			},
-			want: want{
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "rev-1",
-							UID:    "rev-uid",
-							Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionInactive,
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"),
-								}},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
-			},
-		},
-		"StatusUpdateError": {
-			reason: "We should return an error if we can't update the revision's status.",
-			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(
-						&v1.ProviderRevision{
-							TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   "rev-1",
-								UID:    "rev-uid",
-								Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-							},
-							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-								DesiredState: v1.PackageRevisionActive,
-							}},
-						},
-						&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
-					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(errBoom),
-				},
-				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(withDesiredState(v1.PackageRevisionInactive)), defaultConfig}, statusErr: errBoom},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				statusUpdated: []client.Object{
-					&v1.ProviderRevision{
-						TypeMeta: metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "rev-1",
-							UID:    "rev-uid",
-							Labels: map[string]string{v1.LabelParentPackage: "provider-a"},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-						}},
-						Status: v1.ProviderRevisionStatus{
-							PackageRevisionStatus: v1.PackageRevisionStatus{
-								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1.RuntimeUnknownHealth().WithMessage("Waiting for the revision to resolve its package"),
-								}},
-							},
-							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-								TLSServerSecretName: new("provider-a-tls-server"),
-								TLSClientSecretName: new("provider-a-tls-client"),
-							},
-						},
-					},
-				},
+				writes: writes{Status: providerRevision(
+					withDesiredState(v1.PackageRevisionInactive),
+					providerTLS,
+					withConditions(v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped")),
+				)},
 			},
 		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if tc.skip != "" {
-				t.Skip(tc.skip)
+			got := writes{}
+			c := tc.params.cluster.client(&got)
+			config := tc.params.config
+			if config == nil {
+				config = NopImageConfigStore{}
 			}
-			c := &writeRecorder{Client: tc.params.client}
-			r := NewReconciler(c, tc.params.pods, tc.params.config, namespace, coreSA, tc.params.newRev, logging.NewNopLogger())
+			r := NewReconciler(c, tc.params.newRev,
+				WithPodReader(c),
+				WithImageConfigStore(config),
+				WithApplier(tc.params.cluster.applier(&got)),
+				WithNamespace(namespace),
+				WithServiceAccount(coreSA),
+			)
 
-			got, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "rev-1"}})
+			result, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "rev-1"}})
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nr.Reconcile(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
-			if diff := cmp.Diff(tc.want.result, got); diff != "" {
+			if diff := cmp.Diff(tc.want.result, result); diff != "" {
 				t.Errorf("\n%s\nr.Reconcile(...): -want result, +got result:\n%s", tc.reason, diff)
 			}
-			if diff := cmp.Diff(tc.want.writes, c.writes, cmpopts.EquateEmpty()); diff != "" {
+			if diff := cmp.Diff(tc.want.writes, got, cmpopts.EquateEmpty(), test.EquateConditions()); diff != "" {
 				t.Errorf("\n%s\nr.Reconcile(...): -want writes, +got writes:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.want.serviceAccount, writtenServiceAccount(c.objects)); diff != "" {
-				t.Errorf("\n%s\nr.Reconcile(...): -want runtime ServiceAccount, +got runtime ServiceAccount:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.want.deployment, appliedDeployment(t, c)); diff != "" {
-				t.Errorf("\n%s\nr.Reconcile(...): -want runtime Deployment, +got runtime Deployment:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.want.statusUpdated, c.statusUpdated, cmpopts.EquateEmpty(), test.EquateConditions()); diff != "" {
-				t.Errorf("\n%s\nr.Reconcile(...): -want status updated, +got status updated:\n%s", tc.reason, diff)
 			}
 		})
 	}
 }
 
-// writtenServiceAccount returns the last ServiceAccount the recorder saw
-// written, if any.
-func writtenServiceAccount(objs []client.Object) *corev1.ServiceAccount {
-	var sa *corev1.ServiceAccount
-	for _, o := range objs {
-		if s, ok := o.(*corev1.ServiceAccount); ok {
-			sa = s
-		}
-	}
-	return sa
-}
-
 func TestImage(t *testing.T) {
 	type args struct {
-		rev v1.PackageRevisionWithRuntime
+		rev    v1.PackageRevisionWithRuntime
+		digest string
 	}
 	type want struct {
 		image string
@@ -3082,577 +1431,41 @@ func TestImage(t *testing.T) {
 		want   want
 	}{
 		"TagPinnedToDigest": {
-			reason: "A revision of a tag should run the digest the package manager pinned, at the location ImageConfigs rewrote the package to.",
+			reason: "A tagged package runs at its tag and digest, at its resolved location.",
 			args: args{
-				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{v1alpha1.AnnotationDigest: digest}},
-					Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-						Package: "xpkg.example.io/org/provider-a:v1.0.0",
-					}},
-					Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-						ResolvedPackage: "mirror.example.io/org/provider-a:v1.0.0",
-					}},
-				},
+				rev:    providerRevision(withResolvedPackage("mirror.example.io/org/provider-a:v1.0.0")),
+				digest: digest,
 			},
-			want: want{
-				image: "mirror.example.io/org/provider-a:v1.0.0@" + digest,
-			},
+			want: want{image: "mirror.example.io/org/provider-a:v1.0.0@" + digest},
 		},
 		"DigestReference": {
-			reason: "A revision of a digest should run that digest, at the location ImageConfigs rewrote the package to.",
+			reason: "A package referenced by digest runs at that digest alone.",
 			args: args{
-				rev: &v1.FunctionRevision{
-					Spec: v1.FunctionRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-						Package: "xpkg.example.io/org/function-a@" + digest,
-					}},
-					Status: v1.FunctionRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-						ResolvedPackage: "mirror.example.io/org/function-a@" + digest,
-					}},
-				},
+				rev:    providerRevision(withPackage("xpkg.example.io/org/provider-a@"+digest), withResolvedPackage("xpkg.example.io/org/provider-a@"+digest)),
+				digest: digest,
 			},
-			want: want{
-				image: "mirror.example.io/org/function-a@" + digest,
-			},
+			want: want{image: "xpkg.example.io/org/provider-a@" + digest},
 		},
 		"InvalidResolvedPackage": {
-			reason: "We should return an error if the revision's resolved package can't be parsed.",
-			args: args{
-				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{v1alpha1.AnnotationDigest: digest}},
-					Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-						Package: "xpkg.example.io/org/provider-a:v1.0.0",
-					}},
-					Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-						ResolvedPackage: "NOT A REFERENCE",
-					}},
-				},
-			},
-			want: want{
-				err: cmpopts.AnyError,
-			},
+			reason: "We should return an error if we can't parse the revision's resolved package.",
+			args:   args{rev: providerRevision(withResolvedPackage("not a reference")), digest: digest},
+			want:   want{err: cmpopts.AnyError},
 		},
 		"InvalidPackage": {
-			reason: "We should return an error if the revision's package can't be parsed.",
-			args: args{
-				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{v1alpha1.AnnotationDigest: digest}},
-					Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-						Package: "NOT A REFERENCE",
-					}},
-					Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
-						ResolvedPackage: "mirror.example.io/org/provider-a:v1.0.0",
-					}},
-				},
-			},
-			want: want{
-				err: cmpopts.AnyError,
-			},
+			reason: "We should return an error if we can't parse the revision's package.",
+			args:   args{rev: providerRevision(withPackage("not a reference")), digest: digest},
+			want:   want{err: cmpopts.AnyError},
 		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, err := image(tc.args.rev)
+			got, err := Image(tc.args.rev, tc.args.digest)
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
-				t.Errorf("\n%s\nimage(...): -want error, +got error:\n%s", tc.reason, diff)
+				t.Errorf("\n%s\nImage(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
 			if diff := cmp.Diff(tc.want.image, got); diff != "" {
-				t.Errorf("\n%s\nimage(...): -want, +got:\n%s", tc.reason, diff)
-			}
-		})
-	}
-}
-
-func TestApplyServiceAccount(t *testing.T) {
-	type params struct {
-		client *test.MockClient
-	}
-	type args struct {
-		rev v1.PackageRevisionWithRuntime
-		sa  *corev1.ServiceAccount
-	}
-	type want struct {
-		err     error
-		writes  []string
-		objects []client.Object
-	}
-
-	cases := map[string]struct {
-		reason string
-		params params
-		args   args
-		want   want
-	}{
-		"CreateControlled": {
-			reason: "A ServiceAccount named after the revision should be created controlled by the revision.",
-			params: params{
-				client: &test.MockClient{
-					MockGet:    NewMockGetObjectsFn(),
-					MockCreate: test.NewMockCreateFn(nil),
-				},
-			},
-			args: args{
-				rev: &v1.ProviderRevision{
-					TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-					ObjectMeta: metav1.ObjectMeta{Name: "rev-1", UID: "rev-uid"},
-				},
-				sa: &corev1.ServiceAccount{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
-					},
-				},
-			},
-			want: want{
-				writes: []string{"create ServiceAccount crossplane-system/rev-1"},
-				objects: []client.Object{
-					&corev1.ServiceAccount{
-						ObjectMeta: metav1.ObjectMeta{
-							Namespace: namespace,
-							Name:      "rev-1",
-							OwnerReferences: []metav1.OwnerReference{{
-								APIVersion:         "pkg.crossplane.io/v1",
-								Kind:               "ProviderRevision",
-								Name:               "rev-1",
-								UID:                "rev-uid",
-								Controller:         new(true),
-								BlockOwnerDeletion: new(true),
-							}},
-						},
-					},
-				},
-			},
-		},
-		"CreateShared": {
-			reason: "A ServiceAccount a DeploymentRuntimeConfig names may be shared, so it should be created owned, but not controlled, by the revision.",
-			params: params{
-				client: &test.MockClient{
-					MockGet:    NewMockGetObjectsFn(),
-					MockCreate: test.NewMockCreateFn(nil),
-				},
-			},
-			args: args{
-				rev: &v1.ProviderRevision{
-					TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-					ObjectMeta: metav1.ObjectMeta{Name: "rev-1", UID: "rev-uid"},
-				},
-				sa: &corev1.ServiceAccount{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "shared-sa",
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
-					},
-				},
-			},
-			want: want{
-				writes: []string{"create ServiceAccount crossplane-system/shared-sa"},
-				objects: []client.Object{
-					&corev1.ServiceAccount{
-						ObjectMeta: metav1.ObjectMeta{
-							Namespace: namespace,
-							Name:      "shared-sa",
-							OwnerReferences: []metav1.OwnerReference{{
-								APIVersion: "pkg.crossplane.io/v1",
-								Kind:       "ProviderRevision",
-								Name:       "rev-1",
-								UID:        "rev-uid",
-							}},
-						},
-					},
-				},
-			},
-		},
-		"UpdateKeepsOthers": {
-			reason: "Updating a shared ServiceAccount should add this revision as an owner, and our labels, annotations, and pull secrets, while keeping those others added.",
-			params: params{
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(&corev1.ServiceAccount{
-						ObjectMeta: metav1.ObjectMeta{
-							Namespace:   namespace,
-							Name:        "shared-sa",
-							Labels:      map[string]string{"theirs": "label"},
-							Annotations: map[string]string{"theirs": "annotation"},
-							OwnerReferences: []metav1.OwnerReference{{
-								APIVersion: "pkg.crossplane.io/v1",
-								Kind:       "ProviderRevision",
-								Name:       "rev-0",
-								UID:        "rev-0-uid",
-							}},
-						},
-						ImagePullSecrets: []corev1.LocalObjectReference{{Name: "their-pull"}, {Name: "shared-pull"}},
-					}),
-					MockUpdate: test.NewMockUpdateFn(nil),
-				},
-			},
-			args: args{
-				rev: &v1.ProviderRevision{
-					TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-					ObjectMeta: metav1.ObjectMeta{Name: "rev-1", UID: "rev-uid"},
-				},
-				sa: &corev1.ServiceAccount{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace:   namespace,
-						Name:        "shared-sa",
-						Labels:      map[string]string{"ours": "label"},
-						Annotations: map[string]string{"ours": "annotation"},
-					},
-					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "shared-pull"}, {Name: "our-pull"}},
-				},
-			},
-			want: want{
-				writes: []string{"update ServiceAccount crossplane-system/shared-sa"},
-				objects: []client.Object{
-					&corev1.ServiceAccount{
-						ObjectMeta: metav1.ObjectMeta{
-							Namespace:   namespace,
-							Name:        "shared-sa",
-							Labels:      map[string]string{"theirs": "label", "ours": "label"},
-							Annotations: map[string]string{"theirs": "annotation", "ours": "annotation"},
-							OwnerReferences: []metav1.OwnerReference{
-								{
-									APIVersion: "pkg.crossplane.io/v1",
-									Kind:       "ProviderRevision",
-									Name:       "rev-0",
-									UID:        "rev-0-uid",
-								},
-								{
-									APIVersion: "pkg.crossplane.io/v1",
-									Kind:       "ProviderRevision",
-									Name:       "rev-1",
-									UID:        "rev-uid",
-								},
-							},
-						},
-						ImagePullSecrets: []corev1.LocalObjectReference{{Name: "their-pull"}, {Name: "shared-pull"}, {Name: "our-pull"}},
-					},
-				},
-			},
-		},
-		"UpdateAddsMetadata": {
-			reason: "Updating a ServiceAccount without labels or annotations should add ours.",
-			params: params{
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(&corev1.ServiceAccount{
-						ObjectMeta: metav1.ObjectMeta{
-							Namespace: namespace,
-							Name:      "rev-1",
-							OwnerReferences: []metav1.OwnerReference{{
-								APIVersion:         "pkg.crossplane.io/v1",
-								Kind:               "ProviderRevision",
-								Name:               "rev-1",
-								UID:                "rev-uid",
-								Controller:         new(true),
-								BlockOwnerDeletion: new(true),
-							}},
-						},
-					}),
-					MockUpdate: test.NewMockUpdateFn(nil),
-				},
-			},
-			args: args{
-				rev: &v1.ProviderRevision{
-					TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-					ObjectMeta: metav1.ObjectMeta{Name: "rev-1", UID: "rev-uid"},
-				},
-				sa: &corev1.ServiceAccount{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace:   namespace,
-						Name:        "rev-1",
-						Labels:      map[string]string{"ours": "label"},
-						Annotations: map[string]string{"ours": "annotation"},
-						OwnerReferences: []metav1.OwnerReference{{
-							APIVersion:         "pkg.crossplane.io/v1",
-							Kind:               "ProviderRevision",
-							Name:               "rev-1",
-							UID:                "rev-uid",
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-						}},
-					},
-				},
-			},
-			want: want{
-				writes: []string{"update ServiceAccount crossplane-system/rev-1"},
-				objects: []client.Object{
-					&corev1.ServiceAccount{
-						ObjectMeta: metav1.ObjectMeta{
-							Namespace:   namespace,
-							Name:        "rev-1",
-							Labels:      map[string]string{"ours": "label"},
-							Annotations: map[string]string{"ours": "annotation"},
-							OwnerReferences: []metav1.OwnerReference{{
-								APIVersion:         "pkg.crossplane.io/v1",
-								Kind:               "ProviderRevision",
-								Name:               "rev-1",
-								UID:                "rev-uid",
-								Controller:         new(true),
-								BlockOwnerDeletion: new(true),
-							}},
-						},
-					},
-				},
-			},
-		},
-		"NoChange": {
-			reason: "A ServiceAccount that already has everything we'd add shouldn't be updated.",
-			params: params{
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(&corev1.ServiceAccount{
-						ObjectMeta: metav1.ObjectMeta{
-							Namespace:   namespace,
-							Name:        "shared-sa",
-							Labels:      map[string]string{"theirs": "label", "ours": "label"},
-							Annotations: map[string]string{"ours": "annotation"},
-							OwnerReferences: []metav1.OwnerReference{
-								{
-									APIVersion: "pkg.crossplane.io/v1",
-									Kind:       "ProviderRevision",
-									Name:       "rev-0",
-									UID:        "rev-0-uid",
-								},
-								{
-									APIVersion: "pkg.crossplane.io/v1",
-									Kind:       "ProviderRevision",
-									Name:       "rev-1",
-									UID:        "rev-uid",
-								},
-							},
-						},
-						ImagePullSecrets: []corev1.LocalObjectReference{{Name: "their-pull"}, {Name: "our-pull"}},
-					}),
-					MockUpdate: test.NewMockUpdateFn(nil),
-				},
-			},
-			args: args{
-				rev: &v1.ProviderRevision{
-					TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-					ObjectMeta: metav1.ObjectMeta{Name: "rev-1", UID: "rev-uid"},
-				},
-				sa: &corev1.ServiceAccount{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace:   namespace,
-						Name:        "shared-sa",
-						Labels:      map[string]string{"ours": "label"},
-						Annotations: map[string]string{"ours": "annotation"},
-					},
-					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "our-pull"}},
-				},
-			},
-			want: want{},
-		},
-		"GetError": {
-			reason: "We should return an error if we can't tell whether the ServiceAccount exists.",
-			params: params{
-				client: &test.MockClient{
-					MockGet: test.NewMockGetFn(errBoom),
-				},
-			},
-			args: args{
-				rev: &v1.ProviderRevision{
-					TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-					ObjectMeta: metav1.ObjectMeta{Name: "rev-1", UID: "rev-uid"},
-				},
-				sa: &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1"}},
-			},
-			want: want{
-				err: cmpopts.AnyError,
-			},
-		},
-		"UpdateError": {
-			reason: "We should return an error if we can't update the ServiceAccount.",
-			params: params{
-				client: &test.MockClient{
-					MockGet:    NewMockGetObjectsFn(&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1"}}),
-					MockUpdate: test.NewMockUpdateFn(errBoom),
-				},
-			},
-			args: args{
-				rev: &v1.ProviderRevision{
-					TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-					ObjectMeta: metav1.ObjectMeta{Name: "rev-1", UID: "rev-uid"},
-				},
-				sa: &corev1.ServiceAccount{
-					ObjectMeta:       metav1.ObjectMeta{Namespace: namespace, Name: "rev-1"},
-					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "our-pull"}},
-				},
-			},
-			want: want{
-				err:    cmpopts.AnyError,
-				writes: []string{"update ServiceAccount crossplane-system/rev-1"},
-				objects: []client.Object{
-					&corev1.ServiceAccount{
-						ObjectMeta:       metav1.ObjectMeta{Namespace: namespace, Name: "rev-1"},
-						ImagePullSecrets: []corev1.LocalObjectReference{{Name: "our-pull"}},
-					},
-				},
-			},
-		},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			c := &writeRecorder{Client: tc.params.client}
-			r := &Reconciler{client: c}
-
-			err := r.applyServiceAccount(context.Background(), tc.args.rev, tc.args.sa)
-			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
-				t.Errorf("\n%s\nr.applyServiceAccount(...): -want error, +got error:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.want.writes, c.writes, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("\n%s\nr.applyServiceAccount(...): -want writes, +got writes:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.want.objects, c.objects, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("\n%s\nr.applyServiceAccount(...): -want written objects, +got written objects:\n%s", tc.reason, diff)
-			}
-		})
-	}
-}
-
-func TestStop(t *testing.T) {
-	type params struct {
-		client *test.MockClient
-		pods   client.Reader
-	}
-	type args struct {
-		rev v1.PackageRevisionWithRuntime
-	}
-	type want struct {
-		stopped bool
-		err     error
-		writes  []string
-	}
-
-	cases := map[string]struct {
-		reason string
-		params params
-		args   args
-		want   want
-	}{
-		"ProviderStopped": {
-			reason: "A provider revision's runtime has stopped once its Deployment and its pods are gone. Pods of other revisions don't count.",
-			params: params{
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(),
-				},
-				pods: &test.MockClient{
-					MockList: NewMockListPodsFn(corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-2-abc",
-						Labels:    map[string]string{v1.LabelRevision: "rev-2", v1.LabelProvider: "provider-a"},
-					}}),
-				},
-			},
-			args: args{
-				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: "rev-1", UID: "rev-uid", Labels: map[string]string{v1.LabelParentPackage: "provider-a"}},
-				},
-			},
-			want: want{
-				stopped: true,
-			},
-		},
-		"ProviderPodsRemain": {
-			reason: "A provider revision's runtime hasn't stopped while its pods remain, even once its Deployment is gone.",
-			params: params{
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(),
-				},
-				pods: &test.MockClient{
-					MockList: NewMockListPodsFn(corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1-abc",
-						Labels:    map[string]string{v1.LabelRevision: "rev-1", v1.LabelProvider: "provider-a"},
-					}}),
-				},
-			},
-			args: args{
-				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: "rev-1", UID: "rev-uid", Labels: map[string]string{v1.LabelParentPackage: "provider-a"}},
-				},
-			},
-			want: want{
-				stopped: false,
-			},
-		},
-		"FunctionPodsRemain": {
-			reason: "A function revision's runtime hasn't stopped while its pods remain, even once its Deployment, Service, and Secret are gone.",
-			params: params{
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(),
-				},
-				pods: &test.MockClient{
-					MockList: NewMockListPodsFn(corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-						Namespace: namespace,
-						Name:      "rev-1-abc",
-						Labels:    map[string]string{v1.LabelRevision: "rev-1", v1.LabelFunction: "function-a"},
-					}}),
-				},
-			},
-			args: args{
-				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: "rev-1", UID: "rev-uid", Labels: map[string]string{v1.LabelParentPackage: "function-a"}},
-					Status: v1.FunctionRevisionStatus{PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
-						TLSServerSecretName: new("rev-1-tls-server"),
-					}},
-				},
-			},
-			want: want{
-				stopped: false,
-			},
-		},
-		"DeploymentRemains": {
-			reason: "A revision's runtime hasn't stopped while the Deployment it controls exists. We should delete it.",
-			params: params{
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-						Namespace:       namespace,
-						Name:            "rev-1",
-						OwnerReferences: []metav1.OwnerReference{{UID: "rev-uid", Controller: new(true)}},
-					}}),
-					MockDelete: test.NewMockDeleteFn(kerrors.NewNotFound(schema.GroupResource{}, "rev-1")),
-				},
-			},
-			args: args{
-				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: "rev-1", UID: "rev-uid", Labels: map[string]string{v1.LabelParentPackage: "provider-a"}},
-				},
-			},
-			want: want{
-				stopped: false,
-				writes:  []string{"delete Deployment crossplane-system/rev-1"},
-			},
-		},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			c := &writeRecorder{Client: tc.params.client}
-			r := &Reconciler{client: c, pods: tc.params.pods, namespace: namespace}
-
-			got, err := r.stop(context.Background(), tc.args.rev, &v1beta1.DeploymentRuntimeConfig{})
-			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
-				t.Errorf("\n%s\nr.stop(...): -want error, +got error:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.want.stopped, got); diff != "" {
-				t.Errorf("\n%s\nr.stop(...): -want, +got:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.want.writes, c.writes, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("\n%s\nr.stop(...): -want writes, +got writes:\n%s", tc.reason, diff)
+				t.Errorf("\n%s\nImage(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}
@@ -3660,7 +1473,7 @@ func TestStop(t *testing.T) {
 
 func TestConfigName(t *testing.T) {
 	type args struct {
-		config   xpkg.ConfigStore
+		cs       ImageConfigStore
 		ref      *v1.RuntimeConfigReference
 		resolved string
 	}
@@ -3670,7 +1483,9 @@ func TestConfigName(t *testing.T) {
 		err         error
 	}
 
-	none := &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)}
+	runtimeIC := &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+		return "runtime-ic", &v1beta1.ImageRuntime{ConfigReference: &v1beta1.RuntimeConfigReference{Name: "from-ic"}}, nil
+	}}
 
 	cases := map[string]struct {
 		reason string
@@ -3678,43 +1493,41 @@ func TestConfigName(t *testing.T) {
 		want   want
 	}{
 		"Default": {
-			reason: "A package that names no runtime config uses the default one.",
-			args:   args{config: none, resolved: "xpkg.example.io/org/provider-a:v1.0.0"},
+			reason: "A package that references no runtime config uses the default one.",
+			args:   args{cs: NopImageConfigStore{}, resolved: "xpkg.example.io/org/provider-a:v1.0.0"},
 			want:   want{name: "default"},
 		},
 		"Referenced": {
-			reason: "A package uses the runtime config it names.",
-			args:   args{config: none, ref: &v1.RuntimeConfigReference{Name: "custom"}, resolved: "xpkg.example.io/org/provider-a:v1.0.0"},
+			reason: "A package uses the runtime config it references.",
+			args:   args{cs: NopImageConfigStore{}, ref: &v1.RuntimeConfigReference{Name: "custom"}, resolved: "xpkg.example.io/org/provider-a:v1.0.0"},
 			want:   want{name: "custom"},
 		},
 		"NotResolved": {
-			reason: "A package that hasn't resolved its image matches no ImageConfig.",
-			args:   args{config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, errBoom)}, ref: &v1.RuntimeConfigReference{Name: "custom"}},
+			reason: "A package whose source isn't resolved yet uses the runtime config it references, since no ImageConfig can match it yet.",
+			args:   args{cs: runtimeIC, ref: &v1.RuntimeConfigReference{Name: "custom"}},
 			want:   want{name: "custom"},
 		},
 		"ImageConfig": {
-			reason: "An ImageConfig that matches the resolved package overrides the runtime config the package names.",
-			args: args{
-				config:   &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("ic", &v1beta1.ImageRuntime{ConfigReference: &v1beta1.RuntimeConfigReference{Name: "from-ic"}}, nil)},
-				ref:      &v1.RuntimeConfigReference{Name: "custom"},
-				resolved: "xpkg.example.io/org/provider-a:v1.0.0",
-			},
-			want: want{name: "from-ic", imageConfig: "ic"},
+			reason: "An ImageConfig that matches a package's resolved source overrides the runtime config it references.",
+			args:   args{cs: runtimeIC, ref: &v1.RuntimeConfigReference{Name: "custom"}, resolved: "xpkg.example.io/org/provider-a:v1.0.0"},
+			want:   want{name: "from-ic", imageConfig: "runtime-ic"},
 		},
 		"ImageConfigError": {
-			reason: "We should return an error if we can't look up the package's ImageConfig.",
+			reason: "We should return an error if we can't look up ImageConfigs.",
 			args: args{
-				config:   &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, errBoom)},
+				cs: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+					return "", nil, errBoom
+				}},
 				resolved: "xpkg.example.io/org/provider-a:v1.0.0",
 			},
-			want: want{err: errors.Wrap(errBoom, "cannot look up the runtime ImageConfig for xpkg.example.io/org/provider-a:v1.0.0")},
+			want: want{err: cmpopts.AnyError},
 		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			name, ic, err := ConfigName(context.Background(), tc.args.config, tc.args.ref, tc.args.resolved)
-			if diff := cmp.Diff(tc.want.err, err, test.EquateErrors()); diff != "" {
+			name, ic, err := ConfigName(context.Background(), tc.args.cs, tc.args.ref, tc.args.resolved)
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nConfigName(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
 			if diff := cmp.Diff(tc.want.name, name); diff != "" {
@@ -3722,6 +1535,111 @@ func TestConfigName(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.want.imageConfig, ic); diff != "" {
 				t.Errorf("\n%s\nConfigName(...): -want ImageConfig, +got ImageConfig:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestAPIApplierApply(t *testing.T) {
+	revision := metav1.OwnerReference{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision", Name: "rev-1", UID: "rev-uid", Controller: new(true)}
+	other := metav1.OwnerReference{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision", Name: "rev-0", UID: "rev-0-uid", Controller: new(true)}
+	demoted := other
+	demoted.Controller = new(false)
+
+	desired := func() *corev1.Service {
+		return &corev1.Service{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: []metav1.OwnerReference{revision}},
+		}
+	}
+	live := func(refs ...metav1.OwnerReference) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("v1")
+		u.SetKind("Service")
+		u.SetNamespace(namespace)
+		u.SetName("rev-1")
+		u.SetOwnerReferences(refs)
+		return u
+	}
+
+	// applied is what Apply sends: the desired object, as unstructured.
+	applied := func() *unstructured.Unstructured {
+		u := live(revision)
+		u.Object["spec"] = map[string]any{}
+		return u
+	}
+
+	type args struct {
+		live   *unstructured.Unstructured
+		get    error
+		update error
+		patch  error
+	}
+	type want struct {
+		err     error
+		updated client.Object
+		applied client.Object
+		opts    client.PatchOptions
+	}
+	applyOpts := client.PatchOptions{FieldManager: FieldOwner, Force: new(true)}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"Create": {
+			reason: "An object that doesn't exist yet is applied with server-side apply as the runtime field manager, forcing ownership.",
+			args:   args{get: kerrors.NewNotFound(schema.GroupResource{}, "rev-1")},
+			want:   want{applied: applied(), opts: applyOpts},
+		},
+		"GetError": {
+			reason: "We should return an error if we can't get the live object.",
+			args:   args{get: errBoom},
+			want:   want{err: cmpopts.AnyError},
+		},
+		"DemoteOtherController": {
+			reason: "Another controller is demoted to an owner before applying, so the object never has two controllers.",
+			args:   args{live: live(other)},
+			want:   want{updated: live(demoted), applied: applied(), opts: applyOpts},
+		},
+		"DemoteError": {
+			reason: "We should return an error if we can't demote another controller.",
+			args:   args{live: live(other), update: errBoom},
+			want:   want{err: cmpopts.AnyError, updated: live(demoted)},
+		},
+		"ApplyError": {
+			reason: "We should return an error if we can't apply the object.",
+			args:   args{live: live(revision), patch: errBoom},
+			want:   want{err: cmpopts.AnyError, applied: applied(), opts: applyOpts},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := want{}
+			c := &test.MockClient{
+				MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+					if tc.args.get != nil {
+						return tc.args.get
+					}
+					tc.args.live.DeepCopyInto(obj.(*unstructured.Unstructured))
+					return nil
+				},
+				MockUpdate: func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
+					got.updated = obj.DeepCopyObject().(client.Object)
+					return tc.args.update
+				},
+				MockPatch: func(_ context.Context, obj client.Object, _ client.Patch, opts ...client.PatchOption) error {
+					got.applied = obj.DeepCopyObject().(client.Object)
+					got.opts.ApplyOptions(opts)
+					return tc.args.patch
+				},
+			}
+
+			got.err = NewAPIApplier(c).Apply(context.Background(), desired())
+			if diff := cmp.Diff(tc.want, got, cmpopts.EquateErrors(), cmp.AllowUnexported(want{})); diff != "" {
+				t.Errorf("\n%s\na.Apply(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}

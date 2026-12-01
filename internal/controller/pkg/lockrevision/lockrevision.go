@@ -27,7 +27,6 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
 
-	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/activation"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/adoption"
@@ -92,9 +91,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		return errors.Wrap(err, "cannot set up the deletion controllers")
 	}
 
-	providers := o.PackageRuntime.For(v1.ProviderKind) == controller.PackageRuntimeDeployment
-	functions := o.PackageRuntime.For(v1.FunctionKind) == controller.PackageRuntimeDeployment
-	if err := runtime.Setup(mgr, o.Namespace, o.ServiceAccount, providers, functions, o.Logger, ro); err != nil {
+	if err := runtime.Setup(mgr, o); err != nil {
 		return errors.Wrap(err, "cannot set up the runtime controllers")
 	}
 	return nil

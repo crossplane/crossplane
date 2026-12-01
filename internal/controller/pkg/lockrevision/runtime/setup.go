@@ -25,26 +25,29 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/event"
+	cevent "sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
 
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 )
 
 // Setup adds controllers that run provider and function runtimes, and a
-// controller that runs the objects every revision of a provider shares.
-func Setup(mgr ctrl.Manager, namespace, serviceAccount string, providers, functions bool, log logging.Logger, o controller.Options) error {
+// controller that runs the objects every revision of a provider shares. It
+// runs only the kinds of runtime Crossplane runs as Deployments.
+func Setup(mgr ctrl.Manager, o controller.Options) error {
 	c := mgr.GetClient()
-	cs := xpkg.NewImageConfigStore(c, namespace)
+	cs := xpkg.NewImageConfigStore(c, o.Namespace)
+	providers := o.PackageRuntime.For(v1.ProviderKind) == controller.PackageRuntimeDeployment
+	functions := o.PackageRuntime.For(v1.FunctionKind) == controller.PackageRuntimeDeployment
 
 	type kind struct {
 		name   string
@@ -61,7 +64,14 @@ func Setup(mgr ctrl.Manager, namespace, serviceAccount string, providers, functi
 
 	for _, k := range kinds {
 		name := "lockrevision/runtime/" + k.name
-		r := NewReconciler(c, mgr.GetAPIReader(), cs, namespace, serviceAccount, k.newRev, log.WithValues("controller", name))
+		r := NewReconciler(c, k.newRev,
+			WithPodReader(mgr.GetAPIReader()),
+			WithImageConfigStore(cs),
+			WithApplier(NewAPIApplier(c)),
+			WithNamespace(o.Namespace),
+			WithServiceAccount(o.ServiceAccount),
+			WithLogger(o.Logger.WithValues("controller", name)),
+			WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)))
 		all := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 			l := k.list()
 			if err := c.List(ctx, l); err != nil {
@@ -89,14 +99,21 @@ func Setup(mgr ctrl.Manager, namespace, serviceAccount string, providers, functi
 				handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), &v1.ProviderRevision{}, handler.OnlyControllerOwner()),
 				builder.WithPredicates(mrdActivationChanged()))
 		}
-		if err := b.WithOptions(o).Complete(errors.WithSilentRequeueOnConflict(r)); err != nil {
-			return err
+		if err := b.WithOptions(o.ForControllerRuntime()).Complete(errors.WithSilentRequeueOnConflict(r)); err != nil {
+			return errors.Wrapf(err, "cannot set up the %s runtime controller", k.name)
 		}
 	}
 
 	if !providers {
 		return nil
 	}
+	name := "lockrevision/runtime/provider"
+	r := NewProviderReconciler(c,
+		WithProviderImageConfigStore(cs),
+		WithProviderApplier(NewAPIApplier(c)),
+		WithProviderNamespace(o.Namespace),
+		WithProviderLogger(o.Logger.WithValues("controller", name)),
+		WithProviderRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)))
 	providersOf := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 		l := &v1.ProviderList{}
 		if err := c.List(ctx, l); err != nil {
@@ -108,16 +125,16 @@ func Setup(mgr ctrl.Manager, namespace, serviceAccount string, providers, functi
 		}
 		return out
 	})
-	return ctrl.NewControllerManagedBy(mgr).
-		Named("lockrevision/runtime/provider").
+	return errors.Wrap(ctrl.NewControllerManagedBy(mgr).
+		Named(name).
 		For(&v1.Provider{}).
 		Watches(&v1.ProviderRevision{}, handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), &v1.Provider{}, handler.OnlyControllerOwner())).
 		Watches(&v1beta1.DeploymentRuntimeConfig{}, providersOf).
 		Watches(&v1beta1.ImageConfig{}, providersOf).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
-		WithOptions(o).
-		Complete(errors.WithSilentRequeueOnConflict(NewProviderReconciler(c, cs, namespace)))
+		WithOptions(o.ForControllerRuntime()).
+		Complete(errors.WithSilentRequeueOnConflict(r)), "cannot set up the provider runtime controller")
 }
 
 // mrdActivationChanged accepts MRD events that may change whether a safe-start
@@ -125,7 +142,7 @@ func Setup(mgr ctrl.Manager, namespace, serviceAccount string, providers, functi
 // it, changing. It ignores status updates, which are frequent.
 func mrdActivationChanged() predicate.Predicate {
 	return predicate.Funcs{
-		UpdateFunc: func(e event.UpdateEvent) bool {
+		UpdateFunc: func(e cevent.UpdateEvent) bool {
 			o, ok := e.ObjectOld.(*extv1alpha1.ManagedResourceDefinition)
 			if !ok {
 				return true
