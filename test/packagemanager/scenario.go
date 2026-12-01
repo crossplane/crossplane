@@ -128,15 +128,22 @@ type Scenario struct {
 	// Divergences are known differences from Want, by controller set.
 	Divergences map[string]Divergence
 
-	// ExpectedFailures are controller sets known to fail the scenario,
-	// because of a bug nobody has fixed yet.
-	ExpectedFailures map[string]ExpectedFailure
+	// ExpectedFailures are known bugs that make a controller set fail the
+	// scenario, by controller set. Each says how its bug makes the
+	// controller set fail, so the scenario still catches other regressions
+	// while the bugs are open.
+	ExpectedFailures map[string][]ExpectedFailure
 }
 
 // An ExpectedFailure marks a scenario a controller set fails because of a known
-// bug. The scenario still runs. If it fails the test passes, and logs how it
-// failed. If it passes the test fails, so whoever fixes the bug removes the
-// marker.
+// bug. The scenario still runs. If it fails only as its expected failures say,
+// the test passes and logs how it failed. If it fails any other way, or would
+// pass without one of its expected failures, the test fails, so whoever fixes a
+// bug removes its marker.
+//
+// An expected failure says how its bug makes the controller set fail in exactly
+// one of these ways: the fields it makes differ, the part of the state it
+// changes, the state it reaches, or the step it makes fail.
 type ExpectedFailure struct {
 	// Finding that explains the failure, like a review finding or an issue.
 	Finding string
@@ -146,11 +153,23 @@ type ExpectedFailure struct {
 
 	// Differs lists the fields of State, like Packages or LockRevisions,
 	// that the bug makes differ from what the scenario wants. Every other
-	// field must match, so the scenario still catches other regressions
-	// while the bug is open. A step that fails, such as one that waits for
-	// the control plane to settle, fails the scenario without comparing
-	// fields, and counts as the expected failure.
+	// field must match. Use it for a bug whose state varies between runs.
 	Differs []string
+
+	// Redact removes the part of a state the bug changes, like one
+	// package's currentRevision. The scenario compares the rest.
+	Redact func(State) State
+
+	// Got is the state the bug makes the controller set reach. Any other
+	// state that isn't the one the scenario wants fails the scenario. Where
+	// another expected failure redacts part of the state, Got holds what
+	// the scenario wants there, so each expected failure describes only
+	// its own bug.
+	Got *State
+
+	// Step is the index of a step the bug makes fail, such as a Settle that
+	// never settles. Any other step that fails, fails the scenario.
+	Step *int
 }
 
 // Undecided is part of a scenario's state whose behaviour nobody has decided.
@@ -194,23 +213,32 @@ func (sc Scenario) Run(t *testing.T, f *Fixtures, set ControllerSet, log bool) {
 
 	failure, unexpected := sc.run(t, f, set, log)
 
-	xf, expected := sc.ExpectedFailures[set.Name]
+	xfs := sc.ExpectedFailures[set.Name]
 	switch {
 	case unexpected != "":
 		t.Error(unexpected)
-	case !expected && failure != "":
+	case len(xfs) == 0 && failure != "":
 		t.Error(failure)
-	case expected && failure != "":
-		t.Logf("Expected failure (%s: %s):%s", xf.Finding, xf.Reason, failure)
-	case expected:
-		t.Errorf("\n%s\n%s package manager no longer fails (%s: %s). Remove the expected failure.", sc.Reason, set.Name, xf.Finding, xf.Reason)
+	case failure != "":
+		t.Logf("Expected failure (%s):%s", findings(xfs), failure)
+	case len(xfs) > 0:
+		t.Errorf("\n%s\n%s package manager no longer fails (%s). Remove the expected failures.", sc.Reason, set.Name, findings(xfs))
 	}
+}
+
+// findings describes expected failures by their findings and reasons.
+func findings(xfs []ExpectedFailure) string {
+	out := make([]string, len(xfs))
+	for i, xf := range xfs {
+		out[i] = xf.Finding + ": " + xf.Reason
+	}
+	return strings.Join(out, "; ")
 }
 
 // run the scenario against the supplied controller set. It returns why the
 // controller set failed the scenario, or an empty string if it passed. If the
-// controller set is expected to fail, but its state differs in fields the
-// expected failure doesn't list, it returns why as unexpected.
+// controller set fails in a way its expected failures don't say, or would pass
+// without one of them, it returns why as unexpected.
 func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) (failure, unexpected string) {
 	t.Helper()
 
@@ -228,10 +256,19 @@ func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) (
 		}
 	}
 
+	xfs := sc.ExpectedFailures[set.Name]
+
 	for i, s := range sc.Steps {
 		if err := s.Run(ctx, t, h); err != nil {
 			got, _ := h.Observe(ctx)
-			return fmt.Sprintf("\n%s\n%s package manager: step %d (%T): %v\n\nState:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, i, s, err, toYAML(got), h.Explain(ctx)), ""
+			failure := fmt.Sprintf("\n%s\n%s package manager: step %d (%T): %v\n\nState:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, i, s, err, toYAML(got), h.Explain(ctx))
+			// A step that fails compares nothing, so it's only the
+			// expected failure if one says its bug makes this step
+			// fail.
+			if len(xfs) > 0 && !expectsStep(xfs, i) {
+				return failure, fmt.Sprintf("%s\n\nNo expected failure (%s) says step %d fails.", failure, findings(xfs), i)
+			}
+			return failure, ""
 		}
 	}
 
@@ -246,12 +283,11 @@ func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) (
 	}
 
 	// Report the whole state, but compare only what's decided.
-	raw := got
-	want := sc.Want
 	for _, u := range sc.Undecided {
 		t.Logf("Not compared, because it's undecided: %s", u.Question)
-		want, got = u.Redact(want), u.Redact(got)
 	}
+	raw := got
+	want, got := sc.decided(sc.Want), sc.decided(got)
 
 	// A scenario's Want is what the LockRevision package manager reaches.
 	// A controller set may differ from it everywhere in ways that are
@@ -270,20 +306,16 @@ func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) (
 			break
 		}
 		failure = fmt.Sprintf("\n%s\n%s package manager: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, diff, toYAML(raw), h.Explain(ctx))
-		// An expected failure may say which fields its bug makes
-		// differ. The others must match.
-		if xf, ok := sc.ExpectedFailures[set.Name]; ok && len(xf.Differs) > 0 {
-			if diff := cmp.Diff(want, got, cmpopts.EquateEmpty(), ignoreFields(xf.Differs)); diff != "" {
-				return failure, fmt.Sprintf("\n%s\n%s package manager fails in fields the expected failure (%s: %s) doesn't list: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, xf.Finding, xf.Reason, diff, toYAML(raw), h.Explain(ctx))
-			}
+		if len(xfs) == 0 {
+			return failure, ""
+		}
+
+		if why := unexpectedFailure(xfs, want, got, sc.decided); why != "" {
+			return failure, fmt.Sprintf("\n%s\n%s package manager %s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, why, toYAML(raw), h.Explain(ctx))
 		}
 		return failure, ""
 	case d.Want != nil:
-		dw := *d.Want
-		for _, u := range sc.Undecided {
-			dw = u.Redact(dw)
-		}
-		if diff := cmp.Diff(dw, got, cmpopts.EquateEmpty()); diff != "" {
+		if diff := cmp.Diff(sc.decided(*d.Want), got, cmpopts.EquateEmpty()); diff != "" {
 			return fmt.Sprintf("\n%s\n%s package manager (deliberate change: %s): -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx)), ""
 		}
 	default:
@@ -300,20 +332,33 @@ func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) (
 	return "", ""
 }
 
+// decided returns a state without the parts the scenario leaves undecided.
+func (sc Scenario) decided(s State) State {
+	for _, u := range sc.Undecided {
+		s = u.Redact(s)
+	}
+	return s
+}
+
+// expectsStep returns true if an expected failure says its bug makes the step
+// at the supplied index fail.
+func expectsStep(xfs []ExpectedFailure, step int) bool {
+	return slices.ContainsFunc(xfs, func(xf ExpectedFailure) bool { return xf.Step != nil && *xf.Step == step })
+}
+
 func (sc Scenario) validate(set ControllerSet) error {
 	if sc.Evidence == "" {
 		return errors.New("a scenario must cite evidence for its classification")
 	}
 
-	for name, xf := range sc.ExpectedFailures {
+	for name, xfs := range sc.ExpectedFailures {
 		if !slices.ContainsFunc(ControllerSets, func(cs ControllerSet) bool { return cs.Name == name }) {
 			return errors.Errorf("an expected failure names unknown controller set %q", name)
 		}
-		if xf.Finding == "" || xf.Reason == "" || len(xf.Differs) == 0 {
-			return errors.Errorf("the expected failure for the %s package manager needs a finding, a reason, and the fields it differs in", name)
-		}
-		if err := stateFields(xf.Differs); err != nil {
-			return errors.Wrap(err, "invalid expected failure")
+		for _, xf := range xfs {
+			if err := xf.validate(len(sc.Steps)); err != nil {
+				return errors.Wrapf(err, "invalid expected failure for the %s package manager", name)
+			}
 		}
 		// A divergence already says how a controller set fails to reach
 		// the scenario's state.
@@ -351,6 +396,26 @@ func (sc Scenario) validate(set ControllerSet) error {
 	}
 
 	return nil
+}
+
+// validate an expected failure of a scenario with the supplied number of steps.
+func (xf ExpectedFailure) validate(steps int) error {
+	if xf.Finding == "" || xf.Reason == "" {
+		return errors.New("an expected failure needs a finding and a reason")
+	}
+	ways := 0
+	for _, given := range []bool{len(xf.Differs) > 0, xf.Redact != nil, xf.Got != nil, xf.Step != nil} {
+		if given {
+			ways++
+		}
+	}
+	if ways != 1 {
+		return errors.Errorf("%s: an expected failure must say how it fails in exactly one way: the fields it differs in, what to redact, the state it reaches, or the step that fails", xf.Finding)
+	}
+	if xf.Step != nil && (*xf.Step < 0 || *xf.Step >= steps) {
+		return errors.Errorf("%s: step %d doesn't exist", xf.Finding, *xf.Step)
+	}
+	return errors.Wrap(stateFields(xf.Differs), xf.Finding)
 }
 
 func toYAML(s State) string {
@@ -729,6 +794,71 @@ func MustParseState(s string) State {
 	}
 	sortState(&st)
 	return st
+}
+
+// unexpectedFailure returns why a state that differs from the one a scenario
+// wants isn't how the supplied expected failures say, or an empty string if it
+// is. The state must differ only as they say, and differ as it does because of
+// all of them. The decided function removes whatever the scenario leaves
+// undecided from a state an expected failure pins.
+func unexpectedFailure(xfs []ExpectedFailure, want, got State, decided func(State) State) string {
+	if diff := expectedDiff(xfs, -1, want, got, decided); diff != "" {
+		return fmt.Sprintf("fails in a way its expected failures (%s) don't say:\n%s", findings(xfs), diff)
+	}
+	var fixed []ExpectedFailure
+	for i, xf := range xfs {
+		if expectedDiff(xfs, i, want, got, decided) == "" {
+			fixed = append(fixed, xf)
+		}
+	}
+	if len(fixed) > 0 {
+		return fmt.Sprintf("no longer fails because of some of its expected failures (%s). Remove them.\n\n-want, +got:\n%s", findings(fixed), cmp.Diff(want, got, cmpopts.EquateEmpty()))
+	}
+	return ""
+}
+
+// expectedDiff compares a state with the one a scenario wants, as the supplied
+// expected failures say the controller set fails, except the one at index skip.
+// It returns an empty string if the state is one the expected failures allow,
+// or how it differs from each state they allow. The decided function removes
+// whatever the scenario leaves undecided from a state an expected failure pins.
+func expectedDiff(xfs []ExpectedFailure, skip int, want, got State, decided func(State) State) string {
+	var ignore []string
+	var pinned []State
+	for i, xf := range xfs {
+		if i == skip {
+			continue
+		}
+		ignore = append(ignore, xf.Differs...)
+		if xf.Got != nil {
+			pinned = append(pinned, decided(*xf.Got))
+		}
+	}
+	for i, xf := range xfs {
+		if i == skip || xf.Redact == nil {
+			continue
+		}
+		want, got = xf.Redact(want), xf.Redact(got)
+		for j := range pinned {
+			pinned[j] = xf.Redact(pinned[j])
+		}
+	}
+
+	opts := []cmp.Option{cmpopts.EquateEmpty(), ignoreFields(ignore)}
+	diff := cmp.Diff(want, got, opts...)
+	if diff == "" {
+		return ""
+	}
+	out := &strings.Builder{}
+	out.WriteString("Compared with the state the scenario wants: -want, +got:\n" + diff)
+	for _, p := range pinned {
+		pd := cmp.Diff(p, got, opts...)
+		if pd == "" {
+			return ""
+		}
+		out.WriteString("\nCompared with the state an expected failure reaches: -expected failure, +got:\n" + pd)
+	}
+	return out.String()
 }
 
 // ignoreFields ignores the named fields of State.
