@@ -339,11 +339,11 @@ func runtimeUnhealthy(msg string) xpv2.Condition {
 }
 
 func runtimeStopped() xpv2.Condition {
-	return v1alpha1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped").WithObservedGeneration(1)
+	return v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped").WithObservedGeneration(1)
 }
 
 func runtimeStandby() xpv2.Condition {
-	return v1alpha1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over").WithObservedGeneration(1)
+	return v1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over").WithObservedGeneration(1)
 }
 
 // service returns a provider's Service, selecting the supplied labels.

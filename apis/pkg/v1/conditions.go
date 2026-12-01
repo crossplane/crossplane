@@ -58,6 +58,20 @@ const (
 	ReasonAwaitingActivation xpv2.ConditionReason = "AwaitingActivation"
 )
 
+// Reasons a package revision's runtime isn't healthy that the LockRevision
+// package manager reads to hand a runtime over from one revision to another.
+// An external package runtime that wants to take part in a handoff reports
+// them too.
+const (
+	// ReasonRuntimeStandby runtimes have started, but wait to take over
+	// from another revision's runtime, for example for a leader election
+	// lease. Only a provider with the SafeHandoff capability reports it.
+	ReasonRuntimeStandby xpv2.ConditionReason = "Standby"
+
+	// ReasonRuntimeStopped runtimes of inactive revisions have stopped.
+	ReasonRuntimeStopped xpv2.ConditionReason = "Stopped"
+)
+
 // Unpacking indicates that the package manager is waiting for a package
 // revision to be unpacked.
 func Unpacking() xpv2.Condition {
@@ -214,6 +228,28 @@ func RuntimeUnknownHealth() xpv2.Condition {
 		Status:             corev1.ConditionUnknown,
 		LastTransitionTime: metav1.Now(),
 		Reason:             ReasonUnknownHealth,
+	}
+}
+
+// RuntimeStandby indicates that a package revision's runtime has started, and
+// waits to take over from another revision's runtime.
+func RuntimeStandby() xpv2.Condition {
+	return xpv2.Condition{
+		Type:               TypeRuntimeHealthy,
+		Status:             corev1.ConditionFalse,
+		LastTransitionTime: metav1.Now(),
+		Reason:             ReasonRuntimeStandby,
+	}
+}
+
+// RuntimeStopped indicates that an inactive package revision's runtime has
+// stopped.
+func RuntimeStopped() xpv2.Condition {
+	return xpv2.Condition{
+		Type:               TypeRuntimeHealthy,
+		Status:             corev1.ConditionFalse,
+		LastTransitionTime: metav1.Now(),
+		Reason:             ReasonRuntimeStopped,
 	}
 }
 

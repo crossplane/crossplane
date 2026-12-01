@@ -1156,7 +1156,7 @@ func TestReconcile(t *testing.T) {
 						Status: v1.ProviderRevisionStatus{
 							PackageRevisionStatus: v1.PackageRevisionStatus{
 								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1alpha1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over"),
+									v1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over"),
 								}},
 								ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
 								Capabilities:    []string{pkgmetav1.ProviderCapabilitySafeHandoff},
@@ -2442,7 +2442,7 @@ func TestReconcile(t *testing.T) {
 						Status: v1.ProviderRevisionStatus{
 							PackageRevisionStatus: v1.PackageRevisionStatus{
 								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1alpha1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"),
+									v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"),
 								}},
 							},
 							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
@@ -2627,7 +2627,7 @@ func TestReconcile(t *testing.T) {
 						Status: v1.ProviderRevisionStatus{
 							PackageRevisionStatus: v1.PackageRevisionStatus{
 								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1alpha1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"),
+									v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"),
 								}},
 							},
 							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
@@ -2748,7 +2748,7 @@ func TestReconcile(t *testing.T) {
 						Status: v1.ProviderRevisionStatus{
 							PackageRevisionStatus: v1.PackageRevisionStatus{
 								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1alpha1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"),
+									v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"),
 								}},
 							},
 							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
@@ -2959,7 +2959,7 @@ func TestReconcile(t *testing.T) {
 						Status: v1.ProviderRevisionStatus{
 							PackageRevisionStatus: v1.PackageRevisionStatus{
 								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-									v1alpha1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"),
+									v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"),
 								}},
 							},
 							PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{

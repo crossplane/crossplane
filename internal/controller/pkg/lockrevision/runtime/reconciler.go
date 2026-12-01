@@ -49,7 +49,6 @@ import (
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
-	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
@@ -136,7 +135,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// its Deployment.
 			return reconcile.Result{RequeueAfter: unhealthyWait}, r.updateStatus(ctx, rev)
 		}
-		r.conditions.For(rev).MarkConditions(v1alpha1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"))
+		r.conditions.For(rev).MarkConditions(v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"))
 		return reconcile.Result{}, r.updateStatus(ctx, rev)
 	}
 
@@ -312,7 +311,7 @@ func (r *Reconciler) health(ctx context.Context, rev v1.PackageRevisionWithRunti
 			return
 		}
 		if r.standby(ctx, rev, d) {
-			status.MarkConditions(v1alpha1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over"))
+			status.MarkConditions(v1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over"))
 			return
 		}
 		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(fmt.Sprintf("Deployment %s is unavailable: %s", d.GetName(), c.Message)))

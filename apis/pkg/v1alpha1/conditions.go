@@ -76,20 +76,6 @@ func Superseded() xpv2.Condition {
 	return xpv2.Condition{Type: TypeActive, Status: corev1.ConditionFalse, Reason: ReasonSuperseded, LastTransitionTime: metav1.Now()}
 }
 
-// Reasons a package revision's runtime is or isn't healthy, beyond those the
-// v1 API defines. The LockRevision package manager reads them to hand a
-// runtime over from one revision to another. An external package runtime
-// that wants to take part in a handoff reports them too.
-const (
-	// ReasonRuntimeStandby runtimes have started, but wait to take over
-	// from another revision's runtime, for example for a leader election
-	// lease. Only a provider with the SafeHandoff capability reports it.
-	ReasonRuntimeStandby xpv2.ConditionReason = "Standby"
-
-	// ReasonRuntimeStopped runtimes of inactive revisions have stopped.
-	ReasonRuntimeStopped xpv2.ConditionReason = "Stopped"
-)
-
 // Reasons a package isn't installed, beyond those the v1 API defines.
 const (
 	// ReasonConflict packages can't install because planning held their
@@ -104,13 +90,3 @@ const (
 	// that changed them failed to activate.
 	ReasonActivationFailed xpv2.ConditionReason = "ActivationFailed"
 )
-
-// RuntimeStandby indicates a runtime has started, and waits to take over.
-func RuntimeStandby() xpv2.Condition {
-	return xpv2.Condition{Type: "RuntimeHealthy", Status: corev1.ConditionFalse, Reason: ReasonRuntimeStandby, LastTransitionTime: metav1.Now()}
-}
-
-// RuntimeStopped indicates an inactive revision's runtime has stopped.
-func RuntimeStopped() xpv2.Condition {
-	return xpv2.Condition{Type: "RuntimeHealthy", Status: corev1.ConditionFalse, Reason: ReasonRuntimeStopped, LastTransitionTime: metav1.Now()}
-}

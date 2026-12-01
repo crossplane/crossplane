@@ -31,7 +31,6 @@ import (
 
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
-	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
@@ -177,13 +176,13 @@ func started(rev v1.PackageRevision) bool {
 	if c.ObservedGeneration != rev.GetGeneration() {
 		return false
 	}
-	return c.Status == corev1.ConditionTrue || c.Reason == v1alpha1.ReasonRuntimeStandby
+	return c.Status == corev1.ConditionTrue || c.Reason == v1.ReasonRuntimeStandby
 }
 
 // stopped returns true if an inactive revision's runtime has stopped.
 func stopped(rev v1.PackageRevision) bool {
 	c := rev.GetCondition(v1.TypeRuntimeHealthy)
-	return c.ObservedGeneration == rev.GetGeneration() && c.Reason == v1alpha1.ReasonRuntimeStopped
+	return c.ObservedGeneration == rev.GetGeneration() && c.Reason == v1.ReasonRuntimeStopped
 }
 
 // safeHandoff returns true if a provider's old and new runtimes can run side by
