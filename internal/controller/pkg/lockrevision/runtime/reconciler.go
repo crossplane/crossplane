@@ -48,12 +48,13 @@ import (
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
-	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/revision"
 	"github.com/crossplane/crossplane/v2/internal/initializer"
 	"github.com/crossplane/crossplane/v2/internal/ssa"
 )
@@ -332,13 +333,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, UpdateStatus(ctx, r.client, rev)
 	}
 
+	lrs := &v1alpha1.LockRevisionList{}
+	if err := r.client.List(ctx, lrs); err != nil {
+		err = errors.Wrap(err, "cannot list LockRevisions")
+		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
+		r.record.Event(rev, event.Warning(reasonRun, err))
+		_ = UpdateStatus(ctx, r.client, rev)
+		return reconcile.Result{}, err
+	}
+
 	// We never run a tag, which could move. We leave any runtime another
-	// package manager started alone until the package manager pins a
-	// digest.
-	digest := revision.Digest(rev)
+	// package manager started alone until a LockRevision pins a digest. A
+	// LockRevision being created reconciles us again.
+	digest := history.Digest(lrs.Items, rev)
 	if digest == "" {
-		log.Debug("Waiting for the package manager to pin the revision to a digest")
-		status.MarkConditions(v1.RuntimeUnknownHealth().WithMessage("Waiting for the package manager to pin the revision to a digest"))
+		log.Debug("Waiting for a LockRevision to pin the revision to a digest")
+		status.MarkConditions(v1.RuntimeUnknownHealth().WithMessage("Waiting for a LockRevision to pin the revision to a digest"))
 		return reconcile.Result{}, UpdateStatus(ctx, r.client, rev)
 	}
 

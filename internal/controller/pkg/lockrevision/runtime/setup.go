@@ -22,6 +22,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -36,6 +37,7 @@ import (
 
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 )
@@ -50,16 +52,17 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 	functions := o.PackageRuntime.For(v1.FunctionKind) == controller.PackageRuntimeDeployment
 
 	type kind struct {
-		name   string
-		newRev func() v1.PackageRevisionWithRuntime
-		list   func() v1.PackageRevisionList
+		name    string
+		pkgKind string
+		newRev  func() v1.PackageRevisionWithRuntime
+		list    func() v1.PackageRevisionList
 	}
 	var kinds []kind
 	if providers {
-		kinds = append(kinds, kind{"providerrevision", func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }, func() v1.PackageRevisionList { return &v1.ProviderRevisionList{} }})
+		kinds = append(kinds, kind{"providerrevision", v1.ProviderKind, func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} }, func() v1.PackageRevisionList { return &v1.ProviderRevisionList{} }})
 	}
 	if functions {
-		kinds = append(kinds, kind{"functionrevision", func() v1.PackageRevisionWithRuntime { return &v1.FunctionRevision{} }, func() v1.PackageRevisionList { return &v1.FunctionRevisionList{} }})
+		kinds = append(kinds, kind{"functionrevision", v1.FunctionKind, func() v1.PackageRevisionWithRuntime { return &v1.FunctionRevision{} }, func() v1.PackageRevisionList { return &v1.FunctionRevisionList{} }})
 	}
 
 	for _, k := range kinds {
@@ -91,7 +94,8 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 			Owns(&corev1.Secret{}).
 			Owns(&corev1.ServiceAccount{}).
 			Watches(&v1beta1.DeploymentRuntimeConfig{}, all).
-			Watches(&v1beta1.ImageConfig{}, all)
+			Watches(&v1beta1.ImageConfig{}, all).
+			Watches(&v1alpha1.LockRevision{}, handler.EnqueueRequestsFromMapFunc(lockedBy(k.pkgKind)), builder.WithPredicates(created()))
 		if k.name == "providerrevision" {
 			// A safe-start provider's runtime scales up when the first MRD
 			// its revision controls activates.
@@ -157,5 +161,33 @@ func mrdActivationChanged() predicate.Predicate {
 			}
 			return o.Spec.State != n.Spec.State
 		},
+	}
+}
+
+// lockedBy enqueues the revisions of the supplied kind of package a
+// LockRevision locks.
+func lockedBy(kind string) handler.MapFunc {
+	return func(_ context.Context, o client.Object) []reconcile.Request {
+		lr, ok := o.(*v1alpha1.LockRevision)
+		if !ok {
+			return nil
+		}
+		var out []reconcile.Request
+		for _, p := range lr.Spec.Packages {
+			if p.Kind == kind {
+				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Revision}})
+			}
+		}
+		return out
+	}
+}
+
+// created accepts only create events. A LockRevision's packages can't change,
+// so only creating one can pin a revision to a digest.
+func created() predicate.Predicate {
+	return predicate.Funcs{
+		UpdateFunc:  func(cevent.UpdateEvent) bool { return false },
+		DeleteFunc:  func(cevent.DeleteEvent) bool { return false },
+		GenericFunc: func(cevent.GenericEvent) bool { return false },
 	}
 }

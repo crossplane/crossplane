@@ -135,6 +135,29 @@ func NewFetchFn(ref string, pkg *content.Package) FetcherFn {
 	}
 }
 
+// pinned locks revision rev-1 of provider-a and of configuration-a to the
+// digest.
+var pinned = v1alpha1.LockRevision{
+	ObjectMeta: metav1.ObjectMeta{Name: "lock-1"},
+	Spec: v1alpha1.LockRevisionSpec{Revision: 1, Packages: []v1alpha1.LockedPackage{
+		{Kind: v1.ProviderKind, Name: "provider-a", Revision: "rev-1", Digest: digest},
+		{Kind: v1.ConfigurationKind, Name: "configuration-a", Revision: "rev-1", Digest: digest},
+	}},
+}
+
+// NewMockListLockRevisionsFn returns a MockListFn that lists the supplied
+// LockRevisions.
+func NewMockListLockRevisionsFn(lrs ...v1alpha1.LockRevision) test.MockListFn {
+	return func(_ context.Context, l client.ObjectList, _ ...client.ListOption) error {
+		lrl, ok := l.(*v1alpha1.LockRevisionList)
+		if !ok {
+			return errors.Errorf("unexpected list %T", l)
+		}
+		lrl.Items = lrs
+		return nil
+	}
+}
+
 func newProviderRevision() v1.PackageRevision { return &v1.ProviderRevision{} }
 
 func newConfigurationRevision() v1.PackageRevision { return &v1.ConfigurationRevision{} }
@@ -218,12 +241,13 @@ func TestReconcile(t *testing.T) {
 			want: want{},
 		},
 		"WaitForDigest": {
-			reason: "A revision of a tag the package manager hasn't pinned to a digest should wait, without fetching the tag.",
+			reason: "A revision of a tag no LockRevision pins to a digest should wait, without fetching the tag. A digest annotation doesn't pin it, because anyone who can update the revision can change it.",
 			params: params{
 				newRev: newProviderRevision,
 				client: &test.MockClient{
+					MockList: NewMockListLockRevisionsFn(),
 					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1", Annotations: map[string]string{v1alpha1.AnnotationDigest: digest}},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
 						}},
@@ -237,13 +261,45 @@ func TestReconcile(t *testing.T) {
 			want: want{
 				statusUpdated: []client.Object{
 					&v1.ProviderRevision{
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1", Annotations: map[string]string{v1alpha1.AnnotationDigest: digest}},
+						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
+							Package: "xpkg.example.io/org/provider-a:v1.0.0",
+						}},
+						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
+							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
+								v1.RevisionUnknownHealth().WithMessage("Waiting for a LockRevision to pin the revision to a digest"),
+							}},
+						}},
+					},
+				},
+			},
+		},
+		"ListLockRevisionsError": {
+			reason: "We should return an error if we can't list the LockRevisions that pin the revision to a digest.",
+			params: params{
+				newRev: newProviderRevision,
+				client: &test.MockClient{
+					MockList: test.NewMockListFn(errBoom),
+					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
+						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
+							Package: "xpkg.example.io/org/provider-a:v1.0.0",
+						}},
+					}),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				},
+			},
+			want: want{
+				err: cmpopts.AnyError,
+				statusUpdated: []client.Object{
+					&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
 						}},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-								v1.RevisionUnknownHealth().WithMessage("Waiting for the package manager to pin the revision to a digest"),
+								v1.RevisionUnhealthy().WithMessage("cannot list LockRevisions: boom"),
 							}},
 						}},
 					},
@@ -507,10 +563,11 @@ func TestReconcile(t *testing.T) {
 			},
 		},
 		"DigestPinnedByPackage": {
-			reason: "A revision whose package reference pins a digest needs no digest annotation. Its resolved package is at that digest.",
+			reason: "A revision no LockRevision locks, whose package reference pins a digest, installs that digest. Its resolved package is at that digest.",
 			params: params{
 				newRev: newProviderRevision,
 				client: &test.MockClient{
+					MockList: NewMockListLockRevisionsFn(),
 					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
@@ -1087,6 +1144,7 @@ func TestReconcile(t *testing.T) {
 			params: params{
 				newRev: newProviderRevision,
 				client: &test.MockClient{
+					MockList: NewMockListLockRevisionsFn(),
 					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
@@ -1106,7 +1164,7 @@ func TestReconcile(t *testing.T) {
 						}},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-								v1.RevisionUnknownHealth().WithMessage("Waiting for the package manager to pin the revision to a digest"),
+								v1.RevisionUnknownHealth().WithMessage("Waiting for a LockRevision to pin the revision to a digest"),
 							}},
 						}},
 					},
@@ -1120,6 +1178,11 @@ func TestReconcile(t *testing.T) {
 			c := &writeRecorder{Client: tc.params.client}
 			if tc.params.client.MockScheme == nil {
 				tc.params.client.MockScheme = test.NewMockSchemeFn(newScheme(t))
+			}
+			// Unless a case says otherwise, a LockRevision pins revision rev-1
+			// to the digest.
+			if tc.params.client.MockList == nil {
+				tc.params.client.MockList = NewMockListLockRevisionsFn(pinned)
 			}
 			r := NewReconciler(c, tc.params.fetcher, tc.params.newRev, WithVersioner(tc.params.versioner))
 

@@ -72,10 +72,10 @@ type cluster struct {
 	// every Deployment the reconciler applies.
 	deployment appsv1.DeploymentStatus
 
-	// Errors to return. getErr is keyed by the Go type name of the object
-	// to get, like ServiceAccount.
+	// Errors to return. getErr and listErr are keyed by the Go type name of
+	// the object or list, like ServiceAccount or PodList.
 	getErr    map[string]error
-	listErr   error
+	listErr   map[string]error
 	createErr error
 	updateErr error
 	deleteErr error
@@ -125,12 +125,18 @@ func (c *cluster) client(w *writes) *test.MockClient {
 			return kerrors.NewNotFound(schema.GroupResource{}, key.Name)
 		},
 		MockList: func(_ context.Context, l client.ObjectList, opts ...client.ListOption) error {
-			if c.listErr != nil {
-				return c.listErr
+			if err := c.listErr[typeName(l)]; err != nil {
+				return err
 			}
 			lo := &client.ListOptions{}
 			lo.ApplyOptions(opts)
 			switch l := l.(type) {
+			case *v1alpha1.LockRevisionList:
+				for _, o := range c.objects {
+					if lr, ok := o.(*v1alpha1.LockRevision); ok {
+						l.Items = append(l.Items, *lr)
+					}
+				}
 			case *v1.ProviderRevisionList:
 				for _, o := range c.objects {
 					if r, ok := o.(*v1.ProviderRevision); ok && lo.LabelSelector.Matches(labels.Set(r.GetLabels())) {
@@ -270,7 +276,6 @@ func providerRevision(mods ...revisionModifier) *v1.ProviderRevision {
 	}
 	for _, m := range append([]revisionModifier{
 		withDesiredState(v1.PackageRevisionActive),
-		withDigest(digest),
 		withPackage("xpkg.example.io/org/provider-a:v1.0.0"),
 		withResolvedPackage("xpkg.example.io/org/provider-a:v1.0.0"),
 	}, mods...) {
@@ -292,7 +297,6 @@ func functionRevision(mods ...revisionModifier) *v1.FunctionRevision {
 	}
 	for _, m := range append([]revisionModifier{
 		withDesiredState(v1.PackageRevisionActive),
-		withDigest(digest),
 		withPackage("xpkg.example.io/org/function-a:v1.0.0"),
 		withResolvedPackage("xpkg.example.io/org/function-a:v1.0.0"),
 	}, mods...) {
@@ -366,6 +370,15 @@ func TestReconcile(t *testing.T) {
 	}
 	defaultConfig := &v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
 	core := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: coreSA}}
+	// pinned locks revision rev-1 of provider-a and of function-a to the
+	// digest.
+	pinned := &v1alpha1.LockRevision{
+		ObjectMeta: metav1.ObjectMeta{Name: "lock-1"},
+		Spec: v1alpha1.LockRevisionSpec{Revision: 1, Packages: []v1alpha1.LockedPackage{
+			{Kind: v1.ProviderKind, Name: "provider-a", Revision: "rev-1", Digest: digest},
+			{Kind: v1.FunctionKind, Name: "function-a", Revision: "rev-1", Digest: digest},
+		}},
+	}
 	providerSA := &corev1.ServiceAccount{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: controlledBy("ProviderRevision")},
@@ -459,6 +472,7 @@ func TestReconcile(t *testing.T) {
 						),
 						defaultConfig,
 						core,
+						pinned,
 					},
 					deployment: available,
 				},
@@ -493,6 +507,7 @@ func TestReconcile(t *testing.T) {
 							}},
 						},
 						core,
+						pinned,
 					},
 					deployment: available,
 				},
@@ -532,7 +547,7 @@ func TestReconcile(t *testing.T) {
 			reason: "An active revision's runtime is unhealthy if we can't look up the ImageConfig that chooses its runtime config.",
 			params: params{
 				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
-				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core}},
+				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core, pinned}},
 				config: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
 					return "", nil, errBoom
 				}},
@@ -549,7 +564,7 @@ func TestReconcile(t *testing.T) {
 			reason: "An active revision's runtime is unhealthy if its DeploymentRuntimeConfig doesn't exist.",
 			params: params{
 				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
-				cluster: cluster{objects: []client.Object{providerRevision(), core}},
+				cluster: cluster{objects: []client.Object{providerRevision(), core, pinned}},
 			},
 			want: want{
 				err: cmpopts.AnyError,
@@ -563,7 +578,7 @@ func TestReconcile(t *testing.T) {
 			reason: "We wait to run a revision's runtime until the revision controller resolves its package.",
 			params: params{
 				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
-				cluster: cluster{objects: []client.Object{providerRevision(withResolvedPackage("")), defaultConfig, core}},
+				cluster: cluster{objects: []client.Object{providerRevision(withResolvedPackage("")), defaultConfig, core, pinned}},
 			},
 			want: want{writes: writes{Status: providerRevision(
 				withResolvedPackage(""),
@@ -572,29 +587,43 @@ func TestReconcile(t *testing.T) {
 			)}},
 		},
 		"WaitForDigest": {
-			reason: "We never run a tag. We wait until the package manager pins the revision to a digest.",
+			reason: "We never run a tag. We wait until a LockRevision pins the revision to a digest. A digest annotation on the revision doesn't pin it, because anyone who can update the revision can change it.",
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{objects: []client.Object{
-					providerRevision(func(r v1.PackageRevisionWithRuntime) { r.SetAnnotations(nil) }),
+					providerRevision(withDigest(digest)),
 					defaultConfig,
 					core,
 				}},
 			},
 			want: want{writes: writes{Status: providerRevision(
-				func(r v1.PackageRevisionWithRuntime) { r.SetAnnotations(nil) },
+				withDigest(digest),
 				providerTLS,
-				withConditions(v1.RuntimeUnknownHealth().WithMessage("Waiting for the package manager to pin the revision to a digest")),
+				withConditions(v1.RuntimeUnknownHealth().WithMessage("Waiting for a LockRevision to pin the revision to a digest")),
 			)}},
 		},
+		"ListLockRevisionsError": {
+			reason: "We should return an error if we can't list the LockRevisions that pin the revision to a digest.",
+			params: params{
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core, pinned}, listErr: map[string]error{"LockRevisionList": errBoom}},
+			},
+			want: want{
+				err: cmpopts.AnyError,
+				writes: writes{Status: providerRevision(
+					providerTLS,
+					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot list LockRevisions: boom")),
+				)},
+			},
+		},
 		"DigestReference": {
-			reason: "A revision whose package reference is a digest runs that digest.",
+			reason: "A revision no LockRevision locks, whose package reference is a digest, runs that digest.",
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
 					objects: []client.Object{
 						providerRevision(
-							func(r v1.PackageRevisionWithRuntime) { r.SetAnnotations(nil) },
+
 							withPackage("xpkg.example.io/org/provider-a@"+digest),
 							withResolvedPackage("xpkg.example.io/org/provider-a@"+digest),
 						),
@@ -613,7 +642,7 @@ func TestReconcile(t *testing.T) {
 				},
 				ServiceAccount: providerSA,
 				Status: providerRevision(
-					func(r v1.PackageRevisionWithRuntime) { r.SetAnnotations(nil) },
+
 					withPackage("xpkg.example.io/org/provider-a@"+digest),
 					withResolvedPackage("xpkg.example.io/org/provider-a@"+digest),
 					providerTLS,
@@ -625,7 +654,7 @@ func TestReconcile(t *testing.T) {
 			reason: "An active revision's runtime is unhealthy if we can't parse its package reference.",
 			params: params{
 				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
-				cluster: cluster{objects: []client.Object{providerRevision(withPackage("not a reference")), defaultConfig, core}},
+				cluster: cluster{objects: []client.Object{providerRevision(withPackage("not a reference")), defaultConfig, core, pinned}},
 			},
 			want: want{
 				err: cmpopts.AnyError,
@@ -648,6 +677,7 @@ func TestReconcile(t *testing.T) {
 						}),
 						defaultConfig,
 						core,
+						pinned,
 					},
 					deployment: available,
 				},
@@ -674,7 +704,7 @@ func TestReconcile(t *testing.T) {
 			reason: "A runtime whose Deployment isn't available is unhealthy, and we check on it again.",
 			params: params{
 				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
-				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core}, deployment: unavailable},
+				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core, pinned}, deployment: unavailable},
 			},
 			want: want{
 				result: reconcile.Result{RequeueAfter: podWait},
@@ -698,7 +728,7 @@ func TestReconcile(t *testing.T) {
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
-					objects: []client.Object{providerRevision(), defaultConfig, core},
+					objects: []client.Object{providerRevision(), defaultConfig, core, pinned},
 					deployment: appsv1.DeploymentStatus{
 						Conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue}},
 					},
@@ -725,7 +755,7 @@ func TestReconcile(t *testing.T) {
 			reason: "A runtime whose Deployment has no Available condition is unhealthy.",
 			params: params{
 				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
-				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core}},
+				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core, pinned}},
 			},
 			want: want{
 				result: reconcile.Result{RequeueAfter: podWait},
@@ -749,7 +779,7 @@ func TestReconcile(t *testing.T) {
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
-					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core},
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core, pinned},
 					pods:       []corev1.Pod{providerPod("rev-1", corev1.PodRunning, 1, running), providerPod("rev-0", corev1.PodRunning, 1, waiting)},
 					deployment: unavailable,
 				},
@@ -777,7 +807,7 @@ func TestReconcile(t *testing.T) {
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
-					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core},
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core, pinned},
 					pods:       []corev1.Pod{providerPod("rev-1", corev1.PodRunning, 2, running, waiting)},
 					deployment: unavailable,
 				},
@@ -805,7 +835,7 @@ func TestReconcile(t *testing.T) {
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
-					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core},
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core, pinned},
 					pods:       []corev1.Pod{providerPod("rev-1", corev1.PodPending, 1)},
 					deployment: unavailable,
 				},
@@ -833,7 +863,7 @@ func TestReconcile(t *testing.T) {
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
-					objects: []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core},
+					objects: []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core, pinned},
 					pods: []corev1.Pod{func() corev1.Pod {
 						p := providerPod("rev-1", corev1.PodRunning, 1, running)
 						p.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
@@ -865,8 +895,8 @@ func TestReconcile(t *testing.T) {
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
-					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core},
-					listErr:    errBoom,
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core, pinned},
+					listErr:    map[string]error{"PodList": errBoom},
 					deployment: unavailable,
 				},
 			},
@@ -893,7 +923,7 @@ func TestReconcile(t *testing.T) {
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
-					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeStart)), defaultConfig, core, mrd(extv1alpha1.ManagedResourceDefinitionInactive)},
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeStart)), defaultConfig, core, pinned, mrd(extv1alpha1.ManagedResourceDefinitionInactive)},
 					deployment: available,
 				},
 			},
@@ -920,7 +950,7 @@ func TestReconcile(t *testing.T) {
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
-					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeStart)), defaultConfig, core, mrd(extv1alpha1.ManagedResourceDefinitionActive)},
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeStart)), defaultConfig, core, pinned, mrd(extv1alpha1.ManagedResourceDefinitionActive)},
 					deployment: available,
 				},
 			},
@@ -948,6 +978,7 @@ func TestReconcile(t *testing.T) {
 						providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeStart), withConditions(v1.RuntimeActive())),
 						defaultConfig,
 						core,
+						pinned,
 						mrd(extv1alpha1.ManagedResourceDefinitionInactive),
 					},
 					deployment: available,
@@ -973,8 +1004,8 @@ func TestReconcile(t *testing.T) {
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
-					objects: []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeStart)), defaultConfig, core},
-					listErr: errBoom,
+					objects: []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeStart)), defaultConfig, core, pinned},
+					listErr: map[string]error{"ManagedResourceDefinitionList": errBoom},
 				},
 			},
 			want: want{
@@ -991,7 +1022,7 @@ func TestReconcile(t *testing.T) {
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
-					objects: []client.Object{providerRevision(), defaultConfig},
+					objects: []client.Object{providerRevision(), defaultConfig, pinned},
 					getErr:  map[string]error{"ServiceAccount": errBoom},
 				},
 			},
@@ -1009,6 +1040,7 @@ func TestReconcile(t *testing.T) {
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
 					objects: []client.Object{
+						pinned,
 						providerRevision(withImageConfigRefs(v1.ImageConfigRef{Name: "pull-ic", Reason: v1.ImageConfigReasonSetPullSecret})),
 						defaultConfig,
 						&corev1.ServiceAccount{
@@ -1054,6 +1086,7 @@ func TestReconcile(t *testing.T) {
 						providerRevision(withImageConfigRefs(v1.ImageConfigRef{Name: "pull-ic", Reason: v1.ImageConfigReasonSetPullSecret})),
 						defaultConfig,
 						core,
+						pinned,
 					},
 					getErr: map[string]error{"ImageConfig": errBoom},
 				},
@@ -1081,6 +1114,7 @@ func TestReconcile(t *testing.T) {
 							}},
 						},
 						core,
+						pinned,
 					},
 					deployment: available,
 				},
@@ -1105,6 +1139,7 @@ func TestReconcile(t *testing.T) {
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
 					objects: []client.Object{
+						pinned,
 						providerRevision(),
 						defaultConfig,
 						&corev1.ServiceAccount{
@@ -1150,7 +1185,7 @@ func TestReconcile(t *testing.T) {
 			reason: "We should return an error if we can't create a runtime's ServiceAccount.",
 			params: params{
 				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
-				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core}, createErr: errBoom},
+				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core, pinned}, createErr: errBoom},
 			},
 			want: want{
 				err: cmpopts.AnyError,
@@ -1167,7 +1202,7 @@ func TestReconcile(t *testing.T) {
 			reason: "We should return an error if we can't apply a runtime's Deployment.",
 			params: params{
 				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
-				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core}, applyErr: errBoom},
+				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core, pinned}, applyErr: errBoom},
 			},
 			want: want{
 				err: cmpopts.AnyError,
@@ -1195,6 +1230,7 @@ func TestReconcile(t *testing.T) {
 						functionRevision(),
 						defaultConfig,
 						core,
+						pinned,
 						&corev1.Secret{
 							ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "crossplane-root-ca"},
 							Data:       map[string][]byte{corev1.TLSPrivateKeyKey: caKey, corev1.TLSCertKey: caCert},
@@ -1230,7 +1266,7 @@ func TestReconcile(t *testing.T) {
 			reason: "We should return an error if we can't apply a function revision's Service.",
 			params: params{
 				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.FunctionRevision{} },
-				cluster: cluster{objects: []client.Object{functionRevision(), defaultConfig, core}, applyErr: errBoom},
+				cluster: cluster{objects: []client.Object{functionRevision(), defaultConfig, core, pinned}, applyErr: errBoom},
 			},
 			want: want{
 				err: cmpopts.AnyError,
@@ -1247,7 +1283,7 @@ func TestReconcile(t *testing.T) {
 			reason: "We should return an error if we can't generate a function revision's TLS server certificate.",
 			params: params{
 				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.FunctionRevision{} },
-				cluster: cluster{objects: []client.Object{functionRevision(), defaultConfig, core}, getErr: map[string]error{"Secret": errBoom}},
+				cluster: cluster{objects: []client.Object{functionRevision(), defaultConfig, core, pinned}, getErr: map[string]error{"Secret": errBoom}},
 			},
 			want: want{
 				err: cmpopts.AnyError,
@@ -1420,7 +1456,7 @@ func TestReconcile(t *testing.T) {
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
 					objects: []client.Object{providerRevision(withDesiredState(v1.PackageRevisionInactive)), defaultConfig},
-					listErr: errBoom,
+					listErr: map[string]error{"PodList": errBoom},
 				},
 			},
 			want: want{

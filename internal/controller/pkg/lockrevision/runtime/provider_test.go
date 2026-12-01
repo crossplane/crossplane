@@ -124,7 +124,7 @@ func TestProviderReconcile(t *testing.T) {
 		},
 		"ListRevisionsError": {
 			reason: "We should return an error if we can't tell whether the provider has revisions.",
-			params: params{cluster: cluster{objects: []client.Object{provider()}, listErr: errBoom}},
+			params: params{cluster: cluster{objects: []client.Object{provider()}, listErr: map[string]error{"ProviderRevisionList": errBoom}}},
 			want:   want{err: cmpopts.AnyError},
 		},
 		"ImageConfigError": {

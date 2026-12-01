@@ -472,7 +472,9 @@ schemas whole. The controller records each such revision in the LockRevision's
 
 Each runtime Deployment runs the digest the LockRevision pins, at the location
 an ImageConfig rewrites it to, so a pod that restarts after a tag moves runs the
-same package. A provider's Service and TLS Secrets belong to the Provider rather
+same package. The revision and runtime controllers read that digest from the
+LockRevisions that lock a revision, whose packages can't change, so updating a
+revision can't change what it runs. A provider's Service and TLS Secrets belong to the Provider rather
 than a revision, and the controller points the Service at the revision that
 serves. Each revision that runs with a ServiceAccount a DeploymentRuntimeConfig
 names becomes one of its owners, without controlling it. A revision activation

@@ -32,6 +32,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	cevent "sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -54,6 +56,7 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 	pkgrevision "github.com/crossplane/crossplane/v2/internal/controller/pkg/revision"
 )
@@ -135,15 +138,6 @@ func NewReconciler(c client.Client, f Fetcher, newRev func() v1.PackageRevision,
 	return r
 }
 
-// Digest returns the digest a revision installs: the one the package manager
-// pinned it to, or the one its package reference pins.
-func Digest(rev v1.PackageRevision) string {
-	if d := rev.GetAnnotations()[v1alpha1.AnnotationDigest]; d != "" {
-		return d
-	}
-	return plan.PinnedDigest(rev.GetPackageRevisionSpec().Package)
-}
-
 // Reconcile a package revision.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	log := r.log.WithValues("request", req)
@@ -166,12 +160,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	status := r.conditions.For(rev)
 	spec := rev.GetPackageRevisionSpec()
 
+	lrs := &v1alpha1.LockRevisionList{}
+	if err := r.client.List(ctx, lrs); err != nil {
+		err = errors.Wrap(err, "cannot list LockRevisions")
+		status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
+		r.record.Event(rev, event.Warning(reasonFetch, err))
+		_ = UpdateStatus(ctx, r.client, rev)
+		return reconcile.Result{}, err
+	}
+
 	// We never fetch a tag, which could move. A revision installs the
-	// digest the package manager pinned.
-	digest := Digest(rev)
+	// digest a LockRevision pins. A LockRevision being created reconciles
+	// us again.
+	digest := history.Digest(lrs.Items, rev)
 	if digest == "" {
-		log.Debug("Waiting for the package manager to pin the revision to a digest")
-		status.MarkConditions(v1.RevisionUnknownHealth().WithMessage("Waiting for the package manager to pin the revision to a digest"))
+		log.Debug("Waiting for a LockRevision to pin the revision to a digest")
+		status.MarkConditions(v1.RevisionUnknownHealth().WithMessage("Waiting for a LockRevision to pin the revision to a digest"))
 		return reconcile.Result{}, UpdateStatus(ctx, r.client, rev)
 	}
 
@@ -319,13 +323,14 @@ func UpdateStatus(ctx context.Context, c client.Client, rev v1.PackageRevision) 
 // revision.
 func Setup(mgr ctrl.Manager, f Fetcher, o controller.Options) error {
 	for _, k := range []struct {
-		kind string
-		obj  func() v1.PackageRevision
-		list v1.PackageRevisionList
+		kind    string
+		pkgKind string
+		obj     func() v1.PackageRevision
+		list    v1.PackageRevisionList
 	}{
-		{kind: v1.ProviderRevisionKind, obj: func() v1.PackageRevision { return &v1.ProviderRevision{} }, list: &v1.ProviderRevisionList{}},
-		{kind: v1.ConfigurationRevisionKind, obj: func() v1.PackageRevision { return &v1.ConfigurationRevision{} }, list: &v1.ConfigurationRevisionList{}},
-		{kind: v1.FunctionRevisionKind, obj: func() v1.PackageRevision { return &v1.FunctionRevision{} }, list: &v1.FunctionRevisionList{}},
+		{kind: v1.ProviderRevisionKind, pkgKind: v1.ProviderKind, obj: func() v1.PackageRevision { return &v1.ProviderRevision{} }, list: &v1.ProviderRevisionList{}},
+		{kind: v1.ConfigurationRevisionKind, pkgKind: v1.ConfigurationKind, obj: func() v1.PackageRevision { return &v1.ConfigurationRevision{} }, list: &v1.ConfigurationRevisionList{}},
+		{kind: v1.FunctionRevisionKind, pkgKind: v1.FunctionKind, obj: func() v1.PackageRevision { return &v1.FunctionRevision{} }, list: &v1.FunctionRevisionList{}},
 	} {
 		name := "lockrevision/revision/" + strings.ToLower(k.kind)
 		log := o.Logger.WithValues("controller", name)
@@ -346,9 +351,39 @@ func Setup(mgr ctrl.Manager, f Fetcher, o controller.Options) error {
 		}
 		// ImageConfigs decide where a revision's package comes from.
 		b = b.Watches(&v1beta1.ImageConfig{}, pkgrevision.EnqueuePackageRevisionsForImageConfig(mgr.GetClient(), k.list, log))
+		// Creating a LockRevision can pin a revision to a digest. Its
+		// packages can't change.
+		b = b.Watches(&v1alpha1.LockRevision{}, handler.EnqueueRequestsFromMapFunc(lockedBy(k.pkgKind)), builder.WithPredicates(created()))
 		if err := b.WithOptions(o.ForControllerRuntime()).Complete(errors.WithSilentRequeueOnConflict(r)); err != nil {
 			return errors.Wrapf(err, "cannot set up the %s controller", name)
 		}
 	}
 	return nil
+}
+
+// lockedBy enqueues the revisions of the supplied kind of package a
+// LockRevision locks.
+func lockedBy(kind string) handler.MapFunc {
+	return func(_ context.Context, o client.Object) []reconcile.Request {
+		lr, ok := o.(*v1alpha1.LockRevision)
+		if !ok {
+			return nil
+		}
+		var out []reconcile.Request
+		for _, p := range lr.Spec.Packages {
+			if p.Kind == kind {
+				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Revision}})
+			}
+		}
+		return out
+	}
+}
+
+// created accepts only create events.
+func created() predicate.Predicate {
+	return predicate.Funcs{
+		UpdateFunc:  func(cevent.UpdateEvent) bool { return false },
+		DeleteFunc:  func(cevent.DeleteEvent) bool { return false },
+		GenericFunc: func(cevent.GenericEvent) bool { return false },
+	}
 }

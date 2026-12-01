@@ -48,7 +48,6 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
-	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/revision"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/schema"
 )
 
@@ -660,7 +659,7 @@ func (r *Reconciler) stray(ctx context.Context, p v1alpha1.LockedPackage) (*v1al
 		}
 		ho := &v1alpha1.HandOff{Kind: p.Kind, Name: p.Name, FromPackage: p.Name, FromRevision: rev.GetName()}
 		// Without a digest we can't tell what the revision installs.
-		if d := revision.Digest(rev); d != "" {
+		if d := annotatedDigest(rev); d != "" {
 			if src, ver, err := plan.ParseRef(rev.GetPackageRevisionSpec().Package); err == nil {
 				ho.FromSource, ho.FromVersion, ho.FromDigest = src, ver, d
 			}
@@ -668,6 +667,15 @@ func (r *Reconciler) stray(ctx context.Context, p v1alpha1.LockedPackage) (*v1al
 		return ho, nil
 	}
 	return nil, nil //nolint:nilnil // No stray isn't an error.
+}
+
+// annotatedDigest returns the digest the package manager annotated a revision
+// with, or the one its package reference pins.
+func annotatedDigest(rev v1.PackageRevision) string {
+	if d := rev.GetAnnotations()[v1alpha1.AnnotationDigest]; d != "" {
+		return d
+	}
+	return plan.PinnedDigest(rev.GetPackageRevisionSpec().Package)
 }
 
 // sharesSchema returns true if two packages define a schema with the same name.

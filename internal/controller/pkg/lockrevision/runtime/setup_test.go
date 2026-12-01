@@ -17,14 +17,19 @@ limitations under the License.
 package runtime
 
 import (
+	"context"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
+	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 )
 
 func TestMRDActivationChanged(t *testing.T) {
@@ -76,6 +81,41 @@ func TestMRDActivationChanged(t *testing.T) {
 			got := mrdActivationChanged().Update(event.UpdateEvent{ObjectOld: tc.old, ObjectNew: tc.new})
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("\n%s\nmrdActivationChanged().Update(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestLockedBy(t *testing.T) {
+	lr := &v1alpha1.LockRevision{Spec: v1alpha1.LockRevisionSpec{Packages: []v1alpha1.LockedPackage{
+		{Kind: v1.ProviderKind, Name: "provider-a", Revision: "provider-a-1"},
+		{Kind: v1.FunctionKind, Name: "function-a", Revision: "function-a-1"},
+	}}}
+
+	cases := map[string]struct {
+		reason string
+		kind   string
+		obj    client.Object
+		want   []reconcile.Request
+	}{
+		"Providers": {
+			reason: "A LockRevision should enqueue the provider revisions it locks.",
+			kind:   v1.ProviderKind,
+			obj:    lr,
+			want:   []reconcile.Request{{NamespacedName: types.NamespacedName{Name: "provider-a-1"}}},
+		},
+		"NotALockRevision": {
+			reason: "Another object should enqueue nothing.",
+			kind:   v1.ProviderKind,
+			obj:    &v1.ProviderRevision{},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := lockedBy(tc.kind)(context.Background(), tc.obj)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("\n%s\nlockedBy(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}
