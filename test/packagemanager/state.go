@@ -101,6 +101,13 @@ type State struct {
 	// once. Nil unless the scenario runs pods.
 	Overlaps []string `json:"overlaps,omitempty"`
 
+	// Starts counts how many times the package manager started each
+	// revision's runtime, by making the revision active, for revisions it
+	// started more than once. An upgrade that aborts starts the old
+	// revision's runtime twice: once when it's installed, and again when the
+	// package manager restores it.
+	Starts map[string]int `json:"starts,omitempty"`
+
 	// LockRevisions are the LockRevisions nothing has superseded, oldest
 	// first. Nil unless the package manager uses LockRevisions.
 	LockRevisions []LockRevision `json:"lockRevisions,omitempty"`
@@ -272,6 +279,13 @@ func (h *Harness) Observe(ctx context.Context) (State, error) { //nolint:gocogni
 
 	if h.cfg.Pods {
 		s.Overlaps = h.Kubelet.Overlaps()
+	}
+
+	for rev, n := range h.Starts.Restarts() {
+		if s.Starts == nil {
+			s.Starts = map[string]int{}
+		}
+		s.Starts[norm(rev)] = n
 	}
 
 	if h.cfg.Set.LockRevisions {

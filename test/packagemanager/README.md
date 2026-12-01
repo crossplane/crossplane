@@ -66,7 +66,10 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
 * `Want`: the state the LockRevision package manager should reach, in YAML.
   `State` in `state.go` says what that covers and how it's normalised.
   Revision names become `<package>@<tag or digest>`, like
-  `provider-nop@v0.4.0`. The current package manager runs tags rather than
+  `provider-nop@v0.4.0`. `starts` counts the revisions the package manager
+  started more than once, such as one an aborted upgrade restored, so a
+  scenario sees a change that's retried, or a runtime that's stopped and
+  started again. The current package manager runs tags rather than
   digests, its provider revisions control their provider's Service and
   Secrets, and it has no LockRevisions. It derives the state it reaches from
   `Want` in those ways, so scenarios don't list them as divergences.

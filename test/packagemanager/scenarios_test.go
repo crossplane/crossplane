@@ -1779,6 +1779,7 @@ secrets:
 requests: []
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.3.1]}
+starts: {provider-nop@v0.3.1: 2}
 `),
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {Reason: "resolves the tag again", Want: new(MustParseState(`
@@ -2091,9 +2092,10 @@ secrets:
 - {name: upbound-provider-family-aws-tls-server, controller: Provider/upbound-provider-family-aws}
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-aws-account@v2.9.0, upbound-provider-family-aws@v2.9.0]}
+starts: {provider-aws-account@v2.9.0: 2, upbound-provider-family-aws@v2.9.0: 2}
 `),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "installs Crossplane Contrib's family provider beside Upbound's, and leaves both running", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
+			CurrentPackageManager: {Reason: "installs Crossplane Contrib's family provider beside Upbound's, and leaves both running", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Starts"}},
 		},
 	},
 	"TurnOnLockRevisions": {
@@ -3676,9 +3678,10 @@ secrets:
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.3.1]}
 - {desiredState: Active, active: "False", reason: Failed, locks: [provider-nop@v0.4.0]}
+starts: {provider-nop@v0.3.1: 2}
 `),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "deletes the old runtime and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
+			CurrentPackageManager: {Reason: "deletes the old runtime and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Starts"}},
 		},
 		// currentRevision names the revision for the package's spec once one
 		// exists, even though activating it failed.
@@ -5493,11 +5496,12 @@ secrets:
 - {name: provider-nop-tls-server, controller: Provider/provider-nop}
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.4.0]}
+starts: {provider-nop@v0.4.0: 2}
 `),
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {
 				Reason:  "derives revision names from the generation, so the revert creates a third revision",
-				Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"},
+				Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Starts"},
 			},
 		},
 	},
@@ -6770,7 +6774,7 @@ lockRevisions:
 			CurrentPackageManager: {Reason: "deactivates the running revision as soon as the package's spec changes, whatever the activation policy", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments"}},
 		},
 		ExpectedFailures: map[string][]ExpectedFailure{
-			LockRevisionsPackageManager: {{Finding: "P5", Reason: "reuses the earlier LockRevision as approved without checking the package's activation policy", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}}},
+			LockRevisionsPackageManager: {{Finding: "P5", Reason: "reuses the earlier LockRevision as approved without checking the package's activation policy", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions", "Starts"}}},
 		},
 	},
 	"RollbackPastBreakingChangeAwaitsApproval": {
@@ -6921,7 +6925,7 @@ fields:
 `))))},
 		},
 		ExpectedFailures: map[string][]ExpectedFailure{
-			LockRevisionsPackageManager: {{Finding: "P5", Reason: "reuses the earlier LockRevision as approved, and records no schema changes for it, so nothing needs approval", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Fields", "LockRevisions"}}},
+			LockRevisionsPackageManager: {{Finding: "P5", Reason: "reuses the earlier LockRevision as approved, and records no schema changes for it, so nothing needs approval", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Fields", "LockRevisions", "Starts"}}},
 		},
 	},
 	"DeletingRootKeepsDependencyVersion": {
@@ -7114,7 +7118,7 @@ secrets:
 `))))},
 		},
 		ExpectedFailures: map[string][]ExpectedFailure{
-			LockRevisionsPackageManager: {{Finding: "P6", Reason: "ignores the deleted root when it looks for a LockRevision to return to, so it reuses the one from before the root was installed and downgrades the dependency", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}}},
+			LockRevisionsPackageManager: {{Finding: "P6", Reason: "ignores the deleted root when it looks for a LockRevision to return to, so it reuses the one from before the root was installed and downgrades the dependency", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions", "Starts"}}},
 		},
 	},
 	"FailedChangeToInstalledDependencyIsHeldBack": {
@@ -7150,8 +7154,15 @@ spec:
   runtimeConfigRef:
     name: does-not-exist
 `),
-			Settle{},
+			AwaitLockRevision{Reason: "Failed"},
+			// Longer than several retries with backoff would take, so the
+			// scenario can tell a change that's held back from one that's
+			// retried slowly.
+			Settle{Quiet: 60 * time.Second},
 		},
+		// The old runtime starts twice: when it's installed, and when the
+		// package manager restores it. It starts again each time the
+		// package manager retries the change.
 		Want: MustParseState(`
 lock:
 - name: crossplane-contrib-provider-nop@v0.2.1
@@ -7217,12 +7228,13 @@ secrets:
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [crossplane-contrib-provider-nop@v0.2.1, depends-on-provider-nop@v0.2.1]}
 - {desiredState: Active, active: "False", reason: Failed, locks: [crossplane-contrib-provider-nop@v0.2.1+does-not-exist, depends-on-provider-nop@v0.2.1]}
+starts: {crossplane-contrib-provider-nop@v0.2.1: 2}
 `),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "deactivates the running revision as soon as the new one exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments"}},
+			CurrentPackageManager: {Reason: "deactivates the running revision as soon as the new one exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Starts"}},
 		},
 		ExpectedFailures: map[string][]ExpectedFailure{
-			LockRevisionsPackageManager: {{Finding: "P3", Reason: "only holds back roots a user installed, so it plans the same change again and the failed activation repeats", Differs: []string{"LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}}},
+			LockRevisionsPackageManager: {{Finding: "P3", Reason: "only holds back roots a user installed, so it plans the same change again, and the control plane never settles because the failed activation repeats", Step: new(4)}},
 		},
 	},
 	"LoadErrorPastDeadlineAborts": {
@@ -7309,12 +7321,13 @@ secrets:
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.3.1]}
 - {desiredState: Active, active: "False", reason: Failed, locks: [provider-nop@v0.4.0]}
+starts: {provider-nop@v0.3.1: 2}
 `),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
+			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Starts"}},
 		},
 		ExpectedFailures: map[string][]ExpectedFailure{
-			LockRevisionsPackageManager: {{Finding: "A1", Reason: "waits without a deadline when it can't load the packages it activates", Differs: []string{"LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}}},
+			LockRevisionsPackageManager: {{Finding: "A1", Reason: "waits without a deadline when it can't load the packages it activates", Differs: []string{"LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions", "Starts"}}},
 		},
 	},
 	"DeletingActivatingLockRevisionRestoresRuntime": {
@@ -7399,12 +7412,13 @@ secrets:
 - {name: provider-nop-tls-server, controller: Provider/provider-nop}
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.3.1]}
+starts: {provider-nop@v0.3.1: 2}
 `),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
+			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Starts"}},
 		},
 		ExpectedFailures: map[string][]ExpectedFailure{
-			LockRevisionsPackageManager: {{Finding: "A1, H5", Reason: "marks a deleted LockRevision it can't load as failed and releases it without restoring the old runtime, and names the running revision as currentRevision", Differs: []string{"Packages", "Revisions", "Controllers", "Deployments", "Services"}}},
+			LockRevisionsPackageManager: {{Finding: "A1, H5", Reason: "marks a deleted LockRevision it can't load as failed and releases it without restoring the old runtime, and names the running revision as currentRevision", Differs: []string{"Packages", "Revisions", "Controllers", "Deployments", "Services", "Starts"}}},
 		},
 	},
 	"DeletingIrreversibleActivationKeepsOneActive": {
@@ -7629,12 +7643,13 @@ secrets:
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.3.1]}
 - {desiredState: Active, active: "False", reason: Failed, locks: [provider-nop@v0.4.0]}
+starts: {provider-nop@v0.3.1: 2}
 `),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
+			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Starts"}},
 		},
 		ExpectedFailures: map[string][]ExpectedFailure{
-			LockRevisionsPackageManager: {{Finding: "A4", Reason: "lets someone delete the active LockRevision, then treats the missing LockRevision as nothing to restore", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}}},
+			LockRevisionsPackageManager: {{Finding: "A4", Reason: "lets someone delete the active LockRevision, then treats the missing LockRevision as nothing to restore", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions", "Starts"}}},
 		},
 	},
 	"UpgradeAfterDegradedRemovesKeptField": {
@@ -8011,12 +8026,13 @@ secrets:
 lockRevisions:
 - {desiredState: Active, active: "False", reason: Failed, locks: [function-dummy@v0.4.0, provider-nop@v0.4.0]}
 - {desiredState: Active, active: "True", reason: Committed, locks: [function-dummy@v0.4.1, provider-nop@v0.3.1]}
+starts: {provider-nop@v0.3.1: 2}
 `),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "deletes the old provider runtime as soon as the new revision exists, and deactivates the running function revision whatever its activation policy", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
+			CurrentPackageManager: {Reason: "deletes the old provider runtime as soon as the new revision exists, and deactivates the running function revision whatever its activation policy", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Starts"}},
 		},
 		ExpectedFailures: map[string][]ExpectedFailure{
-			LockRevisionsPackageManager: {{Finding: "P8, H5", Reason: "activates the approved LockRevision with the failed change in it, and blames its failure on the function. It also names the provider's running revision as its currentRevision", Differs: []string{"Lock", "Packages", "Revisions", "Deployments", "Services", "Secrets", "LockRevisions"}}},
+			LockRevisionsPackageManager: {{Finding: "P8, H5", Reason: "activates the approved LockRevision with the failed change in it, and blames its failure on the function. It also names the provider's running revision as its currentRevision", Differs: []string{"Lock", "Packages", "Revisions", "Deployments", "Services", "Secrets", "LockRevisions", "Starts"}}},
 		},
 	},
 	"LeftoverDependencyDoesNotBlockOtherRoots": {
@@ -8700,7 +8716,7 @@ lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-family-aws@v2.9.0, provider-aws-account@v2.9.0, provider-aws-scheduler@v2.9.0, provider-aws-sfn@v2.9.0, provider-aws-sqs@v2.9.0, provider-aws-swf@v2.9.0, provider-aws-xray@v2.9.0]}
 `),
 		ExpectedFailures: map[string][]ExpectedFailure{
-			LockRevisionsPackageManager: {{Finding: "A2", Reason: "applies one deadline to the whole activation, so the second batch of runtimes runs out of time", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}}},
+			LockRevisionsPackageManager: {{Finding: "A2", Reason: "applies one deadline to the whole activation, so the second batch of runtimes runs out of time", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions", "Starts"}}},
 		},
 	},
 	"AbortStopsNewRuntimeBeforeRestoringOld": {
@@ -8786,9 +8802,10 @@ secrets:
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.3.1]}
 - {desiredState: Active, active: "False", reason: Failed, locks: [provider-nop@v0.4.0]}
+starts: {provider-nop@v0.3.1: 2}
 `),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Overlaps"}},
+			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Overlaps", "Starts"}},
 		},
 		ExpectedFailures: map[string][]ExpectedFailure{
 			LockRevisionsPackageManager: {

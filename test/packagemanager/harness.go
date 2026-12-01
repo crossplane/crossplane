@@ -198,6 +198,7 @@ type Config struct {
 type Harness struct {
 	Registry *Registry
 	Kubelet  *Kubelet
+	Starts   *StartCounter
 
 	cfg      Config
 	rest     *rest.Config
@@ -269,6 +270,7 @@ func Start(t *testing.T, f *Fixtures, cfg Config) *Harness {
 	h := &Harness{
 		Registry: reg,
 		Kubelet:  NewKubelet(c, namespace, kubeletOptions(cfg)...),
+		Starts:   NewStartCounter(),
 		cfg:      cfg,
 		rest:     rc,
 		scheme:   s,
@@ -282,6 +284,20 @@ func Start(t *testing.T, f *Fixtures, cfg Config) *Harness {
 
 	if err := h.initialize(ctx); err != nil {
 		t.Fatalf("cannot initialize control plane: %v", err)
+	}
+
+	// The start counter outlives the package manager's restarts, so it has
+	// a cache of its own.
+	sc, err := cache.New(rc, cache.Options{Scheme: s})
+	if err != nil {
+		t.Fatalf("cannot create cache: %v", err)
+	}
+	if err := h.Starts.Watch(ctx, sc); err != nil {
+		t.Fatalf("cannot count runtime starts: %v", err)
+	}
+	go func() { _ = sc.Start(ctx) }()
+	if !sc.WaitForCacheSync(ctx) {
+		t.Fatal("cannot sync the start counter's cache")
 	}
 
 	go h.Kubelet.Run(ctx)
