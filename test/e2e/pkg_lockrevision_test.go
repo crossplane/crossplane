@@ -18,11 +18,16 @@ package e2e
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/e2e-framework/klient/k8s"
+	"sigs.k8s.io/e2e-framework/klient/wait"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
 	"sigs.k8s.io/e2e-framework/third_party/helm"
@@ -135,8 +140,102 @@ func TestLockRevisionApproval(t *testing.T) {
 	)
 }
 
+// recordRevision records the revision a provider runs.
+func recordRevision(name string, revision *string) features.Func {
+	return func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+		t.Helper()
+
+		p := &pkgv1.Provider{}
+		if err := c.Client().Resources().Get(ctx, name, "", p); err != nil {
+			t.Fatalf("cannot get Provider %s: %v", name, err)
+		}
+
+		*revision = p.Status.CurrentRevision
+		t.Logf("Provider %s runs revision %s", name, *revision)
+
+		return ctx
+	}
+}
+
+// revisionServesWithin fails a test unless, within the supplied duration, a
+// provider's revision is active and its runtime is healthy, the revision's
+// Deployment is available, the provider's Service selects the revision, and
+// the one active LockRevision locks the revision.
+func revisionServesWithin(d time.Duration, provider string, revision *string) features.Func {
+	return func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+		t.Helper()
+
+		// serves returns why the revision doesn't serve, or an empty string.
+		serves := func(ctx context.Context) string {
+			rev := &pkgv1.ProviderRevision{}
+			if err := c.Client().Resources().Get(ctx, *revision, "", rev); err != nil {
+				return err.Error()
+			}
+			if rev.Spec.DesiredState != pkgv1.PackageRevisionActive || rev.GetCondition(pkgv1.TypeRuntimeHealthy).Status != corev1.ConditionTrue {
+				return fmt.Sprintf("revision %s is %s, and its runtime healthy is %s", *revision, rev.Spec.DesiredState, rev.GetCondition(pkgv1.TypeRuntimeHealthy).Status)
+			}
+
+			dp := &appsv1.Deployment{}
+			if err := c.Client().Resources().Get(ctx, *revision, namespace, dp); err != nil {
+				return err.Error()
+			}
+			available := false
+			for _, cd := range dp.Status.Conditions {
+				if cd.Type == appsv1.DeploymentAvailable && cd.Status == corev1.ConditionTrue {
+					available = true
+				}
+			}
+			if !available {
+				return fmt.Sprintf("Deployment %s isn't available", *revision)
+			}
+
+			svc := &corev1.Service{}
+			if err := c.Client().Resources().Get(ctx, provider, namespace, svc); err != nil {
+				return err.Error()
+			}
+			if svc.Spec.Selector[pkgv1.LabelRevision] != *revision {
+				return fmt.Sprintf("Service %s selects revision %q", provider, svc.Spec.Selector[pkgv1.LabelRevision])
+			}
+
+			l := &v1alpha1.LockRevisionList{}
+			if err := c.Client().Resources().List(ctx, l); err != nil {
+				return err.Error()
+			}
+			var locks []string
+			for _, lr := range l.Items {
+				if lr.GetCondition(v1alpha1.TypeActive).Status != corev1.ConditionTrue {
+					continue
+				}
+				for _, p := range lr.Spec.Packages {
+					if p.Kind == pkgv1.ProviderKind && p.Name == provider {
+						locks = append(locks, p.Revision)
+					}
+				}
+			}
+			if len(locks) != 1 || locks[0] != *revision {
+				return fmt.Sprintf("the active LockRevisions lock revisions %v of %s", locks, provider)
+			}
+
+			return ""
+		}
+
+		var why string
+		if err := wait.For(func(ctx context.Context) (bool, error) {
+			why = serves(ctx)
+			return why == "", nil
+		}, wait.WithTimeout(d), wait.WithInterval(funcs.DefaultPollInterval)); err != nil {
+			t.Errorf("revision %s of Provider %s doesn't serve: %s", *revision, provider, why)
+		}
+
+		return ctx
+	}
+}
+
 func TestLockRevisionAbortRestoresRuntime(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/lock-revisions/abort"
+	provider := "e2e-lock-revisions-abort"
+
+	var revision string
 
 	environment.Test(t,
 		features.NewWithDescription(t.Name(), "Tests that an upgrade whose runtime never becomes ready is aborted, and the old runtime keeps running.").
@@ -150,12 +249,14 @@ func TestLockRevisionAbortRestoresRuntime(t *testing.T) {
 				funcs.ApplyResources(FieldManager, manifests, "provider-initial.yaml"),
 				funcs.ApplyResources(FieldManager, manifests, "runtimeconfig.yaml"),
 				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "provider-initial.yaml", pkgv1.Healthy(), pkgv1.Active()),
+				recordRevision(provider, &revision),
 			)).
 			Assess("UpgradeIsAborted", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "provider-upgrade.yaml"),
 				// The suite's activation deadline is five minutes.
 				funcs.ResourcesHaveConditionWithin(8*time.Minute, manifests, "provider-upgrade.yaml", pkgv1.Healthy(), installed(v1alpha1.ReasonActivationFailed)),
 			)).
+			Assess("OldRevisionServes", revisionServesWithin(3*time.Minute, provider, &revision)).
 			WithTeardown("DeleteProvider", funcs.AllOf(
 				funcs.DeleteResources(manifests, "provider-upgrade.yaml"),
 				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "provider-upgrade.yaml"),
@@ -207,24 +308,59 @@ func TestLockRevisionReplacement(t *testing.T) {
 	)
 }
 
-func TestLockRevisionsOffOnOff(t *testing.T) {
-	manifests := "test/e2e/manifests/pkg/lock-revisions/flag"
-
-	var revision string
-
-	recordRevision := func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+// runtimeRunsWithin fails a test unless, within the supplied duration, the
+// Deployment of a provider's current revision is available and runs its
+// package pinned to a digest, or by tag. The LockRevision package manager runs
+// the digest it pinned. The current package manager runs the tag, so a
+// Deployment running the tag shows the current package manager has taken
+// over.
+func runtimeRunsWithin(d time.Duration, provider string, pinned bool) features.Func {
+	return func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
 		t.Helper()
 
-		p := &pkgv1.Provider{}
-		if err := c.Client().Resources().Get(ctx, "e2e-lock-revisions-flag", "", p); err != nil {
-			t.Fatalf("cannot get Provider: %v", err)
+		// runs returns why the runtime doesn't run as expected, or an empty
+		// string.
+		runs := func(ctx context.Context) string {
+			p := &pkgv1.Provider{}
+			if err := c.Client().Resources().Get(ctx, provider, "", p); err != nil {
+				return err.Error()
+			}
+			dp := &appsv1.Deployment{}
+			if err := c.Client().Resources().Get(ctx, p.Status.CurrentRevision, namespace, dp); err != nil {
+				return err.Error()
+			}
+			if len(dp.Spec.Template.Spec.Containers) == 0 {
+				return fmt.Sprintf("Deployment %s has no containers", dp.GetName())
+			}
+			image := dp.Spec.Template.Spec.Containers[0].Image
+			if strings.Contains(image, "@sha256:") != pinned {
+				return fmt.Sprintf("Deployment %s runs %s", dp.GetName(), image)
+			}
+			for _, cd := range dp.Status.Conditions {
+				if cd.Type == appsv1.DeploymentAvailable && cd.Status == corev1.ConditionTrue && dp.Status.ObservedGeneration == dp.GetGeneration() {
+					return ""
+				}
+			}
+			return fmt.Sprintf("Deployment %s isn't available", dp.GetName())
 		}
 
-		revision = p.Status.CurrentRevision
-		t.Logf("Provider runs revision %s", revision)
+		var why string
+		if err := wait.For(func(ctx context.Context) (bool, error) {
+			why = runs(ctx)
+			return why == "", nil
+		}, wait.WithTimeout(d), wait.WithInterval(funcs.DefaultPollInterval)); err != nil {
+			t.Errorf("Provider %s's runtime doesn't run as expected: %s", provider, why)
+		}
 
 		return ctx
 	}
+}
+
+func TestLockRevisionsOffOnOff(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/lock-revisions/flag"
+	provider := "e2e-lock-revisions-flag"
+
+	var revision string
 
 	sameRevision := funcs.ResourceValidatedWithin(3*time.Minute, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "e2e-lock-revisions-flag"}}, func(o k8s.Object) bool {
 		p, ok := o.(*pkgv1.Provider)
@@ -249,7 +385,7 @@ func TestLockRevisionsOffOnOff(t *testing.T) {
 			WithSetup("InstallProvider", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "provider.yaml"),
 				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "provider.yaml", pkgv1.Healthy(), pkgv1.Active()),
-				recordRevision,
+				recordRevision(provider, &revision),
 			)).
 			Assess("TurnLockRevisionsOn", funcs.AllOf(
 				funcs.AsFeaturesFunc(environment.HelmUpgradeCrossplaneToSuite(SuiteLockRevisions)),
@@ -258,11 +394,15 @@ func TestLockRevisionsOffOnOff(t *testing.T) {
 			Assess("LockRevisionsAdoptProvider", funcs.AllOf(
 				adopted,
 				sameRevision,
+				runtimeRunsWithin(3*time.Minute, provider, true),
 				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "provider.yaml", pkgv1.Healthy(), pkgv1.Active()),
 			)).
 			Assess("TurnLockRevisionsOff", funcs.AllOf(
 				funcs.AsFeaturesFunc(environment.HelmUpgradeCrossplaneToSuite(config.TestSuiteDefault)),
 				funcs.ReadyToTestWithin(1*time.Minute, namespace),
+				// The provider's conditions are still those LockRevisions
+				// set. Wait for the current package manager to run it.
+				runtimeRunsWithin(3*time.Minute, provider, false),
 				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "provider.yaml", pkgv1.Healthy(), pkgv1.Active()),
 			)).
 			WithTeardown("DeleteProvider", funcs.AllOf(
