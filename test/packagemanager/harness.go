@@ -99,9 +99,10 @@ type ControllerSet struct {
 	// the state it reaches here, rather than in each scenario's divergences.
 	Deliberate []Derivation
 
-	// RBACLockRevisions runs the RBAC manager's role controller in the mode
-	// that pairs with the LockRevision package manager.
-	RBACLockRevisions bool
+	// LockRevisions is true if the controller set uses LockRevisions. The
+	// harness observes them, and runs the RBAC manager's role controller in
+	// the mode that pairs with them.
+	LockRevisions bool
 
 	// Quiet is how long the package manager's state must go unchanged
 	// before a scenario considers it settled. Defaults to DefaultQuiet. A
@@ -131,8 +132,9 @@ var ControllerSets = []ControllerSet{ //nolint:gochecknoglobals // Treated as a 
 	{Name: CurrentPackageManager, Deliberate: []Derivation{
 		{Reason: "runtime Deployments run the tag a package was installed from, not the digest the package manager pinned", Derive: TagImages},
 		{Reason: "a provider's revision controls the provider's Service and TLS Secrets, rather than the provider", Derive: RevisionControlsProviderRuntime},
+		{Reason: "it has no LockRevisions", Derive: WithoutLockRevisions},
 	}},
-	{Name: LockRevisionsPackageManager, Features: []feature.Flag{features.EnableAlphaLockRevisions}, RBACLockRevisions: true, Quiet: LockRevisionsQuiet},
+	{Name: LockRevisionsPackageManager, Features: []feature.Flag{features.EnableAlphaLockRevisions}, LockRevisions: true, Quiet: LockRevisionsQuiet},
 }
 
 // The LockRevision package manager waits for a runtime to stay healthy, and
@@ -461,7 +463,7 @@ func (h *Harness) setupRBAC(ctx context.Context, mgr ctrl.Manager, o controller.
 	if err := mgr.GetFieldIndexer().IndexField(ctx, grant.CRDMetadata(), grant.IndexOwnerUID, grant.OwnerUIDs); err != nil {
 		return errors.Wrap(err, "cannot index CustomResourceDefinitions by owner")
 	}
-	ro := rbaccontroller.Options{Options: o, Namespace: namespace, LockRevisions: h.cfg.Set.RBACLockRevisions}
+	ro := rbaccontroller.Options{Options: o, Namespace: namespace, LockRevisions: h.cfg.Set.LockRevisions}
 	return errors.Wrap(roles.Setup(mgr, ro), "cannot set up the RBAC manager's role controller")
 }
 

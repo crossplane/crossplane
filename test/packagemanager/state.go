@@ -95,19 +95,57 @@ type State struct {
 
 	// Fields are the CRD schema fields the scenario observes that exist.
 	Fields []string `json:"fields,omitempty"`
+
+	// LockRevisions are the LockRevisions nothing has superseded, oldest
+	// first. Nil unless the package manager uses LockRevisions.
+	LockRevisions []LockRevision `json:"lockRevisions,omitempty"`
 }
 
-// A Grant is the APIs the RBAC manager lets a provider revision's
-// ServiceAccount use, as <plural>.<group>.
+// A Grant is what the RBAC manager lets a provider revision's ServiceAccount
+// do: the verbs it may use on each API. It omits subresources.
 type Grant struct {
-	Revision string   `json:"revision"`
-	APIs     []string `json:"apis"`
+	Revision string      `json:"revision"`
+	Rules    []GrantRule `json:"rules"`
+}
+
+// A GrantRule is the APIs a provider revision may use with a set of verbs.
+type GrantRule struct {
+	// Verbs, sorted and separated by commas.
+	Verbs string `json:"verbs"`
+
+	// APIs, as <plural>.<group>, or <plural> for the core API group.
+	APIs []string `json:"apis"`
 }
 
 // A Condition of an object.
 type Condition struct {
 	Type   string `json:"type"`
 	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
+// A LockRevision summarises a LockRevision. State omits LockRevisions a newer
+// one superseded. They're history that nothing acts on, except to return to
+// them, and how many there are depends on whether returning to one reuses it.
+type LockRevision struct {
+	// DesiredState of the LockRevision. It's Inactive until someone
+	// approves it.
+	DesiredState string `json:"desiredState"`
+
+	// Active is the status of the LockRevision's Active condition.
+	Active string `json:"active"`
+
+	// Reason of the LockRevision's Active condition, like Committed or
+	// AwaitingApproval.
+	Reason string `json:"reason"`
+
+	// Phase activation has reached, while the LockRevision activates. A
+	// LockRevision that isn't activating has none: activation either
+	// finished it or stopped.
+	Phase string `json:"phase,omitempty"`
+
+	// Locks are the revisions the LockRevision locks.
+	Locks []string `json:"locks,omitempty"`
 }
 
 // A Package is a Provider, Configuration, or Function.
@@ -224,7 +262,15 @@ func (h *Harness) Observe(ctx context.Context) (State, error) { //nolint:gocogni
 		s.Lock = append(s.Lock, p)
 	}
 	for _, cd := range lock.Status.Conditions {
-		s.LockConditions = append(s.LockConditions, Condition{Type: string(cd.Type), Status: string(cd.Status)})
+		s.LockConditions = append(s.LockConditions, Condition{Type: string(cd.Type), Status: string(cd.Status), Reason: string(cd.Reason)})
+	}
+
+	if h.cfg.Set.LockRevisions {
+		lrs, err := h.lockRevisions(ctx, norm)
+		if err != nil {
+			return State{}, err
+		}
+		s.LockRevisions = lrs
 	}
 
 	controller := func(o metav1.Object) string {
@@ -356,8 +402,8 @@ func (h *Harness) hasField(ctx context.Context, f string) (bool, error) {
 	return false, nil
 }
 
-// grants returns the APIs each provider revision's system ClusterRole grants,
-// other than those every provider gets.
+// grants returns the verbs each provider revision's system ClusterRole grants
+// on each API.
 func (h *Harness) grants(ctx context.Context, revs []pkgv1.PackageRevision, norm func(string) string) ([]Grant, error) {
 	var out []Grant
 	for _, r := range revs {
@@ -371,20 +417,39 @@ func (h *Harness) grants(ctx context.Context, revs []pkgv1.PackageRevision, norm
 			}
 			return nil, errors.Wrap(err, "cannot get ClusterRole")
 		}
-		apis := map[string]bool{}
-		for _, rule := range cr.Rules {
-			for _, g := range rule.APIGroups {
-				if g == "" || g == "coordination.k8s.io" || g == "events.k8s.io" {
-					continue
-				}
-				for _, res := range rule.Resources {
-					if !strings.Contains(res, "/") {
-						apis[res+"."+g] = true
-					}
-				}
-			}
+
+		out = append(out, Grant{Revision: norm(r.GetName()), Rules: grantRules(cr.Rules)})
+	}
+	return out, nil
+}
+
+// lockRevisions summarises the LockRevisions nothing has superseded, oldest
+// first.
+func (h *Harness) lockRevisions(ctx context.Context, norm func(string) string) ([]LockRevision, error) {
+	l := &pkgv1alpha1.LockRevisionList{}
+	if err := h.client.List(ctx, l); err != nil {
+		return nil, errors.Wrap(err, "cannot list LockRevisions")
+	}
+	slices.SortFunc(l.Items, func(a, b pkgv1alpha1.LockRevision) int { return cmp.Compare(a.Spec.Revision, b.Spec.Revision) })
+
+	var out []LockRevision
+	for _, lr := range l.Items {
+		c := lr.GetCondition(pkgv1alpha1.TypeActive)
+		if c.Reason == pkgv1alpha1.ReasonSuperseded {
+			continue
 		}
-		out = append(out, Grant{Revision: norm(r.GetName()), APIs: slices.Sorted(maps.Keys(apis))})
+		s := LockRevision{
+			DesiredState: string(lr.Spec.DesiredState),
+			Active:       string(c.Status),
+			Reason:       string(c.Reason),
+		}
+		if c.Reason == pkgv1alpha1.ReasonActivating {
+			s.Phase = string(lr.Status.Phase)
+		}
+		for _, p := range lr.Spec.Packages {
+			s.Locks = append(s.Locks, norm(p.Revision))
+		}
+		out = append(out, s)
 	}
 	return out, nil
 }
@@ -407,7 +472,14 @@ func sortState(s *State) {
 	slices.SortFunc(s.Secrets, func(a, b Secret) int { return cmp.Compare(a.Name, b.Name) })
 	slices.SortFunc(s.Grants, func(a, b Grant) int { return cmp.Compare(a.Revision, b.Revision) })
 	for i := range s.Grants {
-		slices.Sort(s.Grants[i].APIs)
+		slices.SortFunc(s.Grants[i].Rules, func(a, b GrantRule) int { return cmp.Compare(a.Verbs, b.Verbs) })
+		for j := range s.Grants[i].Rules {
+			slices.Sort(s.Grants[i].Rules[j].APIs)
+		}
+	}
+	// LockRevisions stay oldest first.
+	for i := range s.LockRevisions {
+		slices.Sort(s.LockRevisions[i].Locks)
 	}
 }
 
@@ -422,7 +494,7 @@ func conditions(o conditioned, types []xpv2.ConditionType) []Condition {
 		if c.Reason == "" && c.LastTransitionTime.IsZero() {
 			continue
 		}
-		out = append(out, Condition{Type: string(c.Type), Status: string(c.Status)})
+		out = append(out, Condition{Type: string(c.Type), Status: string(c.Status), Reason: string(c.Reason)})
 	}
 	if len(out) == 0 {
 		return nil
@@ -604,4 +676,40 @@ func (h *Harness) Explain(ctx context.Context) string {
 	slices.Sort(out)
 
 	return strings.Join(out, "\n")
+}
+
+// grantRules returns the verbs a ClusterRole's rules grant on each API,
+// grouped by verbs. Several rules may grant verbs on the same API.
+func grantRules(rules []rbacv1.PolicyRule) []GrantRule {
+	verbs := map[string]map[string]bool{}
+	for _, rule := range rules {
+		for _, g := range rule.APIGroups {
+			for _, res := range rule.Resources {
+				if strings.Contains(res, "/") {
+					continue
+				}
+				api := res
+				if g != "" {
+					api += "." + g
+				}
+				if verbs[api] == nil {
+					verbs[api] = map[string]bool{}
+				}
+				for _, v := range rule.Verbs {
+					verbs[api][v] = true
+				}
+			}
+		}
+	}
+
+	apis := map[string][]string{}
+	for api, vs := range verbs {
+		v := strings.Join(slices.Sorted(maps.Keys(vs)), ",")
+		apis[v] = append(apis[v], api)
+	}
+	out := make([]GrantRule, 0, len(apis))
+	for v, as := range apis {
+		out = append(out, GrantRule{Verbs: v, APIs: as})
+	}
+	return out
 }

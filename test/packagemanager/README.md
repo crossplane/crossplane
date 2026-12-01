@@ -60,11 +60,11 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
   `State` in `state.go` says what that covers and how it's normalised.
   Revision names become `<package>@<tag or digest>`, like
   `provider-nop@v0.4.0`. The current package manager runs tags rather than
-  digests, and its provider revisions control their provider's Service and
-  Secrets. It derives the state it reaches from `Want` in those ways, so
-  scenarios don't list them as divergences.
-* `RBAC` observes the APIs the RBAC manager grants each provider, and
-  `Fields` observes whether CRD schemas have the listed fields.
+  digests, its provider revisions control their provider's Service and
+  Secrets, and it has no LockRevisions. It derives the state it reaches from
+  `Want` in those ways, so scenarios don't list them as divergences.
+* `RBAC` observes the verbs the RBAC manager grants each provider on each
+  API, and `Fields` observes whether CRD schemas have the listed fields.
   `ActivationDeadline` shortens the LockRevision package manager's deadline
   for a runtime to become ready.
 * `Classification`, and `Evidence` for it:

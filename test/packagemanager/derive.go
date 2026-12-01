@@ -38,6 +38,13 @@ func TagImages(s State) State {
 	return s
 }
 
+// WithoutLockRevisions derives the state a package manager that doesn't use
+// LockRevisions reaches: one without them.
+func WithoutLockRevisions(s State) State {
+	s.LockRevisions = nil
+	return s
+}
+
 // RevisionControlsProviderRuntime derives the controllers of each provider's
 // Service and TLS Secrets when the provider's current revision controls them,
 // rather than the provider.
