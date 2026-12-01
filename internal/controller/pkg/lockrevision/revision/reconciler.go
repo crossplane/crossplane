@@ -28,13 +28,10 @@ import (
 
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -54,11 +51,20 @@ import (
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
+	pkgrevision "github.com/crossplane/crossplane/v2/internal/controller/pkg/revision"
 )
 
 const timeout = 2 * time.Minute
+
+// Event reasons.
+const (
+	reasonFetch  event.Reason = "FetchPackage"
+	reasonHealth event.Reason = "CheckHealth"
+)
 
 // A Fetcher fetches packages.
 type Fetcher interface {
@@ -74,6 +80,31 @@ func (fn FetcherFn) Fetch(ctx context.Context, ref string, pullSecrets ...string
 	return fn(ctx, ref, pullSecrets...)
 }
 
+// A ReconcilerOption configures a Reconciler.
+type ReconcilerOption func(*Reconciler)
+
+// WithLogger specifies how the Reconciler logs.
+func WithLogger(l logging.Logger) ReconcilerOption {
+	return func(r *Reconciler) {
+		r.log = l
+	}
+}
+
+// WithRecorder specifies how the Reconciler records events.
+func WithRecorder(er event.Recorder) ReconcilerOption {
+	return func(r *Reconciler) {
+		r.record = er
+	}
+}
+
+// WithVersioner specifies how the Reconciler checks a package's Crossplane
+// version constraint.
+func WithVersioner(v version.Operations) ReconcilerOption {
+	return func(r *Reconciler) {
+		r.versioner = v
+	}
+}
+
 // A Reconciler reports the health of package revisions of one kind.
 type Reconciler struct {
 	client    client.Client
@@ -86,22 +117,137 @@ type Reconciler struct {
 	record     event.Recorder
 }
 
-// NewReconciler returns a Reconciler of package revisions.
-func NewReconciler(c client.Client, f Fetcher, v version.Operations, newRev func() v1.PackageRevision, log logging.Logger, record event.Recorder) *Reconciler {
-	return &Reconciler{
+// NewReconciler returns a Reconciler of the kind of package revision newRev
+// returns, which fetches their packages with the supplied Fetcher.
+func NewReconciler(c client.Client, f Fetcher, newRev func() v1.PackageRevision, opts ...ReconcilerOption) *Reconciler {
+	r := &Reconciler{
 		client:     c,
 		fetcher:    f,
-		versioner:  v,
+		versioner:  version.New(),
 		newRev:     newRev,
 		conditions: conditions.ObservedGenerationPropagationManager{},
-		log:        log,
-		record:     record,
+		log:        logging.NewNopLogger(),
+		record:     event.NewNopRecorder(),
 	}
+	for _, o := range opts {
+		o(r)
+	}
+	return r
 }
 
-// record what a revision's package declares, and where it came from, in the
+// Digest returns the digest a revision installs: the one the package manager
+// pinned it to, or the one its package reference pins.
+func Digest(rev v1.PackageRevision) string {
+	if d := rev.GetAnnotations()[v1alpha1.AnnotationDigest]; d != "" {
+		return d
+	}
+	return plan.PinnedDigest(rev.GetPackageRevisionSpec().Package)
+}
+
+// Reconcile a package revision.
+func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	log := r.log.WithValues("request", req)
+	log.Debug("Reconciling")
+
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	rev := r.newRev()
+	if err := r.client.Get(ctx, req.NamespacedName, rev); err != nil {
+		log.Debug("Cannot get package revision", "error", err)
+		return reconcile.Result{}, errors.Wrap(resource.IgnoreNotFound(err), "cannot get package revision")
+	}
+
+	if meta.IsPaused(rev) || meta.WasDeleted(rev) {
+		return reconcile.Result{}, nil
+	}
+
+	log = log.WithValues("uid", rev.GetUID(), "version", rev.GetResourceVersion(), "name", rev.GetName())
+	status := r.conditions.For(rev)
+	spec := rev.GetPackageRevisionSpec()
+
+	// We never fetch a tag, which could move. A revision installs the
+	// digest the package manager pinned.
+	digest := Digest(rev)
+	if digest == "" {
+		log.Debug("Waiting for the package manager to pin the revision to a digest")
+		status.MarkConditions(v1.RevisionUnknownHealth().WithMessage("Waiting for the package manager to pin the revision to a digest"))
+		return reconcile.Result{}, UpdateStatus(ctx, r.client, rev)
+	}
+
+	source, version, err := plan.ParseRef(spec.Package)
+	if err != nil {
+		status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
+		r.record.Event(rev, event.Warning(reasonFetch, err))
+		_ = UpdateStatus(ctx, r.client, rev)
+		return reconcile.Result{}, err
+	}
+
+	pkg, err := r.fetcher.Fetch(ctx, plan.Ref(source, digest), v1.RefNames(spec.PackagePullSecrets)...)
+	if err != nil {
+		err = errors.Wrapf(err, "cannot fetch %s", plan.Ref(source, digest))
+		status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
+		r.record.Event(rev, event.Warning(reasonFetch, err))
+		_ = UpdateStatus(ctx, r.client, rev)
+		return reconcile.Result{}, err
+	}
+
+	// Propagate the package's labels and annotations to its revision. Some,
+	// like the provider family label, are meaningful to other controllers.
+	// Updating the revision reconciles it again.
+	labels, annotations := maps.Clone(rev.GetLabels()), maps.Clone(rev.GetAnnotations())
+	meta.AddLabels(rev, pkg.Meta.GetLabels())
+	add := maps.Clone(pkg.Meta.GetAnnotations())
+	// Package metadata can't change the digest planning pinned.
+	delete(add, v1alpha1.AnnotationDigest)
+	meta.AddAnnotations(rev, add)
+	if !maps.Equal(labels, rev.GetLabels()) || !maps.Equal(annotations, rev.GetAnnotations()) {
+		return reconcile.Result{}, errors.Wrap(r.client.Update(ctx, rev), "cannot add the package's labels and annotations to its revision")
+	}
+
+	Record(rev, pkg, version)
+
+	if spec.IgnoreCrossplaneConstraints == nil || !*spec.IgnoreCrossplaneConstraints {
+		if cs := pkg.Meta.GetCrossplaneConstraints(); cs != nil {
+			ok, err := r.versioner.InConstraints(cs.Version)
+			if err != nil {
+				err = errors.Wrapf(err, "cannot check the package's Crossplane version constraint %s", cs.Version)
+				status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
+				r.record.Event(rev, event.Warning(reasonHealth, err))
+				_ = UpdateStatus(ctx, r.client, rev)
+				return reconcile.Result{}, err
+			}
+			if !ok {
+				status.MarkConditions(v1.RevisionUnhealthy().WithMessage(fmt.Sprintf("Crossplane %s doesn't satisfy the package's constraint %s", r.versioner.GetVersionString(), cs.Version)))
+				return reconcile.Result{}, UpdateStatus(ctx, r.client, rev)
+			}
+		}
+	}
+
+	// Activation installs an active revision's objects. Watching them
+	// reconciles us again when they change.
+	if spec.DesiredState == v1.PackageRevisionActive {
+		missing, err := Missing(ctx, r.client, pkg)
+		if err != nil {
+			err = errors.Wrap(err, "cannot check the objects the package installs")
+			status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
+			r.record.Event(rev, event.Warning(reasonHealth, err))
+			_ = UpdateStatus(ctx, r.client, rev)
+			return reconcile.Result{}, err
+		}
+		if len(missing) > 0 {
+			status.MarkConditions(v1.RevisionUnhealthy().WithMessage(strings.Join(missing, "; ")))
+			return reconcile.Result{}, UpdateStatus(ctx, r.client, rev)
+		}
+	}
+
+	status.MarkConditions(v1.RevisionHealthy())
+	return reconcile.Result{}, UpdateStatus(ctx, r.client, rev)
+}
+
+// Record what a revision's package declares, and where it came from, in the
 // revision's status.
-func record(rev v1.PackageRevision, pkg *content.Package, version string) {
+func Record(rev v1.PackageRevision, pkg *content.Package, version string) {
 	st := rev.GetPackageRevisionStatus()
 	// The resolved package is the source after ImageConfig rewriting, at the
 	// version the user installed.
@@ -128,178 +274,70 @@ func record(rev v1.PackageRevision, pkg *content.Package, version string) {
 	}
 }
 
-// Digest returns the digest a revision installs: the one the package manager
-// pinned it to, or the one its package reference pins.
-func Digest(rev v1.PackageRevision) string {
-	if d := rev.GetAnnotations()[v1alpha1.AnnotationDigest]; d != "" {
-		return d
-	}
-	return plan.PinnedDigest(rev.GetPackageRevisionSpec().Package)
-}
-
-// Reconcile a package revision.
-func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	log := r.log.WithValues("request", req)
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	rev := r.newRev()
-	if err := r.client.Get(ctx, req.NamespacedName, rev); err != nil {
-		return reconcile.Result{}, errors.Wrap(resource.IgnoreNotFound(err), "cannot get package revision")
-	}
-	if meta.IsPaused(rev) || meta.WasDeleted(rev) {
-		return reconcile.Result{}, nil
-	}
-	status := r.conditions.For(rev)
-	spec := rev.GetPackageRevisionSpec()
-
-	digest := Digest(rev)
-	if digest == "" {
-		status.MarkConditions(v1.RevisionUnknownHealth().WithMessage("Waiting for the package manager to pin the revision to a digest"))
-		return reconcile.Result{}, r.updateStatus(ctx, rev)
-	}
-	source, version, err := plan.ParseRef(spec.Package)
-	if err != nil {
-		status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
-		return reconcile.Result{}, r.updateStatus(ctx, rev)
-	}
-
-	pkg, err := r.fetcher.Fetch(ctx, plan.Ref(source, digest), v1.RefNames(spec.PackagePullSecrets)...)
-	if err != nil {
-		err = errors.Wrapf(err, "cannot fetch %s", plan.Ref(source, digest))
-		log.Debug("Cannot fetch package", "error", err)
-		status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning("FetchPackage", err))
-		if uerr := r.updateStatus(ctx, rev); uerr != nil {
-			return reconcile.Result{}, uerr
-		}
-		return reconcile.Result{}, err
-	}
-
-	// Propagate the package's labels and annotations to its revision, as
-	// the package manager always has. Some, like the provider family
-	// label, are meaningful to other controllers.
-	labels, annotations := maps.Clone(rev.GetLabels()), maps.Clone(rev.GetAnnotations())
-	meta.AddLabels(rev, pkg.Meta.GetLabels())
-	add := maps.Clone(pkg.Meta.GetAnnotations())
-	// Package metadata can't change the digest planning pinned.
-	delete(add, v1alpha1.AnnotationDigest)
-	meta.AddAnnotations(rev, add)
-	if !maps.Equal(labels, rev.GetLabels()) || !maps.Equal(annotations, rev.GetAnnotations()) {
-		if err := r.client.Update(ctx, rev); err != nil {
-			return reconcile.Result{}, errors.Wrap(err, "cannot add the package's labels and annotations to its revision")
-		}
-		return reconcile.Result{Requeue: true}, nil
-	}
-
-	record(rev, pkg, version)
-
-	if spec.IgnoreCrossplaneConstraints == nil || !*spec.IgnoreCrossplaneConstraints {
-		if cs := pkg.Meta.GetCrossplaneConstraints(); cs != nil {
-			ok, err := r.versioner.InConstraints(cs.Version)
-			if err != nil || !ok {
-				status.MarkConditions(v1.RevisionUnhealthy().WithMessage(fmt.Sprintf("Crossplane %s doesn't satisfy the package's constraint %s", r.versioner.GetVersionString(), cs.Version)))
-				return reconcile.Result{}, r.updateStatus(ctx, rev)
-			}
-		}
-	}
-
-	if spec.DesiredState == v1.PackageRevisionActive {
-		if missing, err := r.missing(ctx, pkg); err != nil || missing != "" {
-			if err != nil {
-				return reconcile.Result{}, err
-			}
-			status.MarkConditions(v1.RevisionUnhealthy().WithMessage(missing))
-			return reconcile.Result{}, r.updateStatus(ctx, rev)
-		}
-	}
-
-	status.MarkConditions(v1.RevisionHealthy())
-	return reconcile.Result{}, r.updateStatus(ctx, rev)
-}
-
-// get reads the live copy of an object a package installs. It reads kinds the
-// scheme knows as typed objects, which the client caches, and other kinds as
-// unstructured objects, which it doesn't.
-func (r *Reconciler) get(ctx context.Context, o *unstructured.Unstructured) (client.Object, error) {
-	var live client.Object = &unstructured.Unstructured{}
-	if obj, err := r.client.Scheme().New(o.GroupVersionKind()); err == nil {
-		if co, ok := obj.(client.Object); ok {
-			live = co
-		}
-	}
-	live.GetObjectKind().SetGroupVersionKind(o.GroupVersionKind())
-	return live, r.client.Get(ctx, types.NamespacedName{Namespace: o.GetNamespace(), Name: o.GetName()}, live)
-}
-
-// activeMRD returns true if an MRD, typed or unstructured, is active.
-func activeMRD(o client.Object) bool {
-	if mrd, ok := o.(*extv1alpha1.ManagedResourceDefinition); ok {
-		return mrd.Spec.State.IsActive()
-	}
-	u, ok := o.(*unstructured.Unstructured)
-	if !ok {
-		return false
-	}
-	s, _, _ := unstructured.NestedString(u.Object, "spec", "state")
-	return s == string(extv1alpha1.ManagedResourceDefinitionActive)
-}
-
-// missing returns which objects a package installs that don't exist, or whose
-// APIs aren't established.
-func (r *Reconciler) missing(ctx context.Context, pkg *content.Package) (string, error) {
+// Missing returns which objects a package installs that don't exist, and which
+// APIs they define that the API server hasn't established. An inactive MRD
+// defines no API.
+func Missing(ctx context.Context, c client.Client, pkg *content.Package) ([]string, error) {
 	var out []string
 	for _, o := range pkg.Objects {
-		gk := o.GroupVersionKind().GroupKind()
 		// Webhook configurations are renamed after their package, so we
 		// can't find them by the name in the package.
 		if o.GetKind() == "ValidatingWebhookConfiguration" || o.GetKind() == "MutatingWebhookConfiguration" {
 			continue
 		}
-		live, err := r.get(ctx, o)
+		live, err := apply.Get(ctx, c, o)
 		if kerrors.IsNotFound(err) {
 			out = append(out, fmt.Sprintf("%s %s doesn't exist", o.GetKind(), o.GetName()))
 			continue
 		}
 		if err != nil {
-			return "", errors.Wrapf(err, "cannot get %s %s", o.GetKind(), o.GetName())
+			return nil, errors.Wrapf(err, "cannot get %s %s", o.GetKind(), o.GetName())
 		}
-		if !content.IsSchema(gk) {
+		if mrd, ok := live.(*extv1alpha1.ManagedResourceDefinition); ok && !mrd.Spec.State.IsActive() {
 			continue
 		}
-		if gk == content.MRD && !activeMRD(live) {
-			continue
-		}
-		crd := &extv1.CustomResourceDefinition{}
-		if err := r.client.Get(ctx, types.NamespacedName{Name: o.GetName()}, crd); err != nil || !xcrd.IsEstablished(crd.Status) {
-			out = append(out, fmt.Sprintf("the API %s isn't established", o.GetName()))
+		for _, name := range content.APIsOf(o) {
+			crd := &extv1.CustomResourceDefinition{}
+			err := c.Get(ctx, types.NamespacedName{Name: name}, crd)
+			if resource.IgnoreNotFound(err) != nil {
+				return nil, errors.Wrapf(err, "cannot get CustomResourceDefinition %s", name)
+			}
+			if kerrors.IsNotFound(err) || !xcrd.IsEstablished(crd.Status) {
+				out = append(out, fmt.Sprintf("the API %s isn't established", name))
+			}
 		}
 	}
-	return strings.Join(out, "; "), nil
+	return out, nil
 }
 
-func (r *Reconciler) updateStatus(ctx context.Context, rev v1.PackageRevision) error {
-	err := r.client.Status().Update(ctx, rev)
-	if kerrors.IsConflict(err) {
-		return nil
-	}
-	return errors.Wrap(err, "cannot update package revision status")
+// UpdateStatus updates a revision's status.
+func UpdateStatus(ctx context.Context, c client.Client, rev v1.PackageRevision) error {
+	return errors.Wrap(resource.IgnoreNotFound(c.Status().Update(ctx, rev)), "cannot update package revision status")
 }
 
 // Setup adds controllers that report the health of each kind of package
 // revision.
-func Setup(mgr ctrl.Manager, f Fetcher, v version.Operations, log logging.Logger, o controller.Options) error {
+func Setup(mgr ctrl.Manager, f Fetcher, o controller.Options) error {
 	for _, k := range []struct {
 		kind string
 		obj  func() v1.PackageRevision
-		list func() v1.PackageRevisionList
+		list v1.PackageRevisionList
 	}{
-		{kind: v1.ProviderRevisionKind, obj: func() v1.PackageRevision { return &v1.ProviderRevision{} }, list: func() v1.PackageRevisionList { return &v1.ProviderRevisionList{} }},
-		{kind: v1.ConfigurationRevisionKind, obj: func() v1.PackageRevision { return &v1.ConfigurationRevision{} }, list: func() v1.PackageRevisionList { return &v1.ConfigurationRevisionList{} }},
-		{kind: v1.FunctionRevisionKind, obj: func() v1.PackageRevision { return &v1.FunctionRevision{} }, list: func() v1.PackageRevisionList { return &v1.FunctionRevisionList{} }},
+		{kind: v1.ProviderRevisionKind, obj: func() v1.PackageRevision { return &v1.ProviderRevision{} }, list: &v1.ProviderRevisionList{}},
+		{kind: v1.ConfigurationRevisionKind, obj: func() v1.PackageRevision { return &v1.ConfigurationRevision{} }, list: &v1.ConfigurationRevisionList{}},
+		{kind: v1.FunctionRevisionKind, obj: func() v1.PackageRevision { return &v1.FunctionRevision{} }, list: &v1.FunctionRevisionList{}},
 	} {
 		name := "lockrevision/revision/" + strings.ToLower(k.kind)
-		r := NewReconciler(mgr.GetClient(), f, v, k.obj, log.WithValues("controller", name), event.NewAPIRecorder(mgr.GetEventRecorderFor(name)))
+		log := o.Logger.WithValues("controller", name)
+		opts := []ReconcilerOption{
+			WithLogger(log),
+			WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)),
+		}
+		if o.Versioner != nil {
+			opts = append(opts, WithVersioner(o.Versioner))
+		}
+		r := NewReconciler(mgr.GetClient(), f, k.obj, opts...)
+
 		b := ctrl.NewControllerManagedBy(mgr).Named(name).For(k.obj())
 		// A revision reports whether the objects it installs exist, so
 		// creating or deleting them matters. Their status doesn't.
@@ -307,20 +345,9 @@ func Setup(mgr ctrl.Manager, f Fetcher, v version.Operations, log logging.Logger
 			b = b.Owns(owned, builder.WithPredicates(predicate.GenerationChangedPredicate{}))
 		}
 		// ImageConfigs decide where a revision's package comes from.
-		newList := k.list
-		b = b.Watches(&v1beta1.ImageConfig{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
-			l := newList()
-			if err := mgr.GetClient().List(ctx, l); err != nil {
-				return nil
-			}
-			out := make([]reconcile.Request, 0, len(l.GetRevisions()))
-			for _, rev := range l.GetRevisions() {
-				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: rev.GetName()}})
-			}
-			return out
-		}))
-		if err := b.WithOptions(o).Complete(errors.WithSilentRequeueOnConflict(r)); err != nil {
-			return err
+		b = b.Watches(&v1beta1.ImageConfig{}, pkgrevision.EnqueuePackageRevisionsForImageConfig(mgr.GetClient(), k.list, log))
+		if err := b.WithOptions(o.ForControllerRuntime()).Complete(errors.WithSilentRequeueOnConflict(r)); err != nil {
+			return errors.Wrapf(err, "cannot set up the %s controller", name)
 		}
 	}
 	return nil

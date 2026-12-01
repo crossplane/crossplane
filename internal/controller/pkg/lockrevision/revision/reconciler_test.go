@@ -36,8 +36,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 	verfake "github.com/crossplane/crossplane-runtime/v2/pkg/version/fake"
@@ -253,7 +251,7 @@ func TestReconcile(t *testing.T) {
 			},
 		},
 		"InvalidPackage": {
-			reason: "A revision whose package reference can't be parsed is unhealthy.",
+			reason: "A revision whose package reference can't be parsed is unhealthy, and we should return the error.",
 			params: params{
 				newRev: newProviderRevision,
 				client: &test.MockClient{
@@ -270,6 +268,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
+				err: cmpopts.AnyError,
 				statusUpdated: []client.Object{
 					&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{
@@ -329,7 +328,7 @@ func TestReconcile(t *testing.T) {
 			},
 		},
 		"PropagatePackageMetadata": {
-			reason: "We should add the package's labels and annotations to the revision, except one that would change the digest planning pinned, then requeue.",
+			reason: "We should add the package's labels and annotations to the revision, except one that would change the digest planning pinned. Updating the revision reconciles it again.",
 			params: params{
 				newRev: newProviderRevision,
 				client: &test.MockClient{
@@ -355,7 +354,6 @@ func TestReconcile(t *testing.T) {
 				}),
 			},
 			want: want{
-				result: reconcile.Result{Requeue: true},
 				updated: []client.Object{
 					&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{
@@ -633,7 +631,7 @@ func TestReconcile(t *testing.T) {
 			},
 		},
 		"CrossplaneConstraintInvalid": {
-			reason: "A revision whose package's Crossplane constraint can't be checked is unhealthy.",
+			reason: "A revision whose package's Crossplane constraint can't be checked is unhealthy, and we should return the error.",
 			params: params{
 				newRev: newProviderRevision,
 				client: &test.MockClient{
@@ -661,6 +659,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
+				err: cmpopts.AnyError,
 				statusUpdated: []client.Object{
 					&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{
@@ -672,7 +671,7 @@ func TestReconcile(t *testing.T) {
 						}},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-								v1.RevisionUnhealthy().WithMessage("Crossplane v2.0.0 doesn't satisfy the package's constraint nonsense"),
+								v1.RevisionUnhealthy().WithMessage("cannot check the package's Crossplane version constraint nonsense: boom"),
 							}},
 							ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
 						}},
@@ -956,6 +955,75 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 		},
+		"XRDClaimNotEstablished": {
+			reason: "An active revision is unhealthy while the API server hasn't established the claim CRD an XRD it installs defines.",
+			params: params{
+				newRev: newConfigurationRevision,
+				client: &test.MockClient{
+					MockGet: NewMockGetObjectsFn(
+						&v1.ConfigurationRevision{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:        "rev-1",
+								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+							},
+							Spec: v1.PackageRevisionSpec{
+								DesiredState: v1.PackageRevisionActive,
+								Package:      "xpkg.example.io/org/configuration-a:v1.0.0",
+							},
+						},
+						&unstructured.Unstructured{Object: map[string]any{
+							"apiVersion": "apiextensions.crossplane.io/v1",
+							"kind":       "CompositeResourceDefinition",
+							"metadata":   map[string]any{"name": "xnops.example.org"},
+						}},
+						&extv1.CustomResourceDefinition{
+							ObjectMeta: metav1.ObjectMeta{Name: "xnops.example.org"},
+							Status: extv1.CustomResourceDefinitionStatus{Conditions: []extv1.CustomResourceDefinitionCondition{
+								{Type: extv1.Established, Status: extv1.ConditionTrue},
+							}},
+						},
+					),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				},
+				fetcher: NewFetchFn("xpkg.example.io/org/configuration-a@"+digest, &content.Package{
+					Digest:         digest,
+					ResolvedSource: "xpkg.example.io/org/configuration-a",
+					Meta:           &pkgmetav1.Configuration{},
+					Objects: []*unstructured.Unstructured{
+						{Object: map[string]any{
+							"apiVersion": "apiextensions.crossplane.io/v1",
+							"kind":       "CompositeResourceDefinition",
+							"metadata":   map[string]any{"name": "xnops.example.org"},
+							"spec": map[string]any{
+								"group":      "example.org",
+								"claimNames": map[string]any{"kind": "Nop", "plural": "nops"},
+							},
+						}},
+					},
+				}),
+			},
+			want: want{
+				statusUpdated: []client.Object{
+					&v1.ConfigurationRevision{
+						ObjectMeta: metav1.ObjectMeta{
+							Name:        "rev-1",
+							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+						},
+						Spec: v1.PackageRevisionSpec{
+							DesiredState: v1.PackageRevisionActive,
+							Package:      "xpkg.example.io/org/configuration-a:v1.0.0",
+						},
+						Status: v1.PackageRevisionStatus{
+							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
+								v1.RevisionUnhealthy().WithMessage("the API nops.example.org isn't established"),
+							}},
+							ResolvedPackage: "xpkg.example.io/org/configuration-a:v1.0.0",
+							ObjectRefs:      []xpv2.TypedReference{{APIVersion: "apiextensions.crossplane.io/v1", Kind: "CompositeResourceDefinition", Name: "xnops.example.org"}},
+						},
+					},
+				},
+			},
+		},
 		"GetObjectError": {
 			reason: "We should return an error if we can't tell whether an object the revision installs exists.",
 			params: params{
@@ -976,6 +1044,7 @@ func TestReconcile(t *testing.T) {
 							}},
 						})(ctx, key, obj)
 					},
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
 				},
 				fetcher: NewFetchFn("xpkg.example.io/org/provider-a@"+digest, &content.Package{
 					Digest:         digest,
@@ -992,33 +1061,22 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-			},
-		},
-		"StatusUpdateConflict": {
-			reason: "A conflict updating the revision's status isn't an error. The newer revision will be reconciled.",
-			params: params{
-				newRev: newProviderRevision,
-				client: &test.MockClient{
-					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							Package: "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
-					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(kerrors.NewConflict(schema.GroupResource{}, "rev-1", errBoom)),
-				},
-			},
-			want: want{
 				statusUpdated: []client.Object{
 					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
+						ObjectMeta: metav1.ObjectMeta{
+							Name:        "rev-1",
+							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+						},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							Package: "xpkg.example.io/org/provider-a:v1.0.0",
+							DesiredState: v1.PackageRevisionActive,
+							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
 						}},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
-								v1.RevisionUnknownHealth().WithMessage("Waiting for the package manager to pin the revision to a digest"),
+								v1.RevisionUnhealthy().WithMessage("cannot check the objects the package installs: cannot get CustomResourceDefinition things.example.org: boom"),
 							}},
+							ResolvedPackage: "xpkg.example.io/org/provider-a:v1.0.0",
+							ObjectRefs:      []xpv2.TypedReference{{APIVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition", Name: "things.example.org"}},
 						}},
 					},
 				},
@@ -1063,7 +1121,7 @@ func TestReconcile(t *testing.T) {
 			if tc.params.client.MockScheme == nil {
 				tc.params.client.MockScheme = test.NewMockSchemeFn(newScheme(t))
 			}
-			r := NewReconciler(c, tc.params.fetcher, tc.params.versioner, tc.params.newRev, logging.NewNopLogger(), event.NewNopRecorder())
+			r := NewReconciler(c, tc.params.fetcher, tc.params.newRev, WithVersioner(tc.params.versioner))
 
 			got, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "rev-1"}})
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {

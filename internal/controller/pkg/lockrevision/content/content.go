@@ -109,22 +109,30 @@ func (p *Package) Kind() string {
 // APIs returns the names of the CRDs the package's CRDs, MRDs, and XRDs
 // define, sorted.
 func (p *Package) APIs() []string {
-	var out []string
+	var out []string //nolint:prealloc // A package that defines no APIs has none, not an empty list.
 	for _, o := range p.Objects {
-		gk := o.GroupVersionKind().GroupKind()
-		if !IsSchema(gk) {
-			continue
-		}
-		out = append(out, o.GetName())
-		if gk != XRD {
-			continue
-		}
-		if plural, _, _ := unstructured.NestedString(o.Object, "spec", "claimNames", "plural"); plural != "" {
-			group, _, _ := unstructured.NestedString(o.Object, "spec", "group")
-			out = append(out, plural+"."+group)
-		}
+		out = append(out, APIsOf(o)...)
 	}
 	slices.Sort(out)
+	return out
+}
+
+// APIsOf returns the names of the CRDs an object defines. A CRD or MRD defines
+// a CRD with its own name. An XRD defines one with its own name, and one for
+// its claim if it offers one. Other objects define none.
+func APIsOf(o *unstructured.Unstructured) []string {
+	gk := o.GroupVersionKind().GroupKind()
+	if !IsSchema(gk) {
+		return nil
+	}
+	out := []string{o.GetName()}
+	if gk != XRD {
+		return out
+	}
+	if plural, _, _ := unstructured.NestedString(o.Object, "spec", "claimNames", "plural"); plural != "" {
+		group, _, _ := unstructured.NestedString(o.Object, "spec", "group")
+		out = append(out, plural+"."+group)
+	}
 	return out
 }
 

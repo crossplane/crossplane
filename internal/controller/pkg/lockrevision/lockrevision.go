@@ -83,7 +83,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		return errors.Wrap(err, "cannot set up the activation controller")
 	}
 
-	if err := revision.Setup(mgr, f, o.Versioner, o.Logger, ro); err != nil {
+	if err := revision.Setup(mgr, f, o); err != nil {
 		return errors.Wrap(err, "cannot set up the revision controllers")
 	}
 
