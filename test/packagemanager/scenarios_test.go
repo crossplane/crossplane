@@ -7588,7 +7588,7 @@ fields:
 - nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies
 - nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type=map
 lockRevisions:
-- {desiredState: Active, active: "True", reason: Degraded, locks: [provider-nop@v0.3.0]}
+- {desiredState: Active, active: "True", reason: Degraded, locks: [provider-nop@v0.3.0], deleting: true}
 `),
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {Reason: "replaces the schema at once, removing the field", Want: new(RevisionControlsProviderRuntime(TagImages(MustParseState(`
@@ -7644,12 +7644,13 @@ fields:
 		},
 	},
 	"DeletingPreviousLockRevisionMidActivation": {
-		Reason:         "Deleting the active LockRevision while another activates doesn't stop the activation restoring it, and leaves it active.",
+		Reason:         "Deleting the active LockRevision while another activates doesn't stop the activation restoring it, and leaves it active until a later change supersedes it.",
 		Classification: CurrentBug,
 		Evidence:       "Activating a Lock Revision: aborting restores the old runtimes. Decision H-5: the active LockRevision isn't deleted until a newer one supersedes it. Review finding A4.",
 		Registry: map[string]string{
-			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
-			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1":   "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0":   "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
+			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0",
 		},
 		// Long enough that the control plane settles before the deadline,
 		// while the LockRevision activates.
@@ -7677,9 +7678,27 @@ spec:
 			DeleteLockRevisions{Reason: "Committed"},
 			// Longer than the rest of the deadline.
 			Settle{Quiet: 70 * time.Second},
+			// A later change commits, and supersedes the LockRevision
+			// someone deleted, which then goes.
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-dummy
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+`),
+			Settle{},
 		},
+		// provider-nop's upgrade stays held back, so the later change locks
+		// the revision it restored.
 		Want: MustParseState(`
 lock:
+- name: function-dummy@v0.4.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Function
+  source: xpkg.crossplane.io/crossplane-contrib/function-dummy
+  version: v0.4.0
 - name: provider-nop@v0.3.1
   apiVersion: pkg.crossplane.io/v1
   kind: Provider
@@ -7688,6 +7707,13 @@ lock:
 lockConditions:
 - {type: Resolved, status: "False", reason: DependencyResolutionFailed}
 packages:
+- kind: Function
+  name: function-dummy
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+  currentRevision: function-dummy@v0.4.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
 - kind: Provider
   name: provider-nop
   package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
@@ -7696,6 +7722,13 @@ packages:
   - {type: Healthy, status: "True", reason: HealthyPackageRevision}
   - {type: Installed, status: "False", reason: ActivationFailed}
 revisions:
+- kind: FunctionRevision
+  name: function-dummy@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
 - kind: ProviderRevision
   name: provider-nop@v0.3.1
   package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
@@ -7712,18 +7745,24 @@ controllers:
 - {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
 - {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.1}
 deployments:
+- name: function-dummy@v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0@sha256:4f653679708df928c0b150700786339ec9ecb23bbb87210813b97ec7280e64ae
+  replicas: 1
+  controller: FunctionRevision/function-dummy@v0.4.0
 - name: provider-nop@v0.3.1
   image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
   replicas: 1
   controller: ProviderRevision/provider-nop@v0.3.1
 services:
+- {name: function-dummy@v0.4.0, selects: function-dummy@v0.4.0, controller: FunctionRevision/function-dummy@v0.4.0}
 - {name: provider-nop, selects: provider-nop@v0.3.1, controller: Provider/provider-nop}
 secrets:
+- {name: function-dummy@v0.4.0-tls-server, controller: FunctionRevision/function-dummy@v0.4.0}
 - {name: provider-nop-tls-client, controller: Provider/provider-nop}
 - {name: provider-nop-tls-server, controller: Provider/provider-nop}
 lockRevisions:
-- {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.3.1]}
 - {desiredState: Active, active: "False", reason: Failed, locks: [provider-nop@v0.4.0]}
+- {desiredState: Active, active: "True", reason: Committed, locks: [function-dummy@v0.4.0, provider-nop@v0.3.1]}
 starts: {provider-nop@v0.3.1: 2}
 `),
 		Divergences: map[string]Divergence{

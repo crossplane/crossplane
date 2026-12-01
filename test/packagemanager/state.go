@@ -137,8 +137,9 @@ type Condition struct {
 }
 
 // A LockRevision summarises a LockRevision. State omits LockRevisions a newer
-// one superseded. They're history that nothing acts on, except to return to
-// them, and how many there are depends on whether returning to one reuses it.
+// one superseded, unless someone is deleting them. They're history that nothing
+// acts on, except to return to them, and how many there are depends on whether
+// returning to one reuses it.
 type LockRevision struct {
 	// DesiredState of the LockRevision. It's Inactive until someone
 	// approves it.
@@ -158,6 +159,10 @@ type LockRevision struct {
 
 	// Locks are the revisions the LockRevision locks.
 	Locks []string `json:"locks,omitempty"`
+
+	// Deleting is true if someone deleted the LockRevision, and a finalizer
+	// keeps it.
+	Deleting bool `json:"deleting,omitempty"`
 }
 
 // A Package is a Provider, Configuration, or Function.
@@ -473,8 +478,8 @@ func (h *Harness) grants(ctx context.Context, revs []pkgv1.PackageRevision, norm
 	return out, nil
 }
 
-// lockRevisions summarises the LockRevisions nothing has superseded, oldest
-// first.
+// lockRevisions summarises the LockRevisions nothing has superseded, and those
+// someone is deleting, oldest first.
 func (h *Harness) lockRevisions(ctx context.Context, norm func(string) string) ([]LockRevision, error) {
 	l := &pkgv1alpha1.LockRevisionList{}
 	if err := h.client.List(ctx, l); err != nil {
@@ -485,13 +490,15 @@ func (h *Harness) lockRevisions(ctx context.Context, norm func(string) string) (
 	var out []LockRevision
 	for _, lr := range l.Items {
 		c := lr.GetCondition(pkgv1alpha1.TypeActive)
-		if c.Reason == pkgv1alpha1.ReasonSuperseded {
+		deleting := lr.GetDeletionTimestamp() != nil
+		if c.Reason == pkgv1alpha1.ReasonSuperseded && !deleting {
 			continue
 		}
 		s := LockRevision{
 			DesiredState: string(lr.Spec.DesiredState),
 			Active:       string(c.Status),
 			Reason:       string(c.Reason),
+			Deleting:     deleting,
 		}
 		if c.Reason == pkgv1alpha1.ReasonActivating {
 			s.Phase = string(lr.Status.Phase)
