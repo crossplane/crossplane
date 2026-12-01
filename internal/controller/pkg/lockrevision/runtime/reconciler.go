@@ -590,7 +590,9 @@ func Available(d *appsv1.Deployment) (bool, string) {
 }
 
 // Standby returns true if a provider revision with the SafeHandoff capability
-// has pods whose containers have all started.
+// has started its runtime's pods. A pod has started once it's running: it's
+// scheduled, and every one of its containers has started. A pod that's being
+// deleted doesn't count.
 func Standby(ctx context.Context, pods client.Reader, rev v1.PackageRevisionWithRuntime, d *appsv1.Deployment) (bool, error) {
 	if !pkgmetav1.CapabilitiesContainFuzzyMatch(rev.GetPackageRevisionStatus().Capabilities, pkgmetav1.ProviderCapabilitySafeHandoff) {
 		return false, nil
@@ -599,17 +601,24 @@ func Standby(ctx context.Context, pods client.Reader, rev v1.PackageRevisionWith
 	if err := pods.List(ctx, l, client.InNamespace(d.GetNamespace()), client.MatchingLabels(d.Spec.Selector.MatchLabels)); err != nil {
 		return false, errors.Wrap(err, "cannot list runtime pods")
 	}
-	if len(l.Items) == 0 {
-		return false, nil
-	}
+	started := 0
 	for _, p := range l.Items {
+		if meta.WasDeleted(&p) {
+			continue
+		}
+		// A pending pod, for example one the scheduler hasn't placed,
+		// has no container statuses.
+		if p.Status.Phase != corev1.PodRunning || len(p.Status.ContainerStatuses) < len(p.Spec.Containers) {
+			return false, nil
+		}
 		for _, cs := range p.Status.ContainerStatuses {
 			if cs.State.Running == nil {
 				return false, nil
 			}
 		}
+		started++
 	}
-	return true, nil
+	return started > 0, nil
 }
 
 // Stop deletes an inactive revision's runtime, and returns true once its pods

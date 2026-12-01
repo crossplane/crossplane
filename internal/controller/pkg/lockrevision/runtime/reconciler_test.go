@@ -370,14 +370,17 @@ func TestReconcile(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: controlledBy("ProviderRevision")},
 	}
 	providerTLS := withTLSSecretNames(new("provider-a-tls-server"), new("provider-a-tls-client"))
-	providerPod := func(rev string, cs ...corev1.ContainerStatus) corev1.Pod {
+	// providerPod returns a pod of a revision of provider-a with the supplied
+	// number of containers.
+	providerPod := func(rev string, phase corev1.PodPhase, containers int, cs ...corev1.ContainerStatus) corev1.Pod {
 		return corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: namespace,
 				Name:      rev + "-abc",
 				Labels:    map[string]string{v1.LabelRevision: rev, v1.LabelProvider: "provider-a"},
 			},
-			Status: corev1.PodStatus{ContainerStatuses: cs},
+			Spec:   corev1.PodSpec{Containers: make([]corev1.Container, containers)},
+			Status: corev1.PodStatus{Phase: phase, ContainerStatuses: cs},
 		}
 	}
 	running := corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}
@@ -746,7 +749,7 @@ func TestReconcile(t *testing.T) {
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
 					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core},
-					pods:       []corev1.Pod{providerPod("rev-1", running), providerPod("rev-0", waiting)},
+					pods:       []corev1.Pod{providerPod("rev-1", corev1.PodRunning, 1, running), providerPod("rev-0", corev1.PodRunning, 1, waiting)},
 					deployment: unavailable,
 				},
 			},
@@ -774,7 +777,67 @@ func TestReconcile(t *testing.T) {
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
 					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core},
-					pods:       []corev1.Pod{providerPod("rev-1", running, waiting)},
+					pods:       []corev1.Pod{providerPod("rev-1", corev1.PodRunning, 2, running, waiting)},
+					deployment: unavailable,
+				},
+			},
+			want: want{
+				result: reconcile.Result{RequeueAfter: podWait},
+				writes: writes{
+					Deployment: &runtimeDeployment{
+						Name:           "rev-1",
+						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+						Replicas:       new(int32(1)),
+						ServiceAccount: "rev-1",
+					},
+					ServiceAccount: providerSA,
+					Status: providerRevision(
+						withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff),
+						providerTLS,
+						withConditions(v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: Deployment does not have minimum availability.")),
+					),
+				},
+			},
+		},
+		"ProviderPendingPodNotStandby": {
+			reason: "A provider that can hand off safely isn't on standby while its pod is pending, for example because nothing has scheduled it, even though no container has failed to start.",
+			params: params{
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core},
+					pods:       []corev1.Pod{providerPod("rev-1", corev1.PodPending, 1)},
+					deployment: unavailable,
+				},
+			},
+			want: want{
+				result: reconcile.Result{RequeueAfter: podWait},
+				writes: writes{
+					Deployment: &runtimeDeployment{
+						Name:           "rev-1",
+						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+						Replicas:       new(int32(1)),
+						ServiceAccount: "rev-1",
+					},
+					ServiceAccount: providerSA,
+					Status: providerRevision(
+						withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff),
+						providerTLS,
+						withConditions(v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: Deployment does not have minimum availability.")),
+					),
+				},
+			},
+		},
+		"ProviderTerminatingPodNotStandby": {
+			reason: "A provider that can hand off safely isn't on standby if its only running pod is being deleted.",
+			params: params{
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core},
+					pods: []corev1.Pod{func() corev1.Pod {
+						p := providerPod("rev-1", corev1.PodRunning, 1, running)
+						p.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
+						return p
+					}()},
 					deployment: unavailable,
 				},
 			},
@@ -1202,7 +1265,7 @@ func TestReconcile(t *testing.T) {
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
 					objects: []client.Object{providerRevision(withDesiredState(v1.PackageRevisionInactive), withConditions(v1.RuntimeHealthy())), defaultConfig},
-					pods:    []corev1.Pod{providerPod("rev-2", running)},
+					pods:    []corev1.Pod{providerPod("rev-2", corev1.PodRunning, 1, running)},
 				},
 			},
 			want: want{writes: writes{Status: providerRevision(
@@ -1238,7 +1301,7 @@ func TestReconcile(t *testing.T) {
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
 					objects: []client.Object{providerRevision(withDesiredState(v1.PackageRevisionInactive)), defaultConfig},
-					pods:    []corev1.Pod{providerPod("rev-1", running)},
+					pods:    []corev1.Pod{providerPod("rev-1", corev1.PodRunning, 1, running)},
 				},
 			},
 			want: want{
