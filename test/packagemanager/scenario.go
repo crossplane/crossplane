@@ -461,6 +461,10 @@ func (s Apply) Run(ctx context.Context, _ *testing.T, h *Harness) error {
 // once, as it would if they arrived between two of its reconciles. Apply
 // applies one manifest at a time, so the package manager may plan between
 // them.
+//
+// Starting the package manager again is a restart. It forgets what it keeps
+// in memory, such as backoffs, and checks again whether to adopt what's
+// installed. A scenario that uses ApplyTogether covers a restart too.
 type ApplyTogether string
 
 // Run the step.
