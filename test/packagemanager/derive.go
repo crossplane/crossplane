@@ -46,21 +46,23 @@ func WithoutLockRevisions(s State) State {
 }
 
 // RevisionControlsProviderRuntime derives the controllers of each provider's
-// Service and TLS Secrets when the provider's current revision controls them,
-// rather than the provider.
+// Service and TLS Secrets when the revision the provider's Service selects
+// controls them, rather than the provider. The Service selects the revision
+// that serves, which isn't always the provider's current revision, for
+// example while a change awaits approval.
 func RevisionControlsProviderRuntime(s State) State {
-	current := map[string]string{}
-	for _, p := range s.Packages {
-		if p.Kind == "Provider" {
-			current[p.Name] = p.CurrentRevision
+	serving := map[string]string{}
+	for _, svc := range s.Services {
+		if name, ok := strings.CutPrefix(svc.Controller, "Provider/"); ok && svc.Selects != "" {
+			serving[name] = svc.Selects
 		}
 	}
 	revision := func(controller string) string {
 		name, ok := strings.CutPrefix(controller, "Provider/")
-		if !ok || current[name] == "" {
+		if !ok || serving[name] == "" {
 			return controller
 		}
-		return "ProviderRevision/" + current[name]
+		return "ProviderRevision/" + serving[name]
 	}
 	s.Services = slices.Clone(s.Services)
 	for i := range s.Services {
