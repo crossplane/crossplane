@@ -1600,7 +1600,7 @@ lockRevisions:
 - {desiredState: Active, active: "False", reason: Activating, phase: HandOff, locks: [provider-nop@v0.3.0]}
 `),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "replaces the schema and the runtime at once", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Fields"}},
+			CurrentPackageManager: {Reason: "replaces the schema and the runtime at once", Differs: []string{"Lock", "Controllers", "Fields"}},
 		},
 	},
 	"ApprovedBreakingUpgradeWaitsForDeadline": {
@@ -1693,7 +1693,7 @@ lockRevisions:
 - {desiredState: Active, active: "False", reason: Activating, phase: HandOff, locks: [provider-nop@v0.3.0]}
 `),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "replaces the schema and the runtime at once", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Fields"}},
+			CurrentPackageManager: {Reason: "replaces the schema and the runtime at once", Differs: []string{"Lock", "Controllers", "Fields"}},
 		},
 	},
 	"RollbackReusesLockRevision": {
@@ -1957,7 +1957,7 @@ lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [crossplane-contrib-provider-family-aws@v2.9.0, provider-aws-account@v2.9.0#2]}
 `),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "installs Crossplane Contrib's family provider beside Upbound's, which keeps the family's APIs", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
+			CurrentPackageManager: {Reason: "installs Crossplane Contrib's family provider beside Upbound's, which keeps the family's APIs", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments"}},
 		},
 	},
 	"ReturnFromContribToUpbound": {
@@ -2096,7 +2096,7 @@ lockRevisions:
 starts: {provider-aws-account@v2.9.0: 2, upbound-provider-family-aws@v2.9.0: 2}
 `),
 		Divergences: map[string]Divergence{
-			CurrentPackageManager: {Reason: "installs Crossplane Contrib's family provider beside Upbound's, and leaves both running", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Starts"}},
+			CurrentPackageManager: {Reason: "installs Crossplane Contrib's family provider beside Upbound's, and leaves both running", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Starts"}},
 		},
 	},
 	"TurnOnLockRevisions": {
@@ -5669,7 +5669,7 @@ lockRevisions:
 		Divergences: map[string]Divergence{
 			CurrentPackageManager: {
 				Reason:  "deactivates the running revision as soon as the new revision exists, whatever the activation policy, and records the inactive new revision in the Lock",
-				Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"},
+				Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments"},
 			},
 		},
 	},
