@@ -6277,6 +6277,8 @@ spec:
 `),
 			Settle{},
 		},
+		// provider-nop keeps running (decision H-11). Only its health is
+		// undecided.
 		Want: MustParseState(`
 lock:
 - name: function-dummy@v0.4.1
@@ -6396,7 +6398,8 @@ spec:
 `),
 			Settle{},
 		},
-		// The family provider keeps running.
+		// The family provider keeps running (decision H-11). Only its health is
+		// undecided.
 		Want: MustParseState(`
 lock:
 - name: function-dummy@v0.4.1
@@ -6475,6 +6478,172 @@ lockRevisions:
 		}},
 		ExpectedFailures: map[string][]ExpectedFailure{
 			LockRevisionsPackageManager: {{Finding: "P1", Reason: "checks every installed package's Crossplane constraint again whenever it plans, and holds back every change when one fails", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Deployments", "Services", "Secrets", "LockRevisions"}}},
+		},
+	},
+	"UnservedPackageCanBeUpgraded": {
+		Reason:         "An installed package whose digest the registry no longer serves can still be upgraded to one it does.",
+		Classification: Keep,
+		Evidence:       "Goals: contain a broken package's failure to the change that introduced it. Review finding P1: one installed package that can't be planned blocks every change, including its own fix.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
+		},
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+`),
+			Settle{},
+			// The registry stops serving v0.3.1's digest, and Crossplane's
+			// pod moves, emptying the package cache.
+			Fail{Repository: "xpkg.crossplane.io/crossplane-contrib/provider-nop", Reference: "sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6", Status: http.StatusNotFound},
+			Restart{EmptyCache: true},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+`),
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.4.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
+  version: v0.4.0
+lockConditions:
+- {type: Resolved, status: "True", reason: DependencyResolutionSucceeded}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  currentRevision: provider-nop@v0.4.0
+  conditions:
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.3.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.4.0}
+deployments:
+- name: provider-nop@v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0@sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.4.0
+services:
+- {name: provider-nop, selects: provider-nop@v0.4.0, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+lockRevisions:
+- {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.4.0]}
+`),
+		ExpectedFailures: map[string][]ExpectedFailure{
+			LockRevisionsPackageManager: {{Finding: "P1", Reason: "fetches every installed package again whenever it plans, and holds back every change when one fails, including the upgrade away from it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}}},
+		},
+	},
+	"ExcludedPackageCanIgnoreCrossplaneConstraints": {
+		Reason:         "An installed package whose Crossplane constraint a Crossplane upgrade excludes can be told to ignore the constraint.",
+		Classification: Keep,
+		Evidence:       "Goals: contain a broken package's failure to the change that introduced it. Lock Revisions: a PackageRevision's name hashes the digest and the settings it records, so a change of settings is a new revision. Review finding P1: setting ignoreCrossplaneConstraints on the package is itself held back.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0": "xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0",
+		},
+		Steps: []Step{
+			// The family provider needs Crossplane >=v1.12.1-0.
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-family-aws
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+`),
+			Settle{},
+			Restart{Version: "v1.11.0"},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-family-aws
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  ignoreCrossplaneConstraints: true
+`),
+			Settle{},
+		},
+		// The new setting is a new revision of the same package, which
+		// the second revision's name, provider-family-aws@v2.9.0#2, is.
+		Want: MustParseState(`
+lock:
+- name: provider-family-aws@v2.9.0#2
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-family-aws
+  version: v2.9.0
+lockConditions:
+- {type: Resolved, status: "True", reason: DependencyResolutionSucceeded}
+packages:
+- kind: Provider
+  name: provider-family-aws
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  currentRevision: provider-family-aws@v2.9.0#2
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+revisions:
+- kind: ProviderRevision
+  name: provider-family-aws@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-family-aws@v2.9.0#2
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+controllers:
+- {object: CustomResourceDefinition/clusterproviderconfigs.aws.m.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0#2}
+- {object: CustomResourceDefinition/providerconfigs.aws.m.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0#2}
+- {object: CustomResourceDefinition/providerconfigs.aws.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0#2}
+- {object: CustomResourceDefinition/providerconfigusages.aws.m.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0#2}
+- {object: CustomResourceDefinition/providerconfigusages.aws.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0#2}
+deployments:
+- name: provider-family-aws@v2.9.0#2
+  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0@sha256:4b426b75d6c2b5cbc3270b4c2423c81cfd0ce7e7a7f5f02d2af305ba76944505
+  replicas: 1
+  controller: ProviderRevision/provider-family-aws@v2.9.0#2
+services:
+- {name: provider-family-aws, selects: provider-family-aws@v2.9.0#2, controller: Provider/provider-family-aws}
+secrets:
+- {name: provider-family-aws-tls-client, controller: Provider/provider-family-aws}
+- {name: provider-family-aws-tls-server, controller: Provider/provider-family-aws}
+lockRevisions:
+- {desiredState: Active, active: "True", reason: Committed, locks: [provider-family-aws@v2.9.0#2]}
+`),
+		ExpectedFailures: map[string][]ExpectedFailure{
+			LockRevisionsPackageManager: {{Finding: "P1", Reason: "plans what's installed with the settings it was installed with, so it checks the package's constraint again and holds back the change that ignores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}}},
 		},
 	},
 	"AdoptedDuplicateDoesNotBlockChanges": {
