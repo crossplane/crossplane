@@ -185,6 +185,10 @@ type Config struct {
 	// Fields of CRD schemas to observe. See Scenario.
 	Fields []string
 
+	// Pods runs a pod for each runtime Deployment, and observes providers
+	// that ran pods of two revisions at once.
+	Pods bool
+
 	// Log controller output to the test log.
 	Log bool
 }
@@ -265,7 +269,7 @@ func Start(t *testing.T, f *Fixtures, cfg Config) *Harness {
 
 	h := &Harness{
 		Registry: reg,
-		Kubelet:  NewKubelet(c, namespace),
+		Kubelet:  NewKubelet(c, namespace, kubeletOptions(cfg)...),
 		cfg:      cfg,
 		rest:     rc,
 		scheme:   s,
@@ -549,4 +553,11 @@ func (s *testSink) WithValues(kv ...any) logr.LogSink {
 
 func (s *testSink) WithName(name string) logr.LogSink {
 	return &testSink{t: s.t, name: s.name + "/" + name, values: s.values}
+}
+
+func kubeletOptions(cfg Config) []KubeletOption {
+	if cfg.Pods {
+		return []KubeletOption{WithPods()}
+	}
+	return nil
 }

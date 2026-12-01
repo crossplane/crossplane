@@ -20,7 +20,7 @@ A scenario runs against:
   published source resolves to it. It serves real packages, copied byte for
   byte from their registries into `testdata/registry`.
 * A stand-in kubelet that makes Deployments available, crashlooping, or never
-  ready.
+  ready, and optionally runs a pod for each.
 
 ## Running
 
@@ -51,7 +51,8 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
   `Push` points a tag at an image, which moves an existing tag. `Fail` and
   `Restore` break and fix pulls from a repository, and `RequireAuth` makes it
   private. `PushAfter` moves a tag once the package manager has pulled it a
-  number of times. `Roll` sets how Deployments running an image roll out.
+  number of times. `Roll` sets how Deployments running an image roll out,
+  and `StopAfter` how long their pods take to stop.
   `Record` starts recording registry requests. `Restart` restarts the
   package manager, optionally with an empty package cache, as if its pod
   moved, or as another Crossplane version. `Switch` restarts it as another
@@ -75,6 +76,8 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
   for a runtime to become ready, and `ReadyFor` sets how long a runtime must
   stay healthy to count as ready. `PackageRuntime: External` runs no
   runtimes, and runs a stand-in for the external controller that would.
+  `Pods` runs a pod for each runtime Deployment, and observes any provider
+  that ran pods of two revisions at once.
 * `Classification`, and `Evidence` for it:
   * `Keep`: both controller sets must reach `Want`.
   * `DeliberateChange`: the LockRevision package manager reaches `Want`, and

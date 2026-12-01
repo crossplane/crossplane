@@ -111,6 +111,11 @@ type Scenario struct {
 	// field sets the keyword.
 	Fields []string
 
+	// Pods runs a pod for each runtime Deployment, so a runtime takes time
+	// to stop, and observes providers that ran pods of two revisions at
+	// once.
+	Pods bool
+
 	// Steps to run, in order.
 	Steps []Step
 
@@ -202,7 +207,7 @@ func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) s
 		v = DefaultVersion
 	}
 
-	h := Start(t, f, Config{Set: set, Features: sc.Features, Version: v, ActivationDeadline: sc.ActivationDeadline, ReadyFor: sc.ReadyFor, PackageRuntime: sc.PackageRuntime, RBAC: sc.RBAC, Fields: sc.Fields, Log: log})
+	h := Start(t, f, Config{Set: set, Features: sc.Features, Version: v, ActivationDeadline: sc.ActivationDeadline, ReadyFor: sc.ReadyFor, PackageRuntime: sc.PackageRuntime, RBAC: sc.RBAC, Fields: sc.Fields, Pods: sc.Pods, Log: log})
 	ctx := t.Context()
 
 	for ref, img := range sc.Registry {
@@ -706,4 +711,18 @@ func MustParseState(s string) State {
 // ignoreFields ignores the named fields of State.
 func ignoreFields(fields []string) cmp.Option {
 	return cmpopts.IgnoreFields(State{}, fields...)
+}
+
+// StopAfter sets how long the pods of Deployments running an image take to
+// stop once their Deployment goes. It only matters to a scenario that runs
+// pods.
+type StopAfter struct {
+	Image string
+	After time.Duration
+}
+
+// Run the step.
+func (s StopAfter) Run(_ context.Context, _ *testing.T, h *Harness) error {
+	h.Kubelet.StopAfter(s.Image, s.After)
+	return nil
 }

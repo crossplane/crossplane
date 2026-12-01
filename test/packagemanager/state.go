@@ -97,6 +97,10 @@ type State struct {
 	// Fields are the CRD schema fields the scenario observes that exist.
 	Fields []string `json:"fields,omitempty"`
 
+	// Overlaps are the providers whose runtimes ran pods of two revisions at
+	// once. Nil unless the scenario runs pods.
+	Overlaps []string `json:"overlaps,omitempty"`
+
 	// LockRevisions are the LockRevisions nothing has superseded, oldest
 	// first. Nil unless the package manager uses LockRevisions.
 	LockRevisions []LockRevision `json:"lockRevisions,omitempty"`
@@ -264,6 +268,10 @@ func (h *Harness) Observe(ctx context.Context) (State, error) { //nolint:gocogni
 	}
 	for _, cd := range lock.Status.Conditions {
 		s.LockConditions = append(s.LockConditions, Condition{Type: string(cd.Type), Status: string(cd.Status), Reason: string(cd.Reason)})
+	}
+
+	if h.cfg.Pods {
+		s.Overlaps = h.Kubelet.Overlaps()
 	}
 
 	if h.cfg.Set.LockRevisions {
