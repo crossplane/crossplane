@@ -150,6 +150,11 @@ const (
 	// LockRevisionsQuiet is longer than ReadyFor plus the resync period, so
 	// a control plane waiting on a runtime to stay healthy hasn't settled.
 	LockRevisionsQuiet = 12 * time.Second
+
+	// Handoffs is how many runtimes the LockRevision package manager hands
+	// over at once. It's fewer than Crossplane's default, so a scenario that
+	// changes three runtimes at once spans more than one hand-off batch.
+	Handoffs = 2
 )
 
 // Config configures a harness.
@@ -432,6 +437,7 @@ func (h *Harness) start(ctx context.Context, t *testing.T) error {
 		Versioner:                        fixedVersion(h.cfg.Version),
 		ActivationDeadline:               cmp.Or(h.cfg.ActivationDeadline, DefaultActivationDeadline),
 		ReadyFor:                         cmp.Or(h.cfg.ReadyFor, ReadyFor),
+		MaxConcurrentHandoffs:            Handoffs,
 	}
 
 	if err := pkg.Setup(mgr, po); err != nil {

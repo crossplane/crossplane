@@ -8299,58 +8299,37 @@ lockRevisions:
 			"xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0": "xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0",
 			"xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1":       "xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1",
 			"xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0":       "xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0",
-			"xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs:v2.8.1":       "xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs:v2.8.1",
-			"xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs:v2.9.0":       "xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs:v2.9.0",
-			"xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.8.1":       "xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.8.1",
-			"xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.9.0":       "xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.9.0",
-			"xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.8.1":      "xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.8.1",
-			"xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.9.0":      "xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.9.0",
 		},
-		// Activation hands over at most five runtimes at once, and waits for
-		// each new runtime to stay ready for ReadyFor, checking every five
-		// seconds. Two batches take longer than the deadline, but each runtime
-		// is ready well within it, as in an upgrade of a large family, where
-		// the default ten minute deadline fits fewer batches than the family
-		// needs.
-		ReadyFor:           20 * time.Second,
-		ActivationDeadline: 32 * time.Second,
+		// Activation hands over two runtimes at once, and waits for each new
+		// runtime to stay ready for ReadyFor, checking every five seconds.
+		// The third runtime hands over once one of the first two is ready, so
+		// the activation takes about twice ReadyFor, longer than the
+		// deadline, while each runtime is ready well within it. A large
+		// family fits fewer batches in the default ten minute deadline than
+		// it needs in the same way.
+		ReadyFor:           30 * time.Second,
+		ActivationDeadline: 54 * time.Second,
 		Steps: []Step{
-			// Install the family provider first, so every member's
-			// dependency on it is already satisfied. Then install the
-			// members in LockRevisions no bigger than one batch.
-			Apply(`
+			// Install no more runtimes at once than activation hands over
+			// together. Install the family provider with the first member,
+			// so the member's dependency on it is already satisfied.
+			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:
   name: provider-family-aws
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
-`),
-			Settle{Quiet: 35 * time.Second},
-			Apply(`
+---
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:
   name: provider-aws-account
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1
----
-apiVersion: pkg.crossplane.io/v1
-kind: Provider
-metadata:
-  name: provider-aws-sqs
-spec:
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs:v2.8.1
----
-apiVersion: pkg.crossplane.io/v1
-kind: Provider
-metadata:
-  name: provider-aws-swf
-spec:
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.8.1
 `),
-			Settle{Quiet: 35 * time.Second},
-			Apply(`
+			Settle{Quiet: 45 * time.Second},
+			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:
@@ -8364,16 +8343,9 @@ metadata:
   name: provider-aws-sfn
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1
----
-apiVersion: pkg.crossplane.io/v1
-kind: Provider
-metadata:
-  name: provider-aws-xray
-spec:
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.8.1
 `),
-			Settle{Quiet: 35 * time.Second},
-			// Six providers change, more than one batch.
+			Settle{Quiet: 45 * time.Second},
+			// Three providers change, more than one batch.
 			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -8395,29 +8367,8 @@ metadata:
   name: provider-aws-sfn
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0
----
-apiVersion: pkg.crossplane.io/v1
-kind: Provider
-metadata:
-  name: provider-aws-sqs
-spec:
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs:v2.9.0
----
-apiVersion: pkg.crossplane.io/v1
-kind: Provider
-metadata:
-  name: provider-aws-swf
-spec:
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.9.0
----
-apiVersion: pkg.crossplane.io/v1
-kind: Provider
-metadata:
-  name: provider-aws-xray
-spec:
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.9.0
 `),
-			Settle{Quiet: 35 * time.Second},
+			Settle{Quiet: 45 * time.Second},
 		},
 		Want: MustParseState(`
 lock:
@@ -8444,27 +8395,6 @@ lock:
   apiVersion: pkg.crossplane.io/v1
   kind: Provider
   source: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn
-  version: v2.9.0
-  dependencies:
-  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
-- name: provider-aws-sqs@v2.9.0
-  apiVersion: pkg.crossplane.io/v1
-  kind: Provider
-  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs
-  version: v2.9.0
-  dependencies:
-  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
-- name: provider-aws-swf@v2.9.0
-  apiVersion: pkg.crossplane.io/v1
-  kind: Provider
-  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-swf
-  version: v2.9.0
-  dependencies:
-  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
-- name: provider-aws-xray@v2.9.0
-  apiVersion: pkg.crossplane.io/v1
-  kind: Provider
-  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-xray
   version: v2.9.0
   dependencies:
   - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
@@ -8496,27 +8426,6 @@ packages:
   name: provider-aws-sfn
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0
   currentRevision: provider-aws-sfn@v2.9.0
-  conditions:
-  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
-  - {type: Installed, status: "True", reason: ActivePackageRevision}
-- kind: Provider
-  name: provider-aws-sqs
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs:v2.9.0
-  currentRevision: provider-aws-sqs@v2.9.0
-  conditions:
-  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
-  - {type: Installed, status: "True", reason: ActivePackageRevision}
-- kind: Provider
-  name: provider-aws-swf
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.9.0
-  currentRevision: provider-aws-swf@v2.9.0
-  conditions:
-  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
-  - {type: Installed, status: "True", reason: ActivePackageRevision}
-- kind: Provider
-  name: provider-aws-xray
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.9.0
-  currentRevision: provider-aws-xray@v2.9.0
   conditions:
   - {type: Healthy, status: "True", reason: HealthyPackageRevision}
   - {type: Installed, status: "True", reason: ActivePackageRevision}
@@ -8561,39 +8470,6 @@ revisions:
   conditions:
   - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
   - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
-- kind: ProviderRevision
-  name: provider-aws-sqs@v2.8.1
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs:v2.8.1
-  desiredState: Inactive
-- kind: ProviderRevision
-  name: provider-aws-sqs@v2.9.0
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs:v2.9.0
-  desiredState: Active
-  conditions:
-  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
-  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
-- kind: ProviderRevision
-  name: provider-aws-swf@v2.8.1
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.8.1
-  desiredState: Inactive
-- kind: ProviderRevision
-  name: provider-aws-swf@v2.9.0
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.9.0
-  desiredState: Active
-  conditions:
-  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
-  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
-- kind: ProviderRevision
-  name: provider-aws-xray@v2.8.1
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.8.1
-  desiredState: Inactive
-- kind: ProviderRevision
-  name: provider-aws-xray@v2.9.0
-  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.9.0
-  desiredState: Active
-  conditions:
-  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
-  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
 controllers:
 - {object: CustomResourceDefinition/clusterproviderconfigs.aws.m.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
 - {object: CustomResourceDefinition/providerconfigs.aws.m.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
@@ -8628,38 +8504,6 @@ controllers:
 - {object: ManagedResourceDefinition/statemachines.sfn.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.9.0}
 - {object: CustomResourceDefinition/statemachines.sfn.aws.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.9.0}
 - {object: ManagedResourceDefinition/statemachines.sfn.aws.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.9.0}
-- {object: CustomResourceDefinition/queuepolicies.sqs.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: ManagedResourceDefinition/queuepolicies.sqs.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: CustomResourceDefinition/queuepolicies.sqs.aws.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: ManagedResourceDefinition/queuepolicies.sqs.aws.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: CustomResourceDefinition/queueredriveallowpolicies.sqs.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: ManagedResourceDefinition/queueredriveallowpolicies.sqs.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: CustomResourceDefinition/queueredriveallowpolicies.sqs.aws.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: ManagedResourceDefinition/queueredriveallowpolicies.sqs.aws.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: CustomResourceDefinition/queueredrivepolicies.sqs.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: ManagedResourceDefinition/queueredrivepolicies.sqs.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: CustomResourceDefinition/queueredrivepolicies.sqs.aws.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: ManagedResourceDefinition/queueredrivepolicies.sqs.aws.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: CustomResourceDefinition/queues.sqs.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: ManagedResourceDefinition/queues.sqs.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: CustomResourceDefinition/queues.sqs.aws.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: ManagedResourceDefinition/queues.sqs.aws.upbound.io, controller: ProviderRevision/provider-aws-sqs@v2.9.0}
-- {object: CustomResourceDefinition/domains.swf.aws.m.upbound.io, controller: ProviderRevision/provider-aws-swf@v2.9.0}
-- {object: ManagedResourceDefinition/domains.swf.aws.m.upbound.io, controller: ProviderRevision/provider-aws-swf@v2.9.0}
-- {object: CustomResourceDefinition/domains.swf.aws.upbound.io, controller: ProviderRevision/provider-aws-swf@v2.9.0}
-- {object: ManagedResourceDefinition/domains.swf.aws.upbound.io, controller: ProviderRevision/provider-aws-swf@v2.9.0}
-- {object: CustomResourceDefinition/encryptionconfigs.xray.aws.m.upbound.io, controller: ProviderRevision/provider-aws-xray@v2.9.0}
-- {object: ManagedResourceDefinition/encryptionconfigs.xray.aws.m.upbound.io, controller: ProviderRevision/provider-aws-xray@v2.9.0}
-- {object: CustomResourceDefinition/encryptionconfigs.xray.aws.upbound.io, controller: ProviderRevision/provider-aws-xray@v2.9.0}
-- {object: ManagedResourceDefinition/encryptionconfigs.xray.aws.upbound.io, controller: ProviderRevision/provider-aws-xray@v2.9.0}
-- {object: CustomResourceDefinition/groups.xray.aws.m.upbound.io, controller: ProviderRevision/provider-aws-xray@v2.9.0}
-- {object: ManagedResourceDefinition/groups.xray.aws.m.upbound.io, controller: ProviderRevision/provider-aws-xray@v2.9.0}
-- {object: CustomResourceDefinition/groups.xray.aws.upbound.io, controller: ProviderRevision/provider-aws-xray@v2.9.0}
-- {object: ManagedResourceDefinition/groups.xray.aws.upbound.io, controller: ProviderRevision/provider-aws-xray@v2.9.0}
-- {object: CustomResourceDefinition/samplingrules.xray.aws.m.upbound.io, controller: ProviderRevision/provider-aws-xray@v2.9.0}
-- {object: ManagedResourceDefinition/samplingrules.xray.aws.m.upbound.io, controller: ProviderRevision/provider-aws-xray@v2.9.0}
-- {object: CustomResourceDefinition/samplingrules.xray.aws.upbound.io, controller: ProviderRevision/provider-aws-xray@v2.9.0}
-- {object: ManagedResourceDefinition/samplingrules.xray.aws.upbound.io, controller: ProviderRevision/provider-aws-xray@v2.9.0}
 deployments:
 - name: provider-family-aws@v2.9.0
   image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0@sha256:4b426b75d6c2b5cbc3270b4c2423c81cfd0ce7e7a7f5f02d2af305ba76944505
@@ -8677,26 +8521,11 @@ deployments:
   image: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0@sha256:3a5634af58ec5e138b98f7f69e087867bf6bb72785cdfd4d6b809532944ec2fb
   replicas: 1
   controller: ProviderRevision/provider-aws-sfn@v2.9.0
-- name: provider-aws-sqs@v2.9.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs:v2.9.0@sha256:f82996dc5587765aae43f636fe98faf044eeb71026960caa625dc5aba86b04ae
-  replicas: 1
-  controller: ProviderRevision/provider-aws-sqs@v2.9.0
-- name: provider-aws-swf@v2.9.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.9.0@sha256:88b3286d0d57832cb71d3e189ed658dab607bb2e7499c16a9230d20f24215d14
-  replicas: 1
-  controller: ProviderRevision/provider-aws-swf@v2.9.0
-- name: provider-aws-xray@v2.9.0
-  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.9.0@sha256:5419226d401f193bc055c7e44599d8356b5bb5b36ec102ce1505dc60cf073f22
-  replicas: 1
-  controller: ProviderRevision/provider-aws-xray@v2.9.0
 services:
 - {name: provider-family-aws, selects: provider-family-aws@v2.9.0, controller: Provider/provider-family-aws}
 - {name: provider-aws-account, selects: provider-aws-account@v2.9.0, controller: Provider/provider-aws-account}
 - {name: provider-aws-scheduler, selects: provider-aws-scheduler@v2.9.0, controller: Provider/provider-aws-scheduler}
 - {name: provider-aws-sfn, selects: provider-aws-sfn@v2.9.0, controller: Provider/provider-aws-sfn}
-- {name: provider-aws-sqs, selects: provider-aws-sqs@v2.9.0, controller: Provider/provider-aws-sqs}
-- {name: provider-aws-swf, selects: provider-aws-swf@v2.9.0, controller: Provider/provider-aws-swf}
-- {name: provider-aws-xray, selects: provider-aws-xray@v2.9.0, controller: Provider/provider-aws-xray}
 secrets:
 - {name: provider-family-aws-tls-client, controller: Provider/provider-family-aws}
 - {name: provider-family-aws-tls-server, controller: Provider/provider-family-aws}
@@ -8706,17 +8535,271 @@ secrets:
 - {name: provider-aws-scheduler-tls-server, controller: Provider/provider-aws-scheduler}
 - {name: provider-aws-sfn-tls-client, controller: Provider/provider-aws-sfn}
 - {name: provider-aws-sfn-tls-server, controller: Provider/provider-aws-sfn}
-- {name: provider-aws-sqs-tls-client, controller: Provider/provider-aws-sqs}
-- {name: provider-aws-sqs-tls-server, controller: Provider/provider-aws-sqs}
-- {name: provider-aws-swf-tls-client, controller: Provider/provider-aws-swf}
-- {name: provider-aws-swf-tls-server, controller: Provider/provider-aws-swf}
-- {name: provider-aws-xray-tls-client, controller: Provider/provider-aws-xray}
-- {name: provider-aws-xray-tls-server, controller: Provider/provider-aws-xray}
 lockRevisions:
-- {desiredState: Active, active: "True", reason: Committed, locks: [provider-family-aws@v2.9.0, provider-aws-account@v2.9.0, provider-aws-scheduler@v2.9.0, provider-aws-sfn@v2.9.0, provider-aws-sqs@v2.9.0, provider-aws-swf@v2.9.0, provider-aws-xray@v2.9.0]}
+- {desiredState: Active, active: "True", reason: Committed, locks: [provider-family-aws@v2.9.0, provider-aws-account@v2.9.0, provider-aws-scheduler@v2.9.0, provider-aws-sfn@v2.9.0]}
 `),
 		ExpectedFailures: map[string][]ExpectedFailure{
-			LockRevisionsPackageManager: {{Finding: "A2", Reason: "applies one deadline to the whole activation, so the second batch of runtimes runs out of time", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions", "Starts"}}},
+			LockRevisionsPackageManager: {{Finding: "A2", Reason: "applies one deadline to the whole activation, so the runtime that hands over second runs out of time", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions", "Starts"}}},
+		},
+	},
+	"FamilyUpgradeAbortsLaterBatchAtItsDeadline": {
+		Reason:         "A runtime that hands over after the first batch, and never becomes ready, still makes the package manager abort once its own deadline passes. The package manager restores the old runtimes, holds back that provider's upgrade, and upgrades the others.",
+		Classification: CurrentBug,
+		Evidence:       "Activating a Lock Revision: if a changed runtime isn't ready by a deadline, the controller aborts the LockRevision, restores the old runtimes, and holds back the roots whose changes introduced the failing packages. Decision H-8: the deadline bounds how long each changed runtime takes to become ready. Review finding A2.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0":    "xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1":   "xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0":   "xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.8.1": "xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.8.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0": "xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1":       "xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0":       "xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0",
+		},
+		// As in FamilyUpgradeLargerThanOneHandOffBatch, but the runtime
+		// that hands over third never becomes ready.
+		ReadyFor:           30 * time.Second,
+		ActivationDeadline: 54 * time.Second,
+		Steps: []Step{
+			ApplyTogether(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-family-aws
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-account
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1
+`),
+			Settle{Quiet: 45 * time.Second},
+			ApplyTogether(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-scheduler
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.8.1
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-sfn
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1
+`),
+			Settle{Quiet: 45 * time.Second},
+			Roll{Image: "xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0", Rollout: RolloutCrashlooping},
+			ApplyTogether(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-account
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-scheduler
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-sfn
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0
+`),
+			// The control plane is quiet for longer than a quiet period
+			// while it waits for the last runtime, so wait for the abort
+			// before settling.
+			AwaitLockRevision{Reason: "Failed", Within: 3 * time.Minute},
+			Settle{Quiet: 45 * time.Second},
+		},
+		// Aborting restarts the old runtime of every provider that had
+		// handed over. The package manager plans the upgrades it didn't
+		// hold back again, in a new LockRevision, which starts their new
+		// runtimes again.
+		Want: MustParseState(`
+lock:
+- name: provider-family-aws@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-family-aws
+  version: v2.9.0
+- name: provider-aws-account@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-account
+  version: v2.9.0
+  dependencies:
+  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
+- name: provider-aws-scheduler@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler
+  version: v2.9.0
+  dependencies:
+  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
+- name: provider-aws-sfn@v2.8.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn
+  version: v2.8.1
+  dependencies:
+  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
+lockConditions:
+- {type: Resolved, status: "False", reason: DependencyResolutionFailed}
+packages:
+- kind: Provider
+  name: provider-family-aws
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  currentRevision: provider-family-aws@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+- kind: Provider
+  name: provider-aws-account
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  currentRevision: provider-aws-account@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+- kind: Provider
+  name: provider-aws-scheduler
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0
+  currentRevision: provider-aws-scheduler@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+- kind: Provider
+  name: provider-aws-sfn
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0
+  currentRevision: provider-aws-sfn@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "False", reason: ActivationFailed}
+revisions:
+- kind: ProviderRevision
+  name: provider-family-aws@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: ProviderRevision
+  name: provider-aws-account@v2.8.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-aws-account@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: ProviderRevision
+  name: provider-aws-scheduler@v2.8.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.8.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-aws-scheduler@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: ProviderRevision
+  name: provider-aws-sfn@v2.8.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: ProviderRevision
+  name: provider-aws-sfn@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0
+  desiredState: Inactive
+controllers:
+- {object: CustomResourceDefinition/clusterproviderconfigs.aws.m.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.m.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.m.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/schedulegroups.scheduler.aws.m.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: ManagedResourceDefinition/schedulegroups.scheduler.aws.m.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: CustomResourceDefinition/schedulegroups.scheduler.aws.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: ManagedResourceDefinition/schedulegroups.scheduler.aws.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: CustomResourceDefinition/schedules.scheduler.aws.m.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: ManagedResourceDefinition/schedules.scheduler.aws.m.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: CustomResourceDefinition/schedules.scheduler.aws.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: ManagedResourceDefinition/schedules.scheduler.aws.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: CustomResourceDefinition/activities.sfn.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.8.1}
+- {object: ManagedResourceDefinition/activities.sfn.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.8.1}
+- {object: CustomResourceDefinition/activities.sfn.aws.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.8.1}
+- {object: ManagedResourceDefinition/activities.sfn.aws.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.8.1}
+- {object: CustomResourceDefinition/statemachines.sfn.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.8.1}
+- {object: ManagedResourceDefinition/statemachines.sfn.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.8.1}
+- {object: CustomResourceDefinition/statemachines.sfn.aws.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.8.1}
+- {object: ManagedResourceDefinition/statemachines.sfn.aws.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.8.1}
+deployments:
+- name: provider-family-aws@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0@sha256:4b426b75d6c2b5cbc3270b4c2423c81cfd0ce7e7a7f5f02d2af305ba76944505
+  replicas: 1
+  controller: ProviderRevision/provider-family-aws@v2.9.0
+- name: provider-aws-account@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0@sha256:24daad64969e7a0663ecad46c4d04f280ec7c32d039dae7eaf3af47aaa4d8ef9
+  replicas: 1
+  controller: ProviderRevision/provider-aws-account@v2.9.0
+- name: provider-aws-scheduler@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0@sha256:95a70d3ca3141966c99b4f45b8a3929ce047f32c1662bece22c57197f9ce16a0
+  replicas: 1
+  controller: ProviderRevision/provider-aws-scheduler@v2.9.0
+- name: provider-aws-sfn@v2.8.1
+  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1@sha256:f98d487c4a88198de3d723833787112a4e49bae9298656933b802574c9d01fd8
+  replicas: 1
+  controller: ProviderRevision/provider-aws-sfn@v2.8.1
+services:
+- {name: provider-family-aws, selects: provider-family-aws@v2.9.0, controller: Provider/provider-family-aws}
+- {name: provider-aws-account, selects: provider-aws-account@v2.9.0, controller: Provider/provider-aws-account}
+- {name: provider-aws-scheduler, selects: provider-aws-scheduler@v2.9.0, controller: Provider/provider-aws-scheduler}
+- {name: provider-aws-sfn, selects: provider-aws-sfn@v2.8.1, controller: Provider/provider-aws-sfn}
+secrets:
+- {name: provider-family-aws-tls-client, controller: Provider/provider-family-aws}
+- {name: provider-family-aws-tls-server, controller: Provider/provider-family-aws}
+- {name: provider-aws-account-tls-client, controller: Provider/provider-aws-account}
+- {name: provider-aws-account-tls-server, controller: Provider/provider-aws-account}
+- {name: provider-aws-scheduler-tls-client, controller: Provider/provider-aws-scheduler}
+- {name: provider-aws-scheduler-tls-server, controller: Provider/provider-aws-scheduler}
+- {name: provider-aws-sfn-tls-client, controller: Provider/provider-aws-sfn}
+- {name: provider-aws-sfn-tls-server, controller: Provider/provider-aws-sfn}
+lockRevisions:
+- {desiredState: Active, active: "False", reason: Failed, locks: [provider-family-aws@v2.9.0, provider-aws-account@v2.9.0, provider-aws-scheduler@v2.9.0, provider-aws-sfn@v2.9.0]}
+- {desiredState: Active, active: "True", reason: Committed, locks: [provider-family-aws@v2.9.0, provider-aws-account@v2.9.0, provider-aws-scheduler@v2.9.0, provider-aws-sfn@v2.8.1]}
+starts: {provider-aws-account@v2.8.1: 2, provider-aws-account@v2.9.0: 2, provider-aws-scheduler@v2.8.1: 2, provider-aws-scheduler@v2.9.0: 2, provider-aws-sfn@v2.8.1: 2}
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Starts"}},
+		},
+		ExpectedFailures: map[string][]ExpectedFailure{
+			LockRevisionsPackageManager: {{Finding: "H5", Reason: "names the running revision as currentRevision, because it ignores failed LockRevisions when it looks for the revision for the package's spec", Redact: redact(func(s *State) { withoutCurrentRevision(s, "Provider", "provider-aws-sfn") })}},
 		},
 	},
 	"AbortStopsNewRuntimeBeforeRestoringOld": {

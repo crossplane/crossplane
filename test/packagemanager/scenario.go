@@ -652,6 +652,9 @@ func (s Restart) Run(ctx context.Context, t *testing.T, h *Harness) error {
 // doesn't use LockRevisions.
 type AwaitLockRevision struct {
 	Reason string
+
+	// Within is how long to wait. Defaults to two minutes.
+	Within time.Duration
 }
 
 // Run the step.
@@ -659,7 +662,11 @@ func (s AwaitLockRevision) Run(ctx context.Context, _ *testing.T, h *Harness) er
 	if !h.cfg.Set.LockRevisions {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	within := s.Within
+	if within == 0 {
+		within = 2 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
 	for {
 		l := &pkgv1alpha1.LockRevisionList{}
