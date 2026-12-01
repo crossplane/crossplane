@@ -60,7 +60,7 @@ type OperationSpec struct {
 
 // A PipelineStep in an operation function pipeline.
 //
-// +kubebuilder:validation:XValidation:rule="(has(self.functionRef) && !has(self.function)) || (has(self.function) && !has(self.functionRef))",message="exactly one of functionRef or function must be provided"
+// +kubebuilder:validation:XValidation:rule="(has(self.functionRef) && !has(self.__function__)) || (has(self.__function__) && !has(self.functionRef))",message="exactly one of functionRef or function must be provided"
 type PipelineStep struct {
 	// Step name. Must be unique within its Pipeline.
 	Step string `json:"step"`
