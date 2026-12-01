@@ -38,6 +38,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
 
 	pkgv1alpha1 "github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
+	pkgcontroller "github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 )
 
 // A Classification says what a scenario expects of each controller set.
@@ -90,6 +91,13 @@ type Scenario struct {
 	// ActivationDeadline by which a LockRevision's runtimes must become
 	// ready. Defaults to DefaultActivationDeadline.
 	ActivationDeadline time.Duration
+
+	// ReadyFor is how long the LockRevision package manager waits for a
+	// runtime to stay healthy. Defaults to ReadyFor.
+	ReadyFor time.Duration
+
+	// PackageRuntime runs package runtimes. Defaults to Deployments.
+	PackageRuntime pkgcontroller.PackageRuntime
 
 	// RBAC runs the RBAC manager's role controller, and compares the APIs
 	// it grants each provider.
@@ -194,7 +202,7 @@ func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) s
 		v = DefaultVersion
 	}
 
-	h := Start(t, f, Config{Set: set, Features: sc.Features, Version: v, ActivationDeadline: sc.ActivationDeadline, RBAC: sc.RBAC, Fields: sc.Fields, Log: log})
+	h := Start(t, f, Config{Set: set, Features: sc.Features, Version: v, ActivationDeadline: sc.ActivationDeadline, ReadyFor: sc.ReadyFor, PackageRuntime: sc.PackageRuntime, RBAC: sc.RBAC, Fields: sc.Fields, Log: log})
 	ctx := t.Context()
 
 	for ref, img := range sc.Registry {
@@ -351,6 +359,27 @@ func (s Apply) Run(ctx context.Context, _ *testing.T, h *Harness) error {
 			return errors.Wrapf(err, "cannot apply %s %s", u.GetKind(), u.GetName())
 		}
 	}
+}
+
+// ApplyTogether applies YAML manifests like Apply, while the package manager
+// is stopped, then starts it again. The package manager sees every change at
+// once, as it would if they arrived between two of its reconciles. Apply
+// applies one manifest at a time, so the package manager may plan between
+// them.
+type ApplyTogether string
+
+// Run the step.
+func (s ApplyTogether) Run(ctx context.Context, t *testing.T, h *Harness) error {
+	t.Helper()
+	h.stop()
+
+	// Cleanup calls stop again, so make it a no-op until start succeeds.
+	h.stop = func() {}
+
+	if err := Apply(s).Run(ctx, t, h); err != nil {
+		return err
+	}
+	return h.start(ctx, t)
 }
 
 // Approve every LockRevision that awaits approval, by setting its

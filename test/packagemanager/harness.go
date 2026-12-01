@@ -168,6 +168,16 @@ type Config struct {
 	// ready. Defaults to DefaultActivationDeadline.
 	ActivationDeadline time.Duration
 
+	// ReadyFor is how long the LockRevision package manager waits for a
+	// runtime to stay healthy. Defaults to ReadyFor.
+	ReadyFor time.Duration
+
+	// PackageRuntime runs package runtimes. Defaults to
+	// PackageRuntimeDeployment. PackageRuntimeExternal runs a stand-in for
+	// the external controller, which reports every active revision's
+	// runtime healthy.
+	PackageRuntime pkgcontroller.PackageRuntime
+
 	// RBAC runs the RBAC manager's role controller, and observes the APIs it
 	// grants each provider.
 	RBAC bool
@@ -272,6 +282,9 @@ func Start(t *testing.T, f *Fixtures, cfg Config) *Harness {
 	}
 
 	go h.Kubelet.Run(ctx)
+	if cfg.PackageRuntime == pkgcontroller.PackageRuntimeExternal {
+		go NewExternalRuntime(c, namespace).Run(ctx)
+	}
 
 	if err := h.start(ctx, t); err != nil {
 		t.Fatalf("cannot start package manager: %v", err)
@@ -395,11 +408,11 @@ func (h *Harness) start(ctx context.Context, t *testing.T) error {
 		Client:                           xpkg.NewCachedClient(fetcher, parser.New(metaScheme, objScheme), xpkg.NewFsPackageCache("/cache", h.cache), xpkg.NewImageConfigStore(mgr.GetClient(), namespace), signature.NopValidator{}),
 		Namespace:                        namespace,
 		ServiceAccount:                   serviceAccount,
-		PackageRuntime:                   pkgcontroller.NewActiveRuntime(pkgcontroller.WithDefaultPackageRuntime(pkgcontroller.PackageRuntimeDeployment)),
+		PackageRuntime:                   pkgcontroller.NewActiveRuntime(pkgcontroller.WithDefaultPackageRuntime(cmp.Or(h.cfg.PackageRuntime, pkgcontroller.PackageRuntimeDeployment))),
 		MaxConcurrentPackageEstablishers: 10,
 		Versioner:                        fixedVersion(h.cfg.Version),
 		ActivationDeadline:               cmp.Or(h.cfg.ActivationDeadline, DefaultActivationDeadline),
-		ReadyFor:                         ReadyFor,
+		ReadyFor:                         cmp.Or(h.cfg.ReadyFor, ReadyFor),
 	}
 
 	if err := pkg.Setup(mgr, po); err != nil {

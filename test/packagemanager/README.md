@@ -45,7 +45,9 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
 
 * `Registry`: the references the registry starts with, and the fixture image
   each points at.
-* `Steps`: what happens, in order. `Apply` server-side applies manifests.
+* `Steps`: what happens, in order. `Apply` server-side applies manifests,
+  one at a time. `ApplyTogether` applies them while the package manager is
+  stopped, so it sees them as one change.
   `Push` points a tag at an image, which moves an existing tag. `Fail` and
   `Restore` break and fix pulls from a repository, and `RequireAuth` makes it
   private. `PushAfter` moves a tag once the package manager has pulled it a
@@ -70,7 +72,9 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
 * `RBAC` observes the verbs the RBAC manager grants each provider on each
   API, and `Fields` observes whether CRD schemas have the listed fields.
   `ActivationDeadline` shortens the LockRevision package manager's deadline
-  for a runtime to become ready.
+  for a runtime to become ready, and `ReadyFor` sets how long a runtime must
+  stay healthy to count as ready. `PackageRuntime: External` runs no
+  runtimes, and runs a stand-in for the external controller that would.
 * `Classification`, and `Evidence` for it:
   * `Keep`: both controller sets must reach `Want`.
   * `DeliberateChange`: the LockRevision package manager reaches `Want`, and
