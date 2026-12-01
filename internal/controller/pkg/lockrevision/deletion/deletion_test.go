@@ -28,16 +28,18 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 
+	xpv1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
+	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 )
@@ -76,6 +78,14 @@ func NewMockGetObjectsFn(objs ...client.Object) test.MockGetFn {
 				u.DeepCopyInto(out)
 				return nil
 			}
+			// The reconciler reads MRDs and XRDs as typed objects.
+			if u, ok := o.(*unstructured.Unstructured); ok {
+				gvk, err := apiutil.GVKForObject(obj, scheme)
+				if err != nil || gvk != u.GroupVersionKind() {
+					continue
+				}
+				return runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, obj)
+			}
 			if reflect.TypeOf(o) != reflect.TypeOf(obj) {
 				continue
 			}
@@ -86,19 +96,33 @@ func NewMockGetObjectsFn(objs ...client.Object) test.MockGetFn {
 	}
 }
 
-// NewMockListObjectsFn returns a MockListFn that lists the supplied objects
-// whose apiVersion and kind match an unstructured list.
+// NewMockListObjectsFn returns a MockListFn that lists the metadata of the
+// supplied objects whose apiVersion and kind match a metadata list.
 func NewMockListObjectsFn(objs ...*unstructured.Unstructured) test.MockListFn {
 	return func(_ context.Context, l client.ObjectList, _ ...client.ListOption) error {
-		ul, _ := l.(*unstructured.UnstructuredList)
+		ml, ok := l.(*metav1.PartialObjectMetadataList)
+		if !ok {
+			return errors.Errorf("listed %T, not metadata", l)
+		}
 		for _, o := range objs {
-			if o.GetAPIVersion() == ul.GetAPIVersion() && o.GetKind()+"List" == ul.GetKind() {
-				ul.Items = append(ul.Items, *o.DeepCopy())
+			if o.GetAPIVersion() == ml.APIVersion && o.GetKind()+"List" == ml.Kind {
+				ml.Items = append(ml.Items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: o.GetNamespace(), Name: o.GetName()}})
 			}
 		}
 		return nil
 	}
 }
+
+// scheme knows the kinds of object a package installs that define APIs.
+var scheme = func() *runtime.Scheme {
+	s := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{extv1.AddToScheme, extv1alpha1.AddToScheme, xpv1.AddToScheme} {
+		if err := add(s); err != nil {
+			panic(err)
+		}
+	}
+	return s
+}()
 
 // NewMockListRevisionsFn returns a MockListFn that lists the supplied
 // ProviderRevisions.
@@ -132,7 +156,6 @@ func TestReconcile(t *testing.T) {
 
 	cases := map[string]struct {
 		reason string
-		skip   string
 		params params
 		want   want
 	}{
@@ -285,7 +308,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				result: reconcile.Result{RequeueAfter: wait},
+				result: reconcile.Result{RequeueAfter: pollInterval},
 			},
 		},
 		"MRDCRDHoldsObjects": {
@@ -344,7 +367,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				result: reconcile.Result{RequeueAfter: wait},
+				result: reconcile.Result{RequeueAfter: pollInterval},
 			},
 		},
 		"XRDCRDHoldsObjects": {
@@ -406,7 +429,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				result: reconcile.Result{RequeueAfter: wait},
+				result: reconcile.Result{RequeueAfter: pollInterval},
 			},
 		},
 		"XRDClaimCRDHoldsObjects": {
@@ -490,7 +513,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				result: reconcile.Result{RequeueAfter: wait},
+				result: reconcile.Result{RequeueAfter: pollInterval},
 			},
 		},
 		"ListsServedStorageVersion": {
@@ -539,7 +562,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				result: reconcile.Result{RequeueAfter: wait},
+				result: reconcile.Result{RequeueAfter: pollInterval},
 			},
 		},
 		"APIsEmpty": {
@@ -962,7 +985,7 @@ func TestReconcile(t *testing.T) {
 				newRevs: newProviderRevisions,
 				client: &test.MockClient{
 					MockGet: func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
-						if _, ok := obj.(*unstructured.Unstructured); ok {
+						if _, ok := obj.(*extv1alpha1.ManagedResourceDefinition); ok {
 							return errBoom
 						}
 						return NewMockGetObjectsFn(
@@ -1110,18 +1133,8 @@ func TestReconcile(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if tc.skip != "" {
-				t.Skip(tc.skip)
-			}
 			c := &updateRecorder{Client: tc.params.client}
-			r := &Reconciler{
-				client:  c,
-				reader:  tc.params.reader,
-				newPkg:  tc.params.newPkg,
-				newRevs: tc.params.newRevs,
-				log:     logging.NewNopLogger(),
-				record:  event.NewNopRecorder(),
-			}
+			r := NewReconciler(c, tc.params.newPkg, tc.params.newRevs, WithAPIReader(tc.params.reader))
 
 			got, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "pkg-a"}})
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {

@@ -87,7 +87,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		return errors.Wrap(err, "cannot set up the revision controllers")
 	}
 
-	if err := deletion.Setup(mgr, o.Logger, ro, o.EventFilterFunctions...); err != nil {
+	if err := deletion.Setup(mgr, o); err != nil {
 		return errors.Wrap(err, "cannot set up the deletion controllers")
 	}
 
