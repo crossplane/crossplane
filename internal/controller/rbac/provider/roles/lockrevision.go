@@ -18,18 +18,17 @@ package roles
 
 import (
 	"context"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
-
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
-	"github.com/crossplane/crossplane/v2/internal/controller/rbac/grant"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
 
 // Running returns the LockRevisions that decide which revisions run: the
@@ -46,46 +45,112 @@ func Running(lrs []v1alpha1.LockRevision) []v1alpha1.LockRevision {
 	return out
 }
 
-// Dependencies returns, for each provider revision the supplied LockRevisions
-// install, the revisions of the providers that satisfy its dependencies.
-func Dependencies(lrs []v1alpha1.LockRevision) map[string][]string {
-	out := map[string][]string{}
-	seen := map[[2]string]bool{}
+// Access is the provider revisions whose APIs a provider revision may use,
+// beyond its own.
+type Access struct {
+	// Write is the revisions of the providers it depends on. It may use
+	// their APIs as it uses its own, for example to track its use of a
+	// family provider's ProviderConfig.
+	Write []string
+
+	// Read is the revisions of the providers that share a dependency with
+	// it, for example the other members of its provider family. It may
+	// read their APIs, so it can resolve references to their resources.
+	Read []string
+}
+
+// Accesses returns the access of every provider revision the supplied
+// LockRevisions lock.
+//
+// A provider depends on the provider that satisfies each of its provider
+// dependencies, as its LockRevision records. A provider installed with
+// skipDependencyResolution has no satisfied dependencies, so it depends on the
+// provider from each repository it declares a dependency on, if its
+// LockRevision locks one.
+//
+// Any package can declare a dependency on any provider, and claim to be part of
+// its family. A provider only gets access to the APIs of providers from the
+// same registry and org as it, so a package can't gain access to another org's
+// APIs by depending on them.
+func Accesses(lrs []v1alpha1.LockRevision) map[string]Access {
+	out := map[string]Access{}
 	for _, lr := range lrs {
-		providers := map[string]string{}
-		for _, p := range lr.Spec.Packages {
-			if p.Kind == v1.ProviderKind {
-				providers[p.Name] = p.Revision
-			}
-		}
-		for _, p := range lr.Spec.Packages {
-			if p.Kind != v1.ProviderKind {
-				continue
-			}
-			for _, d := range p.Dependencies {
-				dep, ok := providers[d.SatisfiedBy]
-				if !isProvider(d) || !ok || dep == p.Revision || seen[[2]string{p.Revision, dep}] {
-					continue
+		providers, dependsOn := dependencies(lr)
+		for name, p := range providers {
+			a := out[p.Revision]
+			for other, o := range providers {
+				switch {
+				case other == name || (OrgDiffer{}).Differs(p.Source, o.Source):
+				case dependsOn[name][other]:
+					a.Write = appendNew(a.Write, o.Revision)
+				case sharesDependency(dependsOn[name], dependsOn[other]):
+					a.Read = appendNew(a.Read, o.Revision)
 				}
-				seen[[2]string{p.Revision, dep}] = true
-				out[p.Revision] = append(out[p.Revision], dep)
 			}
+			out[p.Revision] = a
 		}
 	}
 	return out
 }
 
-// Dependents returns the provider revisions that depend on a provider revision.
-func Dependents(deps map[string][]string, revision string) []string {
-	var out []string
-	for rev, ds := range deps {
-		for _, d := range ds {
-			if d == revision {
-				out = append(out, rev)
+// dependencies returns the providers a LockRevision locks, by name, and the
+// names of the providers each depends on.
+func dependencies(lr v1alpha1.LockRevision) (providers map[string]v1alpha1.LockedPackage, dependsOn map[string]map[string]bool) {
+	providers = map[string]v1alpha1.LockedPackage{}
+	repository := map[string]string{}
+	for _, p := range lr.Spec.Packages {
+		if p.Kind != v1.ProviderKind {
+			continue
+		}
+		providers[p.Name] = p
+		repository[plan.Repository(p.Source)] = p.Name
+	}
+
+	dependsOn = map[string]map[string]bool{}
+	for name, p := range providers {
+		dependsOn[name] = map[string]bool{}
+		for _, d := range p.Dependencies {
+			if !isProvider(d) {
+				continue
+			}
+			dep := d.SatisfiedBy
+			if dep == "" {
+				dep = repository[plan.Repository(d.Package)]
+			}
+			if _, ok := providers[dep]; ok && dep != name {
+				dependsOn[name][dep] = true
 			}
 		}
 	}
+	return providers, dependsOn
+}
+
+// Users returns the provider revisions that may use a provider revision's
+// APIs.
+func Users(as map[string]Access, revision string) []string {
+	var out []string
+	for rev, a := range as {
+		if slices.Contains(a.Write, revision) || slices.Contains(a.Read, revision) {
+			out = append(out, rev)
+		}
+	}
 	return out
+}
+
+func sharesDependency(a, b map[string]bool) bool {
+	for d := range a {
+		if b[d] {
+			return true
+		}
+	}
+	return false
+}
+
+func appendNew(s []string, v string) []string {
+	if slices.Contains(s, v) {
+		return s
+	}
+	return append(s, v)
 }
 
 // isProvider returns true if a dependency is on a provider. Like planning, it
@@ -97,41 +162,14 @@ func isProvider(d v1alpha1.LockedDependency) bool {
 	return d.Type != nil && *d.Type == v1.ProviderKind
 }
 
-// dependencyResources returns the resources defined by the providers a
-// provider revision depends on.
-func (r *Reconciler) dependencyResources(ctx context.Context, pr *v1.ProviderRevision) ([]Resource, error) {
-	lrs := &v1alpha1.LockRevisionList{}
-	if err := r.client.List(ctx, lrs); err != nil {
-		return nil, errors.Wrap(err, "cannot list LockRevisions")
-	}
-	var out []Resource
-	for _, name := range Dependencies(Running(lrs.Items))[pr.GetName()] {
-		dep := &v1.ProviderRevision{}
-		if err := r.client.Get(ctx, types.NamespacedName{Name: name}, dep); err != nil {
-			if client.IgnoreNotFound(err) == nil {
-				// Watching ProviderRevisions reconciles this revision
-				// again once the dependency's revision exists.
-				continue
-			}
-			return nil, errors.Wrap(err, errGetPR)
-		}
-		crds, err := grant.OwnedCRDs(ctx, r.client, dep, v1.ProviderRevisionGroupVersionKind.GroupKind())
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, DefinedResources(crds)...)
-	}
-	return out, nil
+// EnqueueRequestForUsers enqueues the provider revisions whose access depends
+// on a change, as LockRevisions record it.
+type EnqueueRequestForUsers struct {
+	client client.Reader
 }
 
-// EnqueueRequestForDependents enqueues provider revisions whose grants depend
-// on a change, as LockRevisions record dependencies.
-type EnqueueRequestForDependents struct {
-	client client.Client
-}
-
-// ForLockRevision enqueues every provider revision a LockRevision installs.
-func (e *EnqueueRequestForDependents) ForLockRevision(_ context.Context, obj client.Object) []reconcile.Request {
+// ForLockRevision enqueues every provider revision a LockRevision locks.
+func (e *EnqueueRequestForUsers) ForLockRevision(_ context.Context, obj client.Object) []reconcile.Request {
 	lr, ok := obj.(*v1alpha1.LockRevision)
 	if !ok {
 		return nil
@@ -145,34 +183,34 @@ func (e *EnqueueRequestForDependents) ForLockRevision(_ context.Context, obj cli
 	return out
 }
 
-// ForProviderRevision enqueues the provider revisions that depend on a
-// provider revision.
-func (e *EnqueueRequestForDependents) ForProviderRevision(ctx context.Context, obj client.Object) []reconcile.Request {
-	return e.dependents(ctx, obj.GetName())
+// ForProviderRevision enqueues the provider revisions that may use a provider
+// revision's APIs.
+func (e *EnqueueRequestForUsers) ForProviderRevision(ctx context.Context, obj client.Object) []reconcile.Request {
+	return e.users(ctx, obj.GetName())
 }
 
-// ForCRD enqueues a CRD's owning revisions, and the revisions that depend on
-// them.
-func (e *EnqueueRequestForDependents) ForCRD(ctx context.Context, obj client.Object) []reconcile.Request {
+// ForCRD enqueues a CRD's owning revisions, and the revisions that may use
+// their APIs.
+func (e *EnqueueRequestForUsers) ForCRD(ctx context.Context, obj client.Object) []reconcile.Request {
 	var out []reconcile.Request
 	for _, owner := range obj.GetOwnerReferences() {
 		if schema.FromAPIVersionAndKind(owner.APIVersion, owner.Kind).GroupKind() != v1.ProviderRevisionGroupVersionKind.GroupKind() {
 			continue
 		}
 		out = append(out, request(owner.Name))
-		out = append(out, e.dependents(ctx, owner.Name)...)
+		out = append(out, e.users(ctx, owner.Name)...)
 	}
 	return out
 }
 
-func (e *EnqueueRequestForDependents) dependents(ctx context.Context, revision string) []reconcile.Request {
+func (e *EnqueueRequestForUsers) users(ctx context.Context, revision string) []reconcile.Request {
 	lrs := &v1alpha1.LockRevisionList{}
 	if err := e.client.List(ctx, lrs); err != nil {
 		return nil
 	}
 	var out []reconcile.Request
-	for _, d := range Dependents(Dependencies(Running(lrs.Items)), revision) {
-		out = append(out, request(d))
+	for _, u := range Users(Accesses(Running(lrs.Items)), revision) {
+		out = append(out, request(u))
 	}
 	return out
 }

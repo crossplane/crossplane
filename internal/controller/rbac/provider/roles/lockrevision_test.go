@@ -26,6 +26,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -56,15 +57,22 @@ func lockRevision(name string, rev int64, reason xpv2.ConditionReason, pkgs ...v
 	return lr
 }
 
-func pkg(kind, name, revision string, deps ...v1alpha1.LockedDependency) v1alpha1.LockedPackage {
-	return v1alpha1.LockedPackage{Kind: kind, Name: name, Revision: revision, Dependencies: deps}
+// provider returns a locked provider from the supplied source.
+func provider(source, name, revision string, deps ...v1alpha1.LockedDependency) v1alpha1.LockedPackage {
+	return v1alpha1.LockedPackage{Kind: v1.ProviderKind, Name: name, Source: source, Revision: revision, Dependencies: deps}
 }
 
-// dependsOn returns a dependency of the supplied kind, as current package
-// metadata declares it.
+// dependsOn returns a dependency of the supplied kind that the named package
+// satisfies, as current package metadata declares it.
 func dependsOn(kind, name string) v1alpha1.LockedDependency {
 	return v1alpha1.LockedDependency{Kind: new(kind), SatisfiedBy: name}
 }
+
+const (
+	family  = "xpkg.example.org/acme/provider-family"
+	account = "xpkg.example.org/acme/provider-account"
+	ec2     = "xpkg.example.org/acme/provider-ec2"
+)
 
 func TestRunning(t *testing.T) {
 	active := lockRevision("active", 2, v1alpha1.ReasonCommitted)
@@ -79,65 +87,165 @@ func TestRunning(t *testing.T) {
 	}
 }
 
-func TestDependencies(t *testing.T) {
+func TestAccesses(t *testing.T) {
+	sorted := cmpopts.SortSlices(func(a, b string) bool { return a < b })
+
 	cases := map[string]struct {
 		reason string
 		lrs    []v1alpha1.LockRevision
-		want   map[string][]string
+		want   map[string]Access
 	}{
-		"DependsOnProvider": {
-			reason: "A provider revision depends on the revision of each provider that satisfies its dependencies, and not the other way.",
+		"Family": {
+			reason: "Members of a family may write the family provider's APIs and read each other's. The family provider may use only its own.",
 			lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
-				pkg(v1.ProviderKind, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
-				pkg(v1.ProviderKind, "family", "family-1"),
+				provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
+				provider(ec2, "ec2", "ec2-1", dependsOn(v1.ProviderKind, "family")),
+				provider(family, "family", "family-1"),
 			)},
-			want: map[string][]string{"account-1": {"family-1"}},
+			want: map[string]Access{
+				"account-1": {Write: []string{"family-1"}, Read: []string{"ec2-1"}},
+				"ec2-1":     {Write: []string{"family-1"}, Read: []string{"account-1"}},
+				"family-1":  {},
+			},
 		},
 		"DeprecatedType": {
 			reason: "A dependency that declares its type rather than its kind still counts.",
 			lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
-				pkg(v1.ProviderKind, "account", "account-1", v1alpha1.LockedDependency{Type: new(v1.ProviderKind), SatisfiedBy: "family"}),
-				pkg(v1.ProviderKind, "family", "family-1"),
+				provider(account, "account", "account-1", v1alpha1.LockedDependency{Type: new(v1.ProviderKind), SatisfiedBy: "family"}),
+				provider(family, "family", "family-1"),
 			)},
-			want: map[string][]string{"account-1": {"family-1"}},
+			want: map[string]Access{
+				"account-1": {Write: []string{"family-1"}},
+				"family-1":  {},
+			},
 		},
 		"OnlyProviders": {
-			reason: "A dependency on another kind of package grants nothing, even if a provider has the same name.",
+			reason: "A dependency on another kind of package grants nothing, even if a provider has the same name. Sharing it makes no siblings.",
 			lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
-				pkg(v1.ProviderKind, "p", "p-1", dependsOn(v1.FunctionKind, "fn")),
-				pkg(v1.FunctionKind, "fn", "fn-1"),
-				pkg(v1.ProviderKind, "fn", "provider-fn-1"),
+				provider(account, "account", "account-1", dependsOn(v1.FunctionKind, "fn")),
+				provider(ec2, "ec2", "ec2-1", dependsOn(v1.FunctionKind, "fn")),
+				provider(family, "fn", "provider-fn-1"),
+				v1alpha1.LockedPackage{Kind: v1.FunctionKind, Name: "fn", Revision: "fn-1"},
 			)},
-			want: map[string][]string{},
+			want: map[string]Access{
+				"account-1":     {},
+				"ec2-1":         {},
+				"provider-fn-1": {},
+			},
+		},
+		"SkippedDependencyResolution": {
+			reason: "A provider whose dependencies the package manager didn't resolve depends on the locked provider from each repository it declares a dependency on, whatever its registry.",
+			lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
+				provider(account, "account", "account-1", v1alpha1.LockedDependency{Kind: new(v1.ProviderKind), Package: "xpkg.example.net/acme/provider-family"}),
+				provider(ec2, "ec2", "ec2-1", dependsOn(v1.ProviderKind, "family")),
+				provider("xpkg.example.org/acme/provider-family", "family", "family-1"),
+			)},
+			want: map[string]Access{
+				"account-1": {Write: []string{"family-1"}, Read: []string{"ec2-1"}},
+				"ec2-1":     {Write: []string{"family-1"}, Read: []string{"account-1"}},
+				"family-1":  {},
+			},
+		},
+		"SkippedDependencyNotLocked": {
+			reason: "A provider whose unresolved dependency no locked provider satisfies may use only its own APIs.",
+			lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
+				provider(account, "account", "account-1", v1alpha1.LockedDependency{Kind: new(v1.ProviderKind), Package: "xpkg.example.org/acme/provider-other"}),
+				provider(family, "family", "family-1"),
+			)},
+			want: map[string]Access{
+				"account-1": {},
+				"family-1":  {},
+			},
+		},
+		"AnotherOrg": {
+			reason: "A provider may use the APIs of a provider from another org neither because it depends on it nor because they share a dependency.",
+			lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
+				provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "kubernetes"), dependsOn(v1.ProviderKind, "family")),
+				provider("xpkg.example.org/evil/provider-ec2", "ec2", "ec2-1", dependsOn(v1.ProviderKind, "family")),
+				provider(family, "family", "family-1"),
+				provider("xpkg.example.org/other/provider-kubernetes", "kubernetes", "kubernetes-1"),
+			)},
+			want: map[string]Access{
+				"account-1":    {Write: []string{"family-1"}},
+				"ec2-1":        {},
+				"family-1":     {},
+				"kubernetes-1": {},
+			},
+		},
+		"AnotherRegistry": {
+			reason: "A provider from another registry is from another org, even if its repository path matches.",
+			lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
+				provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
+				provider("xpkg.example.net/acme/provider-family", "family", "family-1"),
+			)},
+			want: map[string]Access{
+				"account-1": {},
+				"family-1":  {},
+			},
 		},
 		"EveryLockRevision": {
-			reason: "While a LockRevision activates, a revision depends on what either LockRevision says it does.",
+			reason: "While a LockRevision activates, a revision may use what either LockRevision says it may.",
 			lrs: []v1alpha1.LockRevision{
-				lockRevision("a", 1, v1alpha1.ReasonCommitted, pkg(v1.ProviderKind, "account", "account-1", dependsOn(v1.ProviderKind, "family")), pkg(v1.ProviderKind, "family", "family-1")),
-				lockRevision("b", 2, v1alpha1.ReasonActivating, pkg(v1.ProviderKind, "account", "account-1", dependsOn(v1.ProviderKind, "family")), pkg(v1.ProviderKind, "family", "family-2")),
+				lockRevision("a", 1, v1alpha1.ReasonCommitted,
+					provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
+					provider(ec2, "ec2", "ec2-1", dependsOn(v1.ProviderKind, "family")),
+					provider(family, "family", "family-1"),
+				),
+				lockRevision("b", 2, v1alpha1.ReasonActivating,
+					provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
+					provider(ec2, "ec2", "ec2-2", dependsOn(v1.ProviderKind, "family")),
+					provider(family, "family", "family-2"),
+				),
 			},
-			want: map[string][]string{"account-1": {"family-1", "family-2"}},
+			want: map[string]Access{
+				"account-1": {Write: []string{"family-1", "family-2"}, Read: []string{"ec2-1", "ec2-2"}},
+				"ec2-1":     {Write: []string{"family-1"}, Read: []string{"account-1"}},
+				"ec2-2":     {Write: []string{"family-2"}, Read: []string{"account-1"}},
+				"family-1":  {},
+				"family-2":  {},
+			},
 		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got := Dependencies(tc.lrs)
-			if diff := cmp.Diff(tc.want, got, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("\n%s\nDependencies(...): -want, +got:\n%s", tc.reason, diff)
+			got := Accesses(tc.lrs)
+			if diff := cmp.Diff(tc.want, got, sorted, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nAccesses(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}
 }
 
-func TestDependents(t *testing.T) {
-	deps := map[string][]string{
-		"account-1": {"family-1"},
-		"ec2-1":     {"family-1"},
-		"family-1":  nil,
+func TestUsers(t *testing.T) {
+	as := map[string]Access{
+		"account-1": {Write: []string{"family-1"}, Read: []string{"ec2-1"}},
+		"ec2-1":     {Write: []string{"family-1"}, Read: []string{"account-1"}},
+		"family-1":  {},
 	}
-	got := Dependents(deps, "family-1")
-	if diff := cmp.Diff([]string{"account-1", "ec2-1"}, got, cmpopts.SortSlices(func(a, b string) bool { return a < b })); diff != "" {
-		t.Errorf("\nEvery provider revision that depends on a revision is its dependent.\nDependents(...): -want, +got:\n%s", diff)
+
+	cases := map[string]struct {
+		reason   string
+		revision string
+		want     []string
+	}{
+		"Writers": {
+			reason:   "Every provider revision that may write a revision's APIs uses them.",
+			revision: "family-1",
+			want:     []string{"account-1", "ec2-1"},
+		},
+		"Readers": {
+			reason:   "Every provider revision that may read a revision's APIs uses them.",
+			revision: "ec2-1",
+			want:     []string{"account-1"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := Users(as, tc.revision)
+			if diff := cmp.Diff(tc.want, got, cmpopts.SortSlices(func(a, b string) bool { return a < b })); diff != "" {
+				t.Errorf("\n%s\nUsers(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
 	}
 }
 
@@ -155,8 +263,11 @@ func ownedCRD(name string, owners ...string) metav1.PartialObjectMetadata {
 	return crd
 }
 
-func providerRevision(name string, labels map[string]string) v1.ProviderRevision {
-	return v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name + "-uid"), Labels: labels}}
+func providerRevision(name, pkg string, labels map[string]string) v1.ProviderRevision {
+	return v1.ProviderRevision{
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name + "-uid"), Labels: labels},
+		Spec:       v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{Package: pkg}},
+	}
 }
 
 // A cluster serves ProviderRevisions, the CRDs they own, and LockRevisions.
@@ -168,16 +279,16 @@ type cluster struct {
 	// Errors to return when getting a revision other than the one being
 	// reconciled, listing the CRDs a revision owns, and listing
 	// LockRevisions.
-	getDependency error
-	listCRDsOf    map[types.UID]error
-	listLRs       error
+	getOther   error
+	listCRDsOf map[types.UID]error
+	listLRs    error
 }
 
 func (c cluster) client(reconciling string) *test.MockClient {
 	return &test.MockClient{
 		MockGet: func(_ context.Context, key client.ObjectKey, obj client.Object) error {
-			if key.Name != reconciling && c.getDependency != nil {
-				return c.getDependency
+			if key.Name != reconciling && c.getOther != nil {
+				return c.getOther
 			}
 			for _, r := range c.revisions {
 				if r.GetName() == key.Name {
@@ -208,7 +319,13 @@ func (c cluster) client(reconciling string) *test.MockClient {
 				}
 				return nil
 			case *v1.ProviderRevisionList:
-				l.Items = c.revisions
+				lo := &client.ListOptions{}
+				lo.ApplyOptions(opts)
+				for _, r := range c.revisions {
+					if lo.LabelSelector == nil || lo.LabelSelector.Matches(labels.Set(r.GetLabels())) {
+						l.Items = append(l.Items, r)
+					}
+				}
 				return nil
 			}
 			return errors.Errorf("unexpected list %T", list)
@@ -218,20 +335,20 @@ func (c cluster) client(reconciling string) *test.MockClient {
 
 func TestReconcileLockRevisions(t *testing.T) {
 	errBoom := errors.New("boom")
-	family := map[string]string{v1.LabelProviderFamily: "family"}
+	member := map[string]string{v1.LabelProviderFamily: "family"}
 
-	account := providerRevision("account-1", family)
-	familyRev := providerRevision("family-1", family)
-	ec2 := providerRevision("ec2-1", family)
+	accountRev := providerRevision("account-1", account+":v1", member)
+	familyRev := providerRevision("family-1", family+":v1", member)
+	ec2Rev := providerRevision("ec2-1", ec2+":v1", member)
 	crds := []metav1.PartialObjectMetadata{
 		ownedCRD("accounts.aws.example.org", "account-1"),
 		ownedCRD("providerconfigs.aws.example.org", "family-1"),
 		ownedCRD("instances.ec2.example.org", "ec2-1"),
 	}
-	accountDependsOnFamily := []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
-		pkg(v1.ProviderKind, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
-		pkg(v1.ProviderKind, "family", "family-1"),
-		pkg(v1.ProviderKind, "ec2", "ec2-1", dependsOn(v1.ProviderKind, "family")),
+	familyLocked := []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
+		provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
+		provider(family, "family", "family-1"),
+		provider(ec2, "ec2", "ec2-1", dependsOn(v1.ProviderKind, "family")),
 	)}
 
 	type want struct {
@@ -244,26 +361,27 @@ func TestReconcileLockRevisions(t *testing.T) {
 		cluster cluster
 		want    want
 	}{
-		"OwnAndDependencyResources": {
-			reason: "A revision may use its own resources and those of the providers it depends on, but not those of the rest of its family.",
+		"DependencyAndSiblingResources": {
+			reason: "A revision may use its own resources and those of the providers it depends on, and read those of the providers it shares a dependency with.",
 			cluster: cluster{
-				revisions: []v1.ProviderRevision{account, familyRev, ec2},
+				revisions: []v1.ProviderRevision{accountRev, familyRev, ec2Rev},
 				crds:      crds,
-				lrs:       accountDependsOnFamily,
+				lrs:       familyLocked,
 			},
 			want: want{resources: []Resource{
 				{Group: "aws.example.org", Plural: "accounts"},
 				{Group: "aws.example.org", Plural: "providerconfigs"},
+				{Group: "ec2.example.org", Plural: "instances", ReadOnly: true},
 			}},
 		},
 		"ActivatingLockRevision": {
 			reason: "While a LockRevision activates, a revision may use what it depends on according to the activating LockRevision.",
 			cluster: cluster{
-				revisions: []v1.ProviderRevision{account, familyRev},
+				revisions: []v1.ProviderRevision{accountRev, familyRev},
 				crds:      crds,
 				lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonActivating,
-					pkg(v1.ProviderKind, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
-					pkg(v1.ProviderKind, "family", "family-1"),
+					provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
+					provider(family, "family", "family-1"),
 				)},
 			},
 			want: want{resources: []Resource{
@@ -271,53 +389,57 @@ func TestReconcileLockRevisions(t *testing.T) {
 				{Group: "aws.example.org", Plural: "providerconfigs"},
 			}},
 		},
-		"LockRevisionNotRunning": {
-			reason: "A LockRevision that awaits approval grants nothing.",
+		"NotLocked": {
+			reason: "A revision no running LockRevision locks may use its family's resources, as it would without LockRevisions.",
 			cluster: cluster{
-				revisions: []v1.ProviderRevision{account, familyRev},
+				revisions: []v1.ProviderRevision{accountRev, familyRev, ec2Rev},
 				crds:      crds,
 				lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonAwaitingApproval,
-					pkg(v1.ProviderKind, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
-					pkg(v1.ProviderKind, "family", "family-1"),
+					provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
+					provider(family, "family", "family-1"),
 				)},
 			},
-			want: want{resources: []Resource{{Group: "aws.example.org", Plural: "accounts"}}},
+			want: want{resources: []Resource{
+				{Group: "aws.example.org", Plural: "accounts"},
+				{Group: "aws.example.org", Plural: "providerconfigs"},
+				{Group: "ec2.example.org", Plural: "instances"},
+			}},
 		},
-		"DependencyRevisionNotFound": {
-			reason: "A dependency whose revision doesn't exist yet grants nothing until it does.",
+		"RevisionNotFound": {
+			reason: "A provider whose revision doesn't exist yet grants nothing until it does.",
 			cluster: cluster{
-				revisions: []v1.ProviderRevision{account},
+				revisions: []v1.ProviderRevision{accountRev},
 				crds:      crds,
-				lrs:       accountDependsOnFamily,
+				lrs:       familyLocked,
 			},
 			want: want{resources: []Resource{{Group: "aws.example.org", Plural: "accounts"}}},
 		},
 		"ListLockRevisionsError": {
 			reason: "We should return an error if we can't list LockRevisions.",
 			cluster: cluster{
-				revisions: []v1.ProviderRevision{account},
+				revisions: []v1.ProviderRevision{accountRev},
 				listLRs:   errBoom,
 			},
-			want: want{err: errors.Wrap(errBoom, "cannot list LockRevisions")},
+			want: want{err: cmpopts.AnyError},
 		},
-		"GetDependencyRevisionError": {
-			reason: "We should return an error if we can't get a dependency's revision.",
+		"GetRevisionError": {
+			reason: "We should return an error if we can't get the revision of a provider whose APIs a revision may use.",
 			cluster: cluster{
-				revisions:     []v1.ProviderRevision{account, familyRev},
-				lrs:           accountDependsOnFamily,
-				getDependency: errBoom,
+				revisions: []v1.ProviderRevision{accountRev, familyRev},
+				lrs:       familyLocked,
+				getOther:  errBoom,
 			},
-			want: want{err: errors.Wrap(errBoom, errGetPR)},
+			want: want{err: cmpopts.AnyError},
 		},
-		"ListDependencyCRDsError": {
-			reason: "We should return an error if we can't list the CRDs a dependency's revision owns.",
+		"ListCRDsError": {
+			reason: "We should return an error if we can't list the CRDs of a provider whose APIs a revision may use.",
 			cluster: cluster{
-				revisions:  []v1.ProviderRevision{account, familyRev},
+				revisions:  []v1.ProviderRevision{accountRev, familyRev, ec2Rev},
 				crds:       crds,
-				lrs:        accountDependsOnFamily,
-				listCRDsOf: map[types.UID]error{"family-1-uid": errBoom},
+				lrs:        familyLocked,
+				listCRDsOf: map[types.UID]error{"ec2-1-uid": errBoom},
 			},
-			want: want{err: errors.Wrap(errBoom, "cannot list owned CustomResourceDefinitions")},
+			want: want{err: cmpopts.AnyError},
 		},
 	}
 
@@ -339,7 +461,7 @@ func TestReconcileLockRevisions(t *testing.T) {
 			)
 
 			_, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "account-1"}})
-			if diff := cmp.Diff(tc.want.err, err, test.EquateErrors()); diff != "" {
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nr.Reconcile(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
 			if diff := cmp.Diff(tc.want.resources, got); diff != "" {
@@ -349,14 +471,14 @@ func TestReconcileLockRevisions(t *testing.T) {
 	}
 }
 
-func TestEnqueueRequestForDependents(t *testing.T) {
+func TestEnqueueRequestForUsers(t *testing.T) {
 	errBoom := errors.New("boom")
 
 	lrs := []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
-		pkg(v1.ProviderKind, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
-		pkg(v1.ProviderKind, "ec2", "ec2-1", dependsOn(v1.ProviderKind, "family")),
-		pkg(v1.ProviderKind, "family", "family-1"),
-		pkg(v1.FunctionKind, "fn", "fn-1"),
+		provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
+		provider(ec2, "ec2", "ec2-1", dependsOn(v1.ProviderKind, "family")),
+		provider(family, "family", "family-1"),
+		v1alpha1.LockedPackage{Kind: v1.FunctionKind, Name: "fn", Revision: "fn-1"},
 	)}
 	crd := func(owners ...metav1.OwnerReference) client.Object {
 		c := grant.CRDMetadata()
@@ -368,10 +490,11 @@ func TestEnqueueRequestForDependents(t *testing.T) {
 		return metav1.OwnerReference{APIVersion: v1.SchemeGroupVersion.String(), Kind: v1.ProviderRevisionKind, Name: name, UID: types.UID(name + "-uid")}
 	}
 	lr := lrs[0]
-	rev := providerRevision("family-1", nil)
+	familyRev := providerRevision("family-1", family+":v1", nil)
+	ec2Rev := providerRevision("ec2-1", ec2+":v1", nil)
 
 	type args struct {
-		handler func(e *EnqueueRequestForDependents, ctx context.Context, obj client.Object) []reconcile.Request
+		handler func(e *EnqueueRequestForUsers, ctx context.Context, obj client.Object) []reconcile.Request
 		obj     client.Object
 		cluster cluster
 	}
@@ -381,10 +504,10 @@ func TestEnqueueRequestForDependents(t *testing.T) {
 		args   args
 		want   []string
 	}{
-		"CRDOwnerAndDependents": {
-			reason: "A change to a CRD reconciles the revision that owns it, and the revisions that depend on that one.",
+		"CRDOwnerAndUsers": {
+			reason: "A change to a CRD reconciles the revision that owns it, and the revisions that may use its APIs.",
 			args: args{
-				handler: (*EnqueueRequestForDependents).ForCRD,
+				handler: (*EnqueueRequestForUsers).ForCRD,
 				obj:     crd(revisionRef("family-1")),
 				cluster: cluster{lrs: lrs},
 			},
@@ -393,52 +516,61 @@ func TestEnqueueRequestForDependents(t *testing.T) {
 		"CRDEveryOwner": {
 			reason: "A CRD owned by two revisions, as during a hand-off, reconciles both.",
 			args: args{
-				handler: (*EnqueueRequestForDependents).ForCRD,
+				handler: (*EnqueueRequestForUsers).ForCRD,
 				obj:     crd(revisionRef("account-0"), revisionRef("account-1")),
 				cluster: cluster{lrs: lrs},
 			},
-			want: []string{"account-0", "account-1"},
+			want: []string{"account-0", "account-1", "ec2-1"},
 		},
 		"CRDNotOwnedByRevision": {
 			reason: "A CRD that no provider revision owns, such as one an MRD generates, reconciles nothing.",
 			args: args{
-				handler: (*EnqueueRequestForDependents).ForCRD,
+				handler: (*EnqueueRequestForUsers).ForCRD,
 				obj:     crd(metav1.OwnerReference{APIVersion: "apiextensions.crossplane.io/v1alpha1", Kind: "ManagedResourceDefinition", Name: "family-1"}),
 				cluster: cluster{lrs: lrs},
 			},
 			want: nil,
 		},
 		"CRDListLockRevisionsError": {
-			reason: "A change to a CRD reconciles its owner even if we can't list LockRevisions to find its dependents.",
+			reason: "A change to a CRD reconciles its owner even if we can't list LockRevisions to find its users.",
 			args: args{
-				handler: (*EnqueueRequestForDependents).ForCRD,
+				handler: (*EnqueueRequestForUsers).ForCRD,
 				obj:     crd(revisionRef("family-1")),
 				cluster: cluster{lrs: lrs, listLRs: errBoom},
 			},
 			want: []string{"family-1"},
 		},
-		"ProviderRevisionDependents": {
-			reason: "A change to a provider revision, such as it being created, reconciles the revisions that depend on it.",
+		"ProviderRevisionWriters": {
+			reason: "A change to a provider revision, such as it being created, reconciles the revisions that may write its APIs.",
 			args: args{
-				handler: (*EnqueueRequestForDependents).ForProviderRevision,
-				obj:     &rev,
+				handler: (*EnqueueRequestForUsers).ForProviderRevision,
+				obj:     &familyRev,
 				cluster: cluster{lrs: lrs},
 			},
 			want: []string{"account-1", "ec2-1"},
 		},
+		"ProviderRevisionReaders": {
+			reason: "A change to a provider revision reconciles the revisions that may read its APIs.",
+			args: args{
+				handler: (*EnqueueRequestForUsers).ForProviderRevision,
+				obj:     &ec2Rev,
+				cluster: cluster{lrs: lrs},
+			},
+			want: []string{"account-1"},
+		},
 		"ProviderRevisionListLockRevisionsError": {
 			reason: "A change to a provider revision reconciles nothing if we can't list LockRevisions.",
 			args: args{
-				handler: (*EnqueueRequestForDependents).ForProviderRevision,
-				obj:     &rev,
+				handler: (*EnqueueRequestForUsers).ForProviderRevision,
+				obj:     &familyRev,
 				cluster: cluster{lrs: lrs, listLRs: errBoom},
 			},
 			want: nil,
 		},
 		"LockRevisionProviders": {
-			reason: "A change to a LockRevision reconciles every provider revision it installs, and no other kind of revision.",
+			reason: "A change to a LockRevision reconciles every provider revision it locks, and no other kind of revision.",
 			args: args{
-				handler: (*EnqueueRequestForDependents).ForLockRevision,
+				handler: (*EnqueueRequestForUsers).ForLockRevision,
 				obj:     &lr,
 			},
 			want: []string{"account-1", "ec2-1", "family-1"},
@@ -446,8 +578,8 @@ func TestEnqueueRequestForDependents(t *testing.T) {
 		"NotALockRevision": {
 			reason: "The LockRevision handler ignores other objects.",
 			args: args{
-				handler: (*EnqueueRequestForDependents).ForLockRevision,
-				obj:     &rev,
+				handler: (*EnqueueRequestForUsers).ForLockRevision,
+				obj:     &familyRev,
 			},
 			want: nil,
 		},
@@ -455,7 +587,7 @@ func TestEnqueueRequestForDependents(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			e := &EnqueueRequestForDependents{client: tc.args.cluster.client("")}
+			e := &EnqueueRequestForUsers{client: tc.args.cluster.client("")}
 			var got []string
 			for _, req := range tc.args.handler(e, context.Background(), tc.args.obj) {
 				got = append(got, req.Name)

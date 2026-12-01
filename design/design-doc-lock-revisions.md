@@ -593,11 +593,24 @@ needed them go away, until a user deletes them. A package that depended on a
 root someone deleted keeps its record, and the package manager installs the
 dependency again only once that package changes.
 
-A provider's ServiceAccount may use the APIs its own revision defines, and
-those of the providers it depends on. The RBAC manager reads which provider
-satisfies each dependency from the LockRevisions that install the provider's
-revision, rather than granting every member of a provider family the APIs of
-every other.
+A provider's ServiceAccount may use the APIs its own revision defines and those
+of the providers it depends on, and may read the APIs of the providers that
+share a dependency with it. Each member of a provider family may use the family
+provider's ProviderConfigs, and read the other members' resources to resolve
+references to them. The RBAC manager reads which provider satisfies each
+dependency from the active and activating LockRevisions, rather than granting
+every member of a provider family the APIs of every other to write. A provider
+that skips dependency resolution depends on the locked provider from each
+repository it declares a dependency on.
+
+Any package can declare a dependency on any provider. As it does for a provider
+family today, the RBAC manager only grants a provider access to the APIs of
+providers from the same registry and org, so a package can't gain access to
+another org's APIs by depending on them. A provider that depends on a provider
+from another org, for example one that satisfies the dependency by API, can't
+use its APIs. A revision no active or activating LockRevision locks, for
+example while the package manager adopts the revisions it finds, gets its
+family's APIs as it would without LockRevisions.
 
 The LockRevision controller derives activation progress from the revisions and
 Deployments it observes. A restarted Crossplane resumes where it left off.
