@@ -19,43 +19,9 @@ package core
 import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	kmeta "k8s.io/apimachinery/pkg/api/meta"
-	kcache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
-
-// Annotations are kept: full Updates of cached objects would otherwise drop last-applied-configuration.
-func transformSlimObjectMeta(in any) (any, error) {
-	obj, err := kmeta.Accessor(in)
-	if err != nil {
-		return in, nil //nolint:nilerr // Transforms must not fail on unknown types.
-	}
-
-	if mf := obj.GetManagedFields(); mf != nil {
-		for i := range mf {
-			mf[i].FieldsV1 = nil
-		}
-
-		obj.SetManagedFields(mf)
-	}
-
-	return in, nil
-}
-
-func transformChain(fns ...kcache.TransformFunc) kcache.TransformFunc {
-	return func(in any) (any, error) {
-		var err error
-
-		for _, fn := range fns {
-			if in, err = fn(in); err != nil {
-				return nil, err
-			}
-		}
-
-		return in, nil
-	}
-}
 
 // transformStripSecret is safe only because Crossplane reads Secrets through an
 // uncached client.
@@ -72,12 +38,8 @@ func transformStripSecret(in any) (any, error) {
 	return s, nil
 }
 
-// coreCacheByObject returns the per-object cache options for the manager's
-// cache. Per-object transforms replace DefaultTransform, so each entry includes
-// the slimming transform.
+// coreCacheByObject returns the per-object cache options for the manager's cache.
 func coreCacheByObject(namespace string, watchCacheNamespaced bool) map[client.Object]cache.ByObject {
-	slim := kcache.TransformFunc(transformSlimObjectMeta)
-
 	scope := func(bo cache.ByObject) cache.ByObject {
 		// DefaultNamespaces already scopes these when the cache is namespaced.
 		if !watchCacheNamespaced {
@@ -88,9 +50,9 @@ func coreCacheByObject(namespace string, watchCacheNamespaced bool) map[client.O
 	}
 
 	return map[client.Object]cache.ByObject{
-		&corev1.Secret{}:         scope(cache.ByObject{Transform: transformChain(slim, transformStripSecret)}),
-		&appsv1.Deployment{}:     scope(cache.ByObject{Transform: slim}),
-		&corev1.Service{}:        scope(cache.ByObject{Transform: slim}),
-		&corev1.ServiceAccount{}: scope(cache.ByObject{Transform: slim}),
+		&corev1.Secret{}:         scope(cache.ByObject{Transform: transformStripSecret}),
+		&appsv1.Deployment{}:     scope(cache.ByObject{}),
+		&corev1.Service{}:        scope(cache.ByObject{}),
+		&corev1.ServiceAccount{}: scope(cache.ByObject{}),
 	}
 }

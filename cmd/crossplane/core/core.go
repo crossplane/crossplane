@@ -199,9 +199,8 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 	eb := record.NewBroadcaster()
 
 	cacheOptions := cache.Options{
-		SyncPeriod:       &c.SyncInterval,
-		DefaultTransform: transformSlimObjectMeta,
-		ByObject:         coreCacheByObject(c.Namespace, c.WatchCacheNamespaced),
+		SyncPeriod: &c.SyncInterval,
+		ByObject:   coreCacheByObject(c.Namespace, c.WatchCacheNamespaced),
 	}
 	if c.WatchCacheNamespaced {
 		// This makes the cache controller watch resources only in crossplane's namespace.
@@ -408,11 +407,8 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 		// The transform only strips typed CRDs, so a function that requires a
 		// CRD still gets its schemas.
 		ByObject: map[client.Object]cache.ByObject{
-			&extv1.CustomResourceDefinition{}: {Transform: transformChain(transformSlimObjectMeta, customresourcesgate.TransformStripCRDSchema)},
+			&extv1.CustomResourceDefinition{}: {Transform: customresourcesgate.TransformStripCRDSchema},
 		},
-
-		// Per-object options override DefaultTransform, so the CRD entry chains it.
-		DefaultTransform: transformSlimObjectMeta,
 	}
 
 	if c.WatchCacheNamespaced {
