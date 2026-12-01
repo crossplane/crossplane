@@ -2721,18 +2721,20 @@ func TestReconcileRequestTokenRetriedAfterComposeError(t *testing.T) {
 		cr.SetAnnotations(map[string]string{meta.AnnotationKeyReconcileRequestedAt: "token-1"})
 	})}
 
+	errBoom := errors.New("boom")
 	fail := true
 	rec := newTestRecorder()
 	r := newTokenReconciler(s, rec, func(_ context.Context, _ *composite.Unstructured, _ CompositionRequest) (CompositionResult, error) {
 		if fail {
-			return CompositionResult{}, errors.New("boom")
+			return CompositionResult{}, errBoom
 		}
 
 		return CompositionResult{}, nil
 	})
 
-	if _, err := r.Reconcile(context.Background(), reconcile.Request{}); err == nil {
-		t.Fatal("r.Reconcile(...): want an error")
+	_, err := r.Reconcile(context.Background(), reconcile.Request{})
+	if diff := cmp.Diff(errBoom, err, cmpopts.EquateErrors()); diff != "" {
+		t.Fatalf("r.Reconcile(...): -want error, +got error:\n%s", diff)
 	}
 
 	fail = false

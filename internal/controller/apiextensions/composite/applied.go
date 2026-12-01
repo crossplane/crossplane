@@ -18,13 +18,10 @@ package composite
 import (
 	"crypto/sha256"
 	"encoding/json"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -150,67 +147,4 @@ func copyContent(dst, src resource.Composed) bool {
 	d.SetUnstructuredContent(runtime.DeepCopyJSON(s.UnstructuredContent()))
 
 	return true
-}
-
-// An empty set of desired references is never up to date, so XRs that compose nothing always apply them.
-func resourceRefsUpToDate(xr metav1.Object, current, desired []corev1.ObjectReference, owner string) bool {
-	if len(desired) == 0 || !sameRefs(current, desired) {
-		return false
-	}
-
-	return ownsResourceRefs(xr, owner)
-}
-
-func sameRefs(a, b []corev1.ObjectReference) bool {
-	if len(a) != len(b) {
-		return false
-	}
-
-	a, b = slices.Clone(a), slices.Clone(b)
-	less := func(x, y corev1.ObjectReference) int {
-		kx := x.APIVersion + "\x00" + x.Kind + "\x00" + x.Namespace + "\x00" + x.Name
-		ky := y.APIVersion + "\x00" + y.Kind + "\x00" + y.Namespace + "\x00" + y.Name
-
-		switch {
-		case kx < ky:
-			return -1
-		case kx > ky:
-			return 1
-		default:
-			return 0
-		}
-	}
-	slices.SortFunc(a, less)
-	slices.SortFunc(b, less)
-
-	return slices.Equal(a, b)
-}
-
-// A nil FieldsV1 means a cache transform stripped it. FieldOwnerXR only applies resourceRefs to the main resource, so that's enough.
-func ownsResourceRefs(xr metav1.Object, owner string) bool {
-	for _, mf := range xr.GetManagedFields() {
-		if mf.Manager != owner || mf.Operation != metav1.ManagedFieldsOperationApply || mf.Subresource != "" {
-			continue
-		}
-
-		if mf.FieldsV1 == nil {
-			return true
-		}
-
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(mf.FieldsV1.Raw, &fields); err != nil {
-			continue
-		}
-
-		var spec map[string]json.RawMessage
-		if err := json.Unmarshal(fields["f:spec"], &spec); err != nil {
-			continue
-		}
-
-		if _, ok := spec["f:resourceRefs"]; ok {
-			return true
-		}
-	}
-
-	return false
 }

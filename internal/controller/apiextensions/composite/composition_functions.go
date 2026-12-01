@@ -726,14 +726,12 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	// atomic replace of the entire array. Note that we're relying on the status
 	// patch that immediately follows to load the latest version of uxr from the
 	// API server.
-	if !resourceRefsUpToDate(xr, xr.GetResourceReferences(), refs.GetResourceReferences(), FieldOwnerXR) {
-		//nolint:staticcheck // TODO(adamwg) Stop using client.Apply after the v2.2 release.
-		if err := c.client.Patch(ctx, refs, client.Apply, client.ForceOwnership, client.FieldOwner(FieldOwnerXR)); err != nil {
-			// It's important we don't proceed if this fails, because we need to be
-			// sure we've persisted our resource references before we create any new
-			// composed resources below.
-			return CompositionResult{}, errors.Wrap(err, errApplyXRRefs)
-		}
+	//nolint:staticcheck // TODO(adamwg) Stop using client.Apply after the v2.2 release.
+	if err := c.client.Patch(ctx, refs, client.Apply, client.ForceOwnership, client.FieldOwner(FieldOwnerXR)); err != nil {
+		// It's important we don't proceed if this fails, because we need to be
+		// sure we've persisted our resource references before we create any new
+		// composed resources below.
+		return CompositionResult{}, errors.Wrap(err, errApplyXRRefs)
 	}
 
 	// TODO: Remove this call to Upgrade once no supported version of Crossplane
