@@ -6787,6 +6787,11 @@ lockRevisions:
 		Undecided: []Undecided{{
 			Question: "Does the copy of a provider that doesn't control its APIs keep running after LockRevisions adopt the other copy, and what health does it report?",
 			Redact: redact(func(s *State) {
+				for i := range s.Revisions {
+					if s.Revisions[i].Name == "upbound-provider-family-aws@v2.9.0" {
+						s.Revisions[i].DesiredState = ""
+					}
+				}
 				withoutConditions(s, "ProviderRevision", "upbound-provider-family-aws@v2.9.0")
 				withoutCondition(s, "Provider", "upbound-provider-family-aws", "Healthy")
 				withoutRuntime(s, "upbound-provider-family-aws")
