@@ -8291,12 +8291,13 @@ lockRevisions:
 			"xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.9.0":      "xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.9.0",
 		},
 		// Activation hands over at most five runtimes at once, and waits for
-		// each new runtime to stay ready for ReadyFor. Two batches take longer
-		// than the deadline, but each runtime is ready well within it, as in
-		// an upgrade of a large family, where the default ten minute deadline
-		// fits fewer batches than the family needs.
-		ReadyFor:           10 * time.Second,
-		ActivationDeadline: 20 * time.Second,
+		// each new runtime to stay ready for ReadyFor, checking every five
+		// seconds. Two batches take longer than the deadline, but each runtime
+		// is ready well within it, as in an upgrade of a large family, where
+		// the default ten minute deadline fits fewer batches than the family
+		// needs.
+		ReadyFor:           20 * time.Second,
+		ActivationDeadline: 32 * time.Second,
 		Steps: []Step{
 			// Install the family provider first, so every member's
 			// dependency on it is already satisfied. Then install the
@@ -8309,7 +8310,7 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
 `),
-			Settle{Quiet: 25 * time.Second},
+			Settle{Quiet: 35 * time.Second},
 			Apply(`
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -8332,7 +8333,7 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.8.1
 `),
-			Settle{Quiet: 25 * time.Second},
+			Settle{Quiet: 35 * time.Second},
 			Apply(`
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -8355,7 +8356,7 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.8.1
 `),
-			Settle{Quiet: 25 * time.Second},
+			Settle{Quiet: 35 * time.Second},
 			// Six providers change, more than one batch.
 			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
@@ -8400,7 +8401,7 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.9.0
 `),
-			Settle{Quiet: 25 * time.Second},
+			Settle{Quiet: 35 * time.Second},
 		},
 		Want: MustParseState(`
 lock:
