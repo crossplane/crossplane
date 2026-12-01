@@ -58,4 +58,8 @@ type Options struct {
 	// ReadyFor is how long a package runtime must stay healthy before the
 	// LockRevision package manager considers it ready.
 	ReadyFor time.Duration
+
+	// MaxConcurrentHandoffs is how many package runtimes the LockRevision
+	// package manager hands over from old revisions to new ones at once.
+	MaxConcurrentHandoffs int
 }

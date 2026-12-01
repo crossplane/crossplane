@@ -68,7 +68,7 @@ func (r *Reconciler) handOff(ctx context.Context, a *activation) (bool, string, 
 			continue
 		}
 		busy++
-		if busy > maxHandoffs {
+		if busy > r.handoffs {
 			waiting = append(waiting, fmt.Sprintf("%s waits to hand over", c.key))
 			continue
 		}

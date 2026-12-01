@@ -39,8 +39,9 @@ import (
 
 // Defaults for the LockRevision package manager's timings.
 const (
-	DefaultActivationDeadline = 10 * time.Minute
-	DefaultReadyFor           = time.Minute
+	DefaultActivationDeadline    = 10 * time.Minute
+	DefaultReadyFor              = time.Minute
+	DefaultMaxConcurrentHandoffs = 5
 )
 
 // Setup the LockRevision package manager's controllers.
@@ -50,6 +51,9 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 	}
 	if o.ReadyFor == 0 {
 		o.ReadyFor = DefaultReadyFor
+	}
+	if o.MaxConcurrentHandoffs == 0 {
+		o.MaxConcurrentHandoffs = DefaultMaxConcurrentHandoffs
 	}
 	f := content.NewFetcher(o.Client)
 	ro := o.ForControllerRuntime()
@@ -61,7 +65,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		return errors.Wrap(err, "cannot set up the package manager controller")
 	}
 
-	a := activation.NewReconciler(mgr.GetClient(), f, o.Namespace, o.ActivationDeadline, o.ReadyFor,
+	a := activation.NewReconciler(mgr.GetClient(), f, o.Namespace, o.ActivationDeadline, o.ReadyFor, o.MaxConcurrentHandoffs,
 		o.Logger.WithValues("controller", "lockrevision/activation"),
 		event.NewAPIRecorder(mgr.GetEventRecorderFor("lockrevision/activation"), o.EventFilterFunctions...))
 	if err := activation.Setup(mgr, a, ro); err != nil {

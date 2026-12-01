@@ -166,6 +166,7 @@ const (
 	ns       = "crossplane-system"
 	deadline = 10 * time.Minute
 	readyFor = time.Minute
+	handoffs = 5
 
 	// hold is a finalizer that keeps a deleted LockRevision around after
 	// activation releases it, so a test can see what activation did to it.
@@ -476,6 +477,7 @@ func newReconciler(c client.Client, f Fetcher, a Applier, rec event.Recorder) *R
 		config:   &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)},
 		deadline: deadline,
 		readyFor: readyFor,
+		handoffs: handoffs,
 		log:      logging.NewNopLogger(),
 		record:   rec,
 		now:      func() time.Time { return t0 },

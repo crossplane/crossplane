@@ -55,9 +55,6 @@ import (
 const (
 	timeout = 2 * time.Minute
 
-	// maxHandoffs is how many runtimes hand over at once.
-	maxHandoffs = 5
-
 	// wait is how often activation checks on something it's waiting for that
 	// it doesn't watch.
 	wait = 5 * time.Second
@@ -97,13 +94,16 @@ type Reconciler struct {
 	// readyFor is how long a runtime must stay healthy to be ready.
 	readyFor time.Duration
 
+	// handoffs is how many runtimes hand over at once.
+	handoffs int
+
 	log    logging.Logger
 	record event.Recorder
 	now    func() time.Time
 }
 
 // NewReconciler returns a Reconciler of LockRevisions.
-func NewReconciler(c client.Client, f Fetcher, namespace string, deadline, readyFor time.Duration, log logging.Logger, record event.Recorder) *Reconciler {
+func NewReconciler(c client.Client, f Fetcher, namespace string, deadline, readyFor time.Duration, handoffs int, log logging.Logger, record event.Recorder) *Reconciler {
 	return &Reconciler{
 		client:   c,
 		fetcher:  f,
@@ -111,6 +111,7 @@ func NewReconciler(c client.Client, f Fetcher, namespace string, deadline, ready
 		config:   xpkg.NewImageConfigStore(c, namespace),
 		deadline: deadline,
 		readyFor: readyFor,
+		handoffs: handoffs,
 		log:      log,
 		record:   record,
 		now:      time.Now,
