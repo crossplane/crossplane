@@ -8125,7 +8125,7 @@ lockRevisions:
 				s.Revisions = slices.DeleteFunc(s.Revisions, func(r Revision) bool {
 					return strings.HasPrefix(r.Name, "crossplane-contrib-provider-nop@")
 				})
-				s.Controllers = slices.DeleteFunc(s.Controllers, func(c Controlled) bool { return strings.Contains(c.Object, "nop") })
+				s.Controllers = slices.DeleteFunc(s.Controllers, func(c Controlled) bool { return strings.HasSuffix(c.Object, "/nopresources.nop.crossplane.io") })
 				withoutRuntime(s, "crossplane-contrib-provider-nop")
 			}),
 		}},
