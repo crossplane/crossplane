@@ -2780,6 +2780,87 @@ lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.4.0]}
 `),
 	},
+	"UpgradeStopsOldRuntimeBeforeStartingNew": {
+		Reason:         "Upgrading a provider stops its old runtime before it starts the new one, so two copies of the provider never run at once, even when the old one is slow to stop.",
+		Classification: CurrentBug,
+		Evidence:       "Activating a Lock Revision: when either revision lacks the SafeHandoff capability, the controller stops the old Deployment before starting the new one. Neither provider-nop revision has it.",
+		Pods:           true,
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
+		},
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+`),
+			Settle{},
+			StopAfter{Image: "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1", After: 5 * time.Second},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+`),
+			Settle{},
+		},
+		// No overlaps: provider-nop never ran two revisions at once.
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.4.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
+  version: v0.4.0
+lockConditions:
+- {type: Resolved, status: "True", reason: DependencyResolutionSucceeded}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  currentRevision: provider-nop@v0.4.0
+  conditions:
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.3.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.4.0}
+deployments:
+- name: provider-nop@v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0@sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.4.0
+services:
+- {name: provider-nop, selects: provider-nop@v0.4.0, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+lockRevisions:
+- {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.4.0]}
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "deletes the old runtime and creates the new one at once, so they run together while the old one stops", Differs: []string{"Overlaps"}},
+		},
+	},
 	"UpgradeFunction": {
 		Reason:         "Upgrading a function runs the new revision, and stops the old one once the new one is healthy.",
 		Classification: Keep,
@@ -9092,9 +9173,11 @@ spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
 `),
 			Settle{},
-			// The new runtime never becomes ready, and takes a while to
-			// stop.
+			// The new runtime never becomes ready. Both runtimes take a
+			// while to stop, so the scenario sees an overlap in either
+			// direction.
 			Roll{Image: "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0", Rollout: RolloutCrashlooping},
+			StopAfter{Image: "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1", After: 5 * time.Second},
 			StopAfter{Image: "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0", After: 5 * time.Second},
 			Apply(`
 apiVersion: pkg.crossplane.io/v1
@@ -9104,9 +9187,12 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
 `),
+			AwaitLockRevision{Reason: "Failed"},
 			Settle{},
 		},
-		// No overlaps: provider-nop never ran two revisions at once.
+		// No overlaps: provider-nop never ran two revisions at once. The old
+		// runtime starts twice: when it's installed, and when the package
+		// manager restores it.
 		Want: MustParseState(`
 lock:
 - name: provider-nop@v0.3.1
