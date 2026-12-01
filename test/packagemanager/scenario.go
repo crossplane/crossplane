@@ -143,6 +143,14 @@ type ExpectedFailure struct {
 
 	// Reason the controller set fails, in a sentence.
 	Reason string
+
+	// Differs lists the fields of State, like Packages or LockRevisions,
+	// that the bug makes differ from what the scenario wants. Every other
+	// field must match, so the scenario still catches other regressions
+	// while the bug is open. A step that fails, such as one that waits for
+	// the control plane to settle, fails the scenario without comparing
+	// fields, and counts as the expected failure.
+	Differs []string
 }
 
 // Undecided is part of a scenario's state whose behaviour nobody has decided.
@@ -184,10 +192,12 @@ func (sc Scenario) Run(t *testing.T, f *Fixtures, set ControllerSet, log bool) {
 		t.Fatal(err)
 	}
 
-	failure := sc.run(t, f, set, log)
+	failure, unexpected := sc.run(t, f, set, log)
 
 	xf, expected := sc.ExpectedFailures[set.Name]
 	switch {
+	case unexpected != "":
+		t.Error(unexpected)
 	case !expected && failure != "":
 		t.Error(failure)
 	case expected && failure != "":
@@ -198,8 +208,10 @@ func (sc Scenario) Run(t *testing.T, f *Fixtures, set ControllerSet, log bool) {
 }
 
 // run the scenario against the supplied controller set. It returns why the
-// controller set failed the scenario, or an empty string if it passed.
-func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) string {
+// controller set failed the scenario, or an empty string if it passed. If the
+// controller set is expected to fail, but its state differs in fields the
+// expected failure doesn't list, it returns why as unexpected.
+func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) (failure, unexpected string) {
 	t.Helper()
 
 	v := sc.Version
@@ -219,7 +231,7 @@ func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) s
 	for i, s := range sc.Steps {
 		if err := s.Run(ctx, t, h); err != nil {
 			got, _ := h.Observe(ctx)
-			return fmt.Sprintf("\n%s\n%s package manager: step %d (%T): %v\n\nState:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, i, s, err, toYAML(got), h.Explain(ctx))
+			return fmt.Sprintf("\n%s\n%s package manager: step %d (%T): %v\n\nState:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, i, s, err, toYAML(got), h.Explain(ctx)), ""
 		}
 	}
 
@@ -253,29 +265,39 @@ func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) s
 	d, diverges := sc.Divergences[set.Name]
 	switch {
 	case !diverges:
-		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
-			return fmt.Sprintf("\n%s\n%s package manager: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, diff, toYAML(raw), h.Explain(ctx))
+		diff := cmp.Diff(want, got, cmpopts.EquateEmpty())
+		if diff == "" {
+			break
 		}
+		failure = fmt.Sprintf("\n%s\n%s package manager: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, diff, toYAML(raw), h.Explain(ctx))
+		// An expected failure may say which fields its bug makes
+		// differ. The others must match.
+		if xf, ok := sc.ExpectedFailures[set.Name]; ok && len(xf.Differs) > 0 {
+			if diff := cmp.Diff(want, got, cmpopts.EquateEmpty(), ignoreFields(xf.Differs)); diff != "" {
+				return failure, fmt.Sprintf("\n%s\n%s package manager fails in fields the expected failure (%s: %s) doesn't list: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, xf.Finding, xf.Reason, diff, toYAML(raw), h.Explain(ctx))
+			}
+		}
+		return failure, ""
 	case d.Want != nil:
 		dw := *d.Want
 		for _, u := range sc.Undecided {
 			dw = u.Redact(dw)
 		}
 		if diff := cmp.Diff(dw, got, cmpopts.EquateEmpty()); diff != "" {
-			return fmt.Sprintf("\n%s\n%s package manager (deliberate change: %s): -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx))
+			return fmt.Sprintf("\n%s\n%s package manager (deliberate change: %s): -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx)), ""
 		}
 	default:
 		diff := cmp.Diff(want, got, cmpopts.EquateEmpty())
 		if diff == "" {
-			return fmt.Sprintf("\n%s\n%s package manager no longer diverges (%s). Remove the known divergence.", sc.Reason, set.Name, d.Reason)
+			return fmt.Sprintf("\n%s\n%s package manager no longer diverges (%s). Remove the known divergence.", sc.Reason, set.Name, d.Reason), ""
 		}
 		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty(), ignoreFields(d.Differs)); diff != "" {
-			return fmt.Sprintf("\n%s\n%s package manager diverges in fields the known divergence (%s) doesn't list: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx))
+			return fmt.Sprintf("\n%s\n%s package manager diverges in fields the known divergence (%s) doesn't list: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx)), ""
 		}
 		t.Logf("Known divergence (%s): -want, +got:\n%s\n\nConditions:\n%s", d.Reason, diff, h.Explain(ctx))
 	}
 
-	return ""
+	return "", ""
 }
 
 func (sc Scenario) validate(set ControllerSet) error {
@@ -287,8 +309,11 @@ func (sc Scenario) validate(set ControllerSet) error {
 		if !slices.ContainsFunc(ControllerSets, func(cs ControllerSet) bool { return cs.Name == name }) {
 			return errors.Errorf("an expected failure names unknown controller set %q", name)
 		}
-		if xf.Finding == "" || xf.Reason == "" {
-			return errors.Errorf("the expected failure for the %s package manager needs a finding and a reason", name)
+		if xf.Finding == "" || xf.Reason == "" || len(xf.Differs) == 0 {
+			return errors.Errorf("the expected failure for the %s package manager needs a finding, a reason, and the fields it differs in", name)
+		}
+		if err := stateFields(xf.Differs); err != nil {
+			return errors.Wrap(err, "invalid expected failure")
 		}
 		// A divergence already says how a controller set fails to reach
 		// the scenario's state.
@@ -318,10 +343,8 @@ func (sc Scenario) validate(set ControllerSet) error {
 		if set.Name == CurrentPackageManager && (!diverges || d.Want != nil || len(d.Differs) == 0) {
 			return errors.New("a current bug needs a divergence for the current package manager that lists the fields it differs in, without a Want")
 		}
-		for _, f := range d.Differs {
-			if _, ok := reflect.TypeFor[State]().FieldByName(f); !ok {
-				return errors.Errorf("a divergence lists %q, which isn't a field of State", f)
-			}
+		if err := stateFields(d.Differs); err != nil {
+			return errors.Wrap(err, "invalid divergence")
 		}
 	default:
 		return errors.Errorf("unknown classification %q", sc.Classification)
@@ -724,5 +747,16 @@ type StopAfter struct {
 // Run the step.
 func (s StopAfter) Run(_ context.Context, _ *testing.T, h *Harness) error {
 	h.Kubelet.StopAfter(s.Image, s.After)
+	return nil
+}
+
+// stateFields returns an error if any of the supplied names isn't a field of
+// State.
+func stateFields(names []string) error {
+	for _, n := range names {
+		if _, ok := reflect.TypeFor[State]().FieldByName(n); !ok {
+			return errors.Errorf("%q isn't a field of State", n)
+		}
+	}
 	return nil
 }

@@ -1146,7 +1146,7 @@ grants:
 `))))},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "R1", Reason: "grants a provider the APIs of the providers it depends on, but not read access to its siblings' APIs"},
+			LockRevisionsPackageManager: {Finding: "R1", Reason: "grants a provider the APIs of the providers it depends on, but not read access to its siblings' APIs", Differs: []string{"Grants"}},
 		},
 	},
 	"BreakingUpgradeAwaitsApproval": {
@@ -3157,7 +3157,7 @@ lockRevisions:
 			CurrentPackageManager: {Reason: "the Lock controller only tries the first missing dependency, so the unpullable one blocks the rest", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "decision H-1", Reason: "reports the held back root's Installed reason as Conflict rather than UnpackingPackage, because only the root's own fetch failure counts as unpacking"},
+			LockRevisionsPackageManager: {Finding: "decision H-1", Reason: "reports the held back root's Installed reason as Conflict rather than UnpackingPackage, because only the root's own fetch failure counts as unpacking", Differs: []string{"Packages"}},
 		},
 	},
 	"FamilyProviderLeavesLockMidUpgrade": {
@@ -3683,7 +3683,7 @@ lockRevisions:
 		// currentRevision names the revision for the package's spec once one
 		// exists, even though activating it failed.
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "H5", Reason: "names the running revision as currentRevision, because it ignores failed LockRevisions when it looks for the revision for the package's spec"},
+			LockRevisionsPackageManager: {Finding: "H5", Reason: "names the running revision as currentRevision, because it ignores failed LockRevisions when it looks for the revision for the package's spec", Differs: []string{"Packages"}},
 		},
 	},
 	"ProviderRuntimeWaitsForDeadline": {
@@ -6266,7 +6266,7 @@ lockRevisions:
 			CurrentPackageManager: {Reason: "asks the registry about the installed package again, and reports it unpacking when the registry doesn't serve it", Differs: []string{"Packages"}},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "P1", Reason: "fetches and checks every installed package again whenever it plans, and holds back every change when one fails"},
+			LockRevisionsPackageManager: {Finding: "P1", Reason: "fetches and checks every installed package again whenever it plans, and holds back every change when one fails", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Deployments", "Services", "Secrets", "LockRevisions"}},
 		},
 	},
 	"CrossplaneVersionChangeExcludesInstalledPackage": {
@@ -6385,7 +6385,7 @@ lockRevisions:
 			}),
 		}},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "P1", Reason: "checks every installed package's Crossplane constraint again whenever it plans, and holds back every change when one fails"},
+			LockRevisionsPackageManager: {Finding: "P1", Reason: "checks every installed package's Crossplane constraint again whenever it plans, and holds back every change when one fails", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Deployments", "Services", "Secrets", "LockRevisions"}},
 		},
 	},
 	"AdoptedDuplicateDoesNotBlockChanges": {
@@ -6532,8 +6532,8 @@ lockRevisions:
 		}},
 		// Both runs end with the LockRevision package manager.
 		ExpectedFailures: map[string]ExpectedFailure{
-			CurrentPackageManager:       {Finding: "P1", Reason: "adoption locks both copies, so planning fails for every change"},
-			LockRevisionsPackageManager: {Finding: "P1", Reason: "adoption locks both copies, so planning fails for every change"},
+			CurrentPackageManager:       {Finding: "P1", Reason: "adoption locks both copies, so planning fails for every change", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "LockRevisions"}},
+			LockRevisionsPackageManager: {Finding: "P1", Reason: "adoption locks both copies, so planning fails for every change", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "LockRevisions"}},
 		},
 	},
 	"HeldBackRootStaysHeldWhileAnotherActivates": {
@@ -6678,7 +6678,7 @@ lockRevisions:
 			CurrentPackageManager: {Reason: "installs the second family provider's revision, which can't take control of the APIs, and deletes the old function runtime as soon as the new revision exists", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Deployments", "Services", "Secrets"}},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "P4", Reason: "only knows which roots it held back while it plans, so during activation the held back root reports it's waiting to be planned and the Lock reports resolution succeeded"},
+			LockRevisionsPackageManager: {Finding: "P4", Reason: "only knows which roots it held back while it plans, so during activation the held back root reports it's waiting to be planned and the Lock reports resolution succeeded", Differs: []string{"LockConditions", "Packages"}},
 		},
 	},
 	"RollbackOfManualPackageAwaitsApproval": {
@@ -6770,7 +6770,7 @@ lockRevisions:
 			CurrentPackageManager: {Reason: "deactivates the running revision as soon as the package's spec changes, whatever the activation policy", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments"}},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "P5", Reason: "reuses the earlier LockRevision as approved without checking the package's activation policy"},
+			LockRevisionsPackageManager: {Finding: "P5", Reason: "reuses the earlier LockRevision as approved without checking the package's activation policy", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}},
 		},
 	},
 	"RollbackPastBreakingChangeAwaitsApproval": {
@@ -6921,7 +6921,7 @@ fields:
 `))))},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "P5", Reason: "reuses the earlier LockRevision as approved, and records no schema changes for it, so nothing needs approval"},
+			LockRevisionsPackageManager: {Finding: "P5", Reason: "reuses the earlier LockRevision as approved, and records no schema changes for it, so nothing needs approval", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Fields", "LockRevisions"}},
 		},
 	},
 	"DeletingRootKeepsDependencyVersion": {
@@ -7114,7 +7114,7 @@ secrets:
 `))))},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "P6", Reason: "ignores the deleted root when it looks for a LockRevision to return to, so it reuses the one from before the root was installed and downgrades the dependency"},
+			LockRevisionsPackageManager: {Finding: "P6", Reason: "ignores the deleted root when it looks for a LockRevision to return to, so it reuses the one from before the root was installed and downgrades the dependency", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}},
 		},
 	},
 	"FailedChangeToInstalledDependencyIsHeldBack": {
@@ -7222,7 +7222,7 @@ lockRevisions:
 			CurrentPackageManager: {Reason: "deactivates the running revision as soon as the new one exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments"}},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "P3", Reason: "only holds back roots a user installed, so it plans the same change again and the failed activation repeats"},
+			LockRevisionsPackageManager: {Finding: "P3", Reason: "only holds back roots a user installed, so it plans the same change again and the failed activation repeats", Differs: []string{"LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}},
 		},
 	},
 	"LoadErrorPastDeadlineAborts": {
@@ -7314,7 +7314,7 @@ lockRevisions:
 			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "A1", Reason: "waits without a deadline when it can't load the packages it activates"},
+			LockRevisionsPackageManager: {Finding: "A1", Reason: "waits without a deadline when it can't load the packages it activates", Differs: []string{"LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}},
 		},
 	},
 	"DeletingActivatingLockRevisionRestoresRuntime": {
@@ -7404,7 +7404,7 @@ lockRevisions:
 			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "A1, H5", Reason: "marks a deleted LockRevision it can't load as failed and releases it without restoring the old runtime, and names the running revision as currentRevision"},
+			LockRevisionsPackageManager: {Finding: "A1, H5", Reason: "marks a deleted LockRevision it can't load as failed and releases it without restoring the old runtime, and names the running revision as currentRevision", Differs: []string{"Packages", "Revisions", "Controllers", "Deployments", "Services"}},
 		},
 	},
 	"DeletingIrreversibleActivationKeepsOneActive": {
@@ -7545,7 +7545,7 @@ fields:
 `))))},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "A3", Reason: "rolls the deleted LockRevision forward and supersedes the previous one, then lets the deletion finish, leaving no LockRevision active"},
+			LockRevisionsPackageManager: {Finding: "A3", Reason: "rolls the deleted LockRevision forward and supersedes the previous one, then lets the deletion finish, leaving no LockRevision active", Differs: []string{"Lock", "Packages", "Fields", "LockRevisions"}},
 		},
 	},
 	"DeletingPreviousLockRevisionMidActivation": {
@@ -7634,7 +7634,7 @@ lockRevisions:
 			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "A4", Reason: "lets someone delete the active LockRevision, then treats the missing LockRevision as nothing to restore"},
+			LockRevisionsPackageManager: {Finding: "A4", Reason: "lets someone delete the active LockRevision, then treats the missing LockRevision as nothing to restore", Differs: []string{"Lock", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}},
 		},
 	},
 	"UpgradeAfterDegradedRemovesKeptField": {
@@ -7880,7 +7880,7 @@ lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.4.0+custom]}
 `),
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "R6", Reason: "looks the Service up by the provider's name, and the provider controller clears its selector"},
+			LockRevisionsPackageManager: {Finding: "R6", Reason: "looks the Service up by the provider's name, and the provider controller clears its selector", Differs: []string{"Services"}},
 		},
 	},
 	"ApprovedChangeBuiltOnFailedChange": {
@@ -8016,7 +8016,7 @@ lockRevisions:
 			CurrentPackageManager: {Reason: "deletes the old provider runtime as soon as the new revision exists, and deactivates the running function revision whatever its activation policy", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets"}},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "P8, H5", Reason: "activates the approved LockRevision with the failed change in it, and blames its failure on the function. It also names the provider's running revision as its currentRevision"},
+			LockRevisionsPackageManager: {Finding: "P8, H5", Reason: "activates the approved LockRevision with the failed change in it, and blames its failure on the function. It also names the provider's running revision as its currentRevision", Differs: []string{"Lock", "Packages", "Revisions", "Deployments", "Services", "Secrets", "LockRevisions"}},
 		},
 	},
 	"LeftoverDependencyDoesNotBlockOtherRoots": {
@@ -8196,7 +8196,7 @@ secrets:
 `))))},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "P2, H5", Reason: "plans every package it installed that the active LockRevision doesn't lock, so the leftover provider's unresolvable tag holds back the function. It also names no currentRevision for the held back configuration"},
+			LockRevisionsPackageManager: {Finding: "P2, H5", Reason: "plans every package it installed that the active LockRevision doesn't lock, so the leftover provider's unresolvable tag holds back the function. It also names no currentRevision for the held back configuration", Differs: []string{"Lock", "Packages", "Revisions", "Deployments", "Services", "Secrets", "LockRevisions"}},
 		},
 	},
 	"ExternalRuntimeUpgrade": {
@@ -8268,7 +8268,7 @@ lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.2.1]}
 `),
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "A9", Reason: "waits for the runtime controller to report the new runtime's generation and the old runtime stopped, which an external controller doesn't"},
+			LockRevisionsPackageManager: {Finding: "A9", Reason: "waits for the runtime controller to report the new runtime's generation and the old runtime stopped, which an external controller doesn't", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "LockRevisions"}},
 		},
 	},
 	"FamilyUpgradeLargerThanOneHandOffBatch": {
@@ -8700,7 +8700,7 @@ lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-family-aws@v2.9.0, provider-aws-account@v2.9.0, provider-aws-scheduler@v2.9.0, provider-aws-sfn@v2.9.0, provider-aws-sqs@v2.9.0, provider-aws-swf@v2.9.0, provider-aws-xray@v2.9.0]}
 `),
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "A2", Reason: "applies one deadline to the whole activation, so the second batch of runtimes runs out of time"},
+			LockRevisionsPackageManager: {Finding: "A2", Reason: "applies one deadline to the whole activation, so the second batch of runtimes runs out of time", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "LockRevisions"}},
 		},
 	},
 	"AbortStopsNewRuntimeBeforeRestoringOld": {
@@ -8791,7 +8791,7 @@ lockRevisions:
 			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Overlaps"}},
 		},
 		ExpectedFailures: map[string]ExpectedFailure{
-			LockRevisionsPackageManager: {Finding: "A5, H5", Reason: "starts the old runtime again in the same step it stops the new one, so they run at once while the new one stops. It also names the running revision as currentRevision"},
+			LockRevisionsPackageManager: {Finding: "A5, H5", Reason: "starts the old runtime again in the same step it stops the new one, so they run at once while the new one stops. It also names the running revision as currentRevision", Differs: []string{"Packages", "Overlaps"}},
 		},
 	},
 }
