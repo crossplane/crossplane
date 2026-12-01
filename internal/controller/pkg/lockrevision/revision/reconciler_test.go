@@ -47,6 +47,7 @@ import (
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
 )
 
@@ -59,13 +60,13 @@ const (
 
 var deleted = metav1.NewTime(time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC))
 
-// A writeRecorder records the objects a client updates, and the objects whose
-// status it updates.
+// A writeRecorder records the objects a client updates, and the status it
+// applies, as the object it applies it to.
 type writeRecorder struct {
 	client.Client
 
 	updated       []client.Object
-	statusUpdated []client.Object
+	statusApplied []client.Object
 }
 
 func (r *writeRecorder) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
@@ -84,10 +85,24 @@ type statusRecorder struct {
 	r *writeRecorder
 }
 
-func (s *statusRecorder) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-	o, _ := obj.DeepCopyObject().(client.Object)
-	s.r.statusUpdated = append(s.r.statusUpdated, o)
-	return s.SubResourceWriter.Update(ctx, obj, opts...)
+func (s *statusRecorder) Patch(ctx context.Context, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok {
+		return errors.Errorf("applied status of %T, not an unstructured object", obj)
+	}
+	sc := runtime.NewScheme()
+	if err := v1.AddToScheme(sc); err != nil {
+		return err
+	}
+	o, err := sc.New(u.GroupVersionKind())
+	if err != nil {
+		return err
+	}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, o); err != nil {
+		return err
+	}
+	s.r.statusApplied = append(s.r.statusApplied, o.(client.Object))
+	return s.SubResourceWriter.Patch(ctx, obj, p, opts...)
 }
 
 // NewMockGetObjectsFn returns a MockGetFn that gets the supplied objects by
@@ -158,6 +173,16 @@ func NewMockListLockRevisionsFn(lrs ...v1alpha1.LockRevision) test.MockListFn {
 	}
 }
 
+// A MockImageConfigStore returns the supplied runtime ImageConfig.
+type MockImageConfigStore struct {
+	MockRuntimeConfigFor func(ctx context.Context, image string) (string, *v1beta1.ImageRuntime, error)
+}
+
+// RuntimeConfigFor calls MockRuntimeConfigFor.
+func (m *MockImageConfigStore) RuntimeConfigFor(ctx context.Context, image string) (string, *v1beta1.ImageRuntime, error) {
+	return m.MockRuntimeConfigFor(ctx, image)
+}
+
 func newProviderRevision() v1.PackageRevision { return &v1.ProviderRevision{} }
 
 func newConfigurationRevision() v1.PackageRevision { return &v1.ConfigurationRevision{} }
@@ -168,12 +193,13 @@ func TestReconcile(t *testing.T) {
 		client    *test.MockClient
 		fetcher   Fetcher
 		versioner *verfake.MockVersioner
+		config    ImageConfigStore
 	}
 	type want struct {
 		result        reconcile.Result
 		err           error
 		updated       []client.Object
-		statusUpdated []client.Object
+		statusApplied []client.Object
 	}
 
 	cases := map[string]struct {
@@ -252,19 +278,17 @@ func TestReconcile(t *testing.T) {
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
 						}},
 					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: FetcherFn(func(_ context.Context, _ string, _ ...string) (*content.Package, error) {
 					return nil, errBoom
 				}),
 			},
 			want: want{
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{Name: "rev-1", Annotations: map[string]string{v1alpha1.AnnotationDigest: digest}},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							Package: "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
 								v1.RevisionUnknownHealth().WithMessage("Waiting for a LockRevision to pin the revision to a digest"),
@@ -286,17 +310,15 @@ func TestReconcile(t *testing.T) {
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
 						}},
 					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
 						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							Package: "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
 								v1.RevisionUnhealthy().WithMessage("cannot list LockRevisions: boom"),
@@ -320,20 +342,15 @@ func TestReconcile(t *testing.T) {
 							Package: "NOT A REFERENCE",
 						}},
 					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							Package: "NOT A REFERENCE",
-						}},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
 								v1.RevisionUnhealthy().WithMessage(`cannot parse package reference "NOT A REFERENCE": could not parse reference: NOT A REFERENCE`),
@@ -357,7 +374,7 @@ func TestReconcile(t *testing.T) {
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
 						}},
 					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: FetcherFn(func(_ context.Context, _ string, _ ...string) (*content.Package, error) {
 					return nil, errBoom
@@ -365,15 +382,10 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							Package: "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
 								v1.RevisionUnhealthy().WithMessage("cannot fetch xpkg.example.io/org/provider-a@" + digest + ": boom"),
@@ -471,7 +483,7 @@ func TestReconcile(t *testing.T) {
 			},
 		},
 		"Healthy": {
-			reason: "An active revision whose package was fetched at its digest, satisfies Crossplane's version, and whose objects exist should be healthy. Its status should record what the package declares, and where it came from.",
+			reason: "An active revision whose package was fetched at its digest, satisfies Crossplane's version, and whose objects exist should be healthy. Its status should record what the package declares, and where it came from, and the ImageConfigs that applied to it, including the one that chose its runtime config.",
 			params: params{
 				newRev: newProviderRevision,
 				client: &test.MockClient{
@@ -488,6 +500,8 @@ func TestReconcile(t *testing.T) {
 								PackagePullSecrets: []corev1.LocalObjectReference{{Name: "pull-secret"}},
 							}},
 							Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
+								ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RuntimeHealthy()}},
+								FoundDependencies: 2,
 								AppliedImageConfigRefs: []v1.ImageConfigRef{
 									{Name: "old-rewrite", Reason: v1.ImageConfigReasonRewrite},
 									{Name: "runtime", Reason: v1.ImageConfigReasonRuntime},
@@ -508,7 +522,7 @@ func TestReconcile(t *testing.T) {
 							}},
 						},
 					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: NewFetchFn("xpkg.example.io/org/provider-a@"+digest, &content.Package{
 					Digest:              digest,
@@ -534,20 +548,15 @@ func TestReconcile(t *testing.T) {
 				versioner: &verfake.MockVersioner{
 					MockInConstraints: verfake.NewMockInConstraintsFn(true, nil),
 				},
+				config: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+					return "runtime", &v1beta1.ImageRuntime{ConfigReference: &v1beta1.RuntimeConfigReference{Name: "custom"}}, nil
+				}},
 			},
 			want: want{
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Labels:      map[string]string{"pkg.crossplane.io/provider-family": "family-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState:       v1.PackageRevisionActive,
-							Package:            "xpkg.example.io/org/provider-a:v1.0.0",
-							PackagePullSecrets: []corev1.LocalObjectReference{{Name: "pull-secret"}},
-						}},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RevisionHealthy()}},
 							ResolvedPackage:   "mirror.example.io/org/provider-a:v1.0.0",
@@ -574,7 +583,7 @@ func TestReconcile(t *testing.T) {
 							Package: "xpkg.example.io/org/provider-a@" + digest,
 						}},
 					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: NewFetchFn("xpkg.example.io/org/provider-a@"+digest, &content.Package{
 					Digest:         digest,
@@ -583,12 +592,10 @@ func TestReconcile(t *testing.T) {
 				}),
 			},
 			want: want{
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
 						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							Package: "xpkg.example.io/org/provider-a@" + digest,
-						}},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RevisionHealthy()}},
 							ResolvedPackage:   "xpkg.example.io/org/provider-a@" + digest,
@@ -611,7 +618,7 @@ func TestReconcile(t *testing.T) {
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
 						}},
 					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: NewFetchFn("xpkg.example.io/org/provider-a@"+digest, &content.Package{
 					Digest:         digest,
@@ -622,15 +629,10 @@ func TestReconcile(t *testing.T) {
 				}),
 			},
 			want: want{
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							Package: "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RevisionHealthy()}},
 							ResolvedPackage:   "xpkg.example.io/org/provider-a:v1.0.0",
@@ -653,7 +655,7 @@ func TestReconcile(t *testing.T) {
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
 						}},
 					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: NewFetchFn("xpkg.example.io/org/provider-a@"+digest, &content.Package{
 					Digest:         digest,
@@ -668,15 +670,10 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							Package: "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
 								v1.RevisionUnhealthy().WithMessage("Crossplane v2.0.0 doesn't satisfy the package's constraint >=v3.0.0"),
@@ -701,7 +698,7 @@ func TestReconcile(t *testing.T) {
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
 						}},
 					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: NewFetchFn("xpkg.example.io/org/provider-a@"+digest, &content.Package{
 					Digest:         digest,
@@ -717,15 +714,10 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							Package: "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
 								v1.RevisionUnhealthy().WithMessage("cannot check the package's Crossplane version constraint nonsense: boom"),
@@ -751,7 +743,7 @@ func TestReconcile(t *testing.T) {
 							IgnoreCrossplaneConstraints: new(true),
 						}},
 					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: NewFetchFn("xpkg.example.io/org/provider-a@"+digest, &content.Package{
 					Digest:         digest,
@@ -766,16 +758,10 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							Package:                     "xpkg.example.io/org/provider-a:v1.0.0",
-							IgnoreCrossplaneConstraints: new(true),
-						}},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RevisionHealthy()}},
 							ResolvedPackage:   "xpkg.example.io/org/provider-a:v1.0.0",
@@ -799,7 +785,7 @@ func TestReconcile(t *testing.T) {
 							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
 						}},
 					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: NewFetchFn("xpkg.example.io/org/provider-a@"+digest, &content.Package{
 					Digest:         digest,
@@ -815,16 +801,10 @@ func TestReconcile(t *testing.T) {
 				}),
 			},
 			want: want{
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionInactive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RevisionHealthy()}},
 							ResolvedPackage:   "xpkg.example.io/org/provider-a:v1.0.0",
@@ -874,7 +854,7 @@ func TestReconcile(t *testing.T) {
 							"spec":       map[string]any{"state": "Inactive"},
 						}},
 					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: NewFetchFn("xpkg.example.io/org/provider-a@"+digest, &content.Package{
 					Digest:         digest,
@@ -925,16 +905,10 @@ func TestReconcile(t *testing.T) {
 				}),
 			},
 			want: want{
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
 								v1.RevisionUnhealthy().WithMessage("CustomResourceDefinition missing.example.org doesn't exist; the API unestablished.example.org isn't established; the API active.example.org isn't established; Widget missing doesn't exist"),
@@ -977,7 +951,7 @@ func TestReconcile(t *testing.T) {
 							"metadata":   map[string]any{"name": "a-composition"},
 						}},
 					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: NewFetchFn("xpkg.example.io/org/configuration-a@"+digest, &content.Package{
 					Digest:         digest,
@@ -993,16 +967,10 @@ func TestReconcile(t *testing.T) {
 				}),
 			},
 			want: want{
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ConfigurationRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/configuration-a:v1.0.0",
-						},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ConfigurationRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{v1.RevisionHealthy()}},
 							ResolvedPackage:   "xpkg.example.io/org/configuration-a:v1.0.0",
@@ -1040,7 +1008,7 @@ func TestReconcile(t *testing.T) {
 							}},
 						},
 					),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: NewFetchFn("xpkg.example.io/org/configuration-a@"+digest, &content.Package{
 					Digest:         digest,
@@ -1060,16 +1028,10 @@ func TestReconcile(t *testing.T) {
 				}),
 			},
 			want: want{
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ConfigurationRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/configuration-a:v1.0.0",
-						},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ConfigurationRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
 								v1.RevisionUnhealthy().WithMessage("the API nops.example.org isn't established"),
@@ -1101,7 +1063,7 @@ func TestReconcile(t *testing.T) {
 							}},
 						})(ctx, key, obj)
 					},
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
 				fetcher: NewFetchFn("xpkg.example.io/org/provider-a@"+digest, &content.Package{
 					Digest:         digest,
@@ -1118,16 +1080,10 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
-						},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							DesiredState: v1.PackageRevisionActive,
-							Package:      "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
 								v1.RevisionUnhealthy().WithMessage("cannot check the objects the package installs: cannot get CustomResourceDefinition things.example.org: boom"),
@@ -1151,17 +1107,15 @@ func TestReconcile(t *testing.T) {
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
 						}},
 					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(errBoom),
+					MockStatusPatch: test.NewMockSubResourcePatchFn(errBoom),
 				},
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				statusUpdated: []client.Object{
+				statusApplied: []client.Object{
 					&v1.ProviderRevision{
+						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
 						ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
-						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
-							Package: "xpkg.example.io/org/provider-a:v1.0.0",
-						}},
 						Status: v1.ProviderRevisionStatus{PackageRevisionStatus: v1.PackageRevisionStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
 								v1.RevisionUnknownHealth().WithMessage("Waiting for a LockRevision to pin the revision to a digest"),
@@ -1184,7 +1138,11 @@ func TestReconcile(t *testing.T) {
 			if tc.params.client.MockList == nil {
 				tc.params.client.MockList = NewMockListLockRevisionsFn(pinned)
 			}
-			r := NewReconciler(c, tc.params.fetcher, tc.params.newRev, WithVersioner(tc.params.versioner))
+			config := tc.params.config
+			if config == nil {
+				config = NopImageConfigStore{}
+			}
+			r := NewReconciler(c, tc.params.fetcher, tc.params.newRev, WithVersioner(tc.params.versioner), WithImageConfigStore(config))
 
 			got, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "rev-1"}})
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
@@ -1196,8 +1154,8 @@ func TestReconcile(t *testing.T) {
 			if diff := cmp.Diff(tc.want.updated, c.updated, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nr.Reconcile(...): -want updated, +got updated:\n%s", tc.reason, diff)
 			}
-			if diff := cmp.Diff(tc.want.statusUpdated, c.statusUpdated, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("\n%s\nr.Reconcile(...): -want status updated, +got status updated:\n%s", tc.reason, diff)
+			if diff := cmp.Diff(tc.want.statusApplied, c.statusApplied, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nr.Reconcile(...): -want status applied, +got status applied:\n%s", tc.reason, diff)
 			}
 		})
 	}

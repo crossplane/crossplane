@@ -33,9 +33,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/conditions"
@@ -46,6 +48,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
@@ -300,7 +303,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			err = errors.Wrap(err, "cannot stop runtime")
 			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 			r.record.Event(rev, event.Warning(reasonStop, err))
-			_ = UpdateStatus(ctx, r.client, rev)
+			_ = ApplyStatus(ctx, r.client, rev)
 			return reconcile.Result{}, err
 		}
 		if !stopped {
@@ -308,20 +311,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// right away. Until they're gone the runtime's health is
 			// whatever it was.
 			log.Debug("Waiting for runtime to stop")
-			if err := UpdateStatus(ctx, r.client, rev); err != nil {
+			if err := ApplyStatus(ctx, r.client, rev); err != nil {
 				return reconcile.Result{}, err
 			}
 			return reconcile.Result{RequeueAfter: podWait}, nil
 		}
 		status.MarkConditions(v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"))
-		return reconcile.Result{}, UpdateStatus(ctx, r.client, rev)
+		return reconcile.Result{}, ApplyStatus(ctx, r.client, rev)
 	}
 
 	if err != nil {
 		err = errors.Wrap(err, "cannot get runtime config")
 		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = UpdateStatus(ctx, r.client, rev)
+		_ = ApplyStatus(ctx, r.client, rev)
 		return reconcile.Result{}, err
 	}
 
@@ -330,7 +333,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if rev.GetPackageRevisionStatus().ResolvedPackage == "" {
 		log.Debug("Waiting for the revision controller to resolve the package")
 		status.MarkConditions(v1.RuntimeUnknownHealth().WithMessage("Waiting for the revision to resolve its package"))
-		return reconcile.Result{}, UpdateStatus(ctx, r.client, rev)
+		return reconcile.Result{}, ApplyStatus(ctx, r.client, rev)
 	}
 
 	lrs := &v1alpha1.LockRevisionList{}
@@ -338,7 +341,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		err = errors.Wrap(err, "cannot list LockRevisions")
 		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = UpdateStatus(ctx, r.client, rev)
+		_ = ApplyStatus(ctx, r.client, rev)
 		return reconcile.Result{}, err
 	}
 
@@ -349,7 +352,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if digest == "" {
 		log.Debug("Waiting for a LockRevision to pin the revision to a digest")
 		status.MarkConditions(v1.RuntimeUnknownHealth().WithMessage("Waiting for a LockRevision to pin the revision to a digest"))
-		return reconcile.Result{}, UpdateStatus(ctx, r.client, rev)
+		return reconcile.Result{}, ApplyStatus(ctx, r.client, rev)
 	}
 
 	img, err := Image(rev, digest)
@@ -357,7 +360,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		err = errors.Wrap(err, "cannot determine runtime image")
 		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = UpdateStatus(ctx, r.client, rev)
+		_ = ApplyStatus(ctx, r.client, rev)
 		return reconcile.Result{}, err
 	}
 
@@ -368,7 +371,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		err = errors.Wrap(err, "cannot get Crossplane's ServiceAccount")
 		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = UpdateStatus(ctx, r.client, rev)
+		_ = ApplyStatus(ctx, r.client, rev)
 		return reconcile.Result{}, err
 	}
 	pullSecrets, err := ImageConfigPullSecrets(ctx, r.client, rev)
@@ -376,7 +379,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		err = errors.Wrap(err, "cannot get the pull secret ImageConfig sets")
 		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = UpdateStatus(ctx, r.client, rev)
+		_ = ApplyStatus(ctx, r.client, rev)
 		return reconcile.Result{}, err
 	}
 
@@ -391,7 +394,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			err = errors.Wrap(err, "cannot determine whether runtime awaits activation")
 			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 			r.record.Event(rev, event.Warning(reasonRun, err))
-			_ = UpdateStatus(ctx, r.client, rev)
+			_ = ApplyStatus(ctx, r.client, rev)
 			return reconcile.Result{}, err
 		}
 		d = deployment.ProviderDeployment(rev, rc, r.namespace, sa.Name, img, pullSecrets, awaiting)
@@ -403,7 +406,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			err = errors.Wrap(err, "cannot apply function Service")
 			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 			r.record.Event(rev, event.Warning(reasonRun, err))
-			_ = UpdateStatus(ctx, r.client, rev)
+			_ = ApplyStatus(ctx, r.client, rev)
 			return reconcile.Result{}, err
 		}
 		owner := []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(rev, rev.GetObjectKind().GroupVersionKind()))}
@@ -413,7 +416,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			err = errors.Wrap(err, "cannot generate function TLS certificates")
 			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 			r.record.Event(rev, event.Warning(reasonRun, err))
-			_ = UpdateStatus(ctx, r.client, rev)
+			_ = ApplyStatus(ctx, r.client, rev)
 			return reconcile.Result{}, err
 		}
 		SetEndpoint(rev, svc)
@@ -427,7 +430,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			err = errors.Wrap(err, "cannot apply runtime ServiceAccount")
 			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 			r.record.Event(rev, event.Warning(reasonRun, err))
-			_ = UpdateStatus(ctx, r.client, rev)
+			_ = ApplyStatus(ctx, r.client, rev)
 			return reconcile.Result{}, err
 		}
 	}
@@ -436,7 +439,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		err = errors.Wrap(err, "cannot apply runtime Deployment")
 		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = UpdateStatus(ctx, r.client, rev)
+		_ = ApplyStatus(ctx, r.client, rev)
 		return reconcile.Result{}, err
 	}
 
@@ -444,10 +447,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	switch {
 	case available && awaiting:
 		status.MarkConditions(v1.RuntimeHealthy(), v1.RuntimeAwaitingActivation().WithMessage("Package runtime is scaled to zero; awaiting the first ManagedResourceDefinition to be activated"))
-		return reconcile.Result{}, UpdateStatus(ctx, r.client, rev)
+		return reconcile.Result{}, ApplyStatus(ctx, r.client, rev)
 	case available:
 		status.MarkConditions(v1.RuntimeHealthy(), v1.RuntimeActive())
-		return reconcile.Result{}, UpdateStatus(ctx, r.client, rev)
+		return reconcile.Result{}, ApplyStatus(ctx, r.client, rev)
 	}
 
 	// A provider that can hand off safely reports ready only once it takes
@@ -458,7 +461,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		err = errors.Wrap(err, "cannot determine whether runtime is on standby")
 		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = UpdateStatus(ctx, r.client, rev)
+		_ = ApplyStatus(ctx, r.client, rev)
 		return reconcile.Result{}, err
 	}
 	if standby {
@@ -470,7 +473,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// Watching the Deployment tells us when it becomes available, but not
 	// when its pods start, so we check on it again.
 	log.Debug("Waiting for runtime to become available", "standby", standby)
-	if err := UpdateStatus(ctx, r.client, rev); err != nil {
+	if err := ApplyStatus(ctx, r.client, rev); err != nil {
 		return reconcile.Result{}, err
 	}
 	return reconcile.Result{RequeueAfter: podWait}, nil
@@ -498,20 +501,13 @@ func ConfigName(ctx context.Context, cs ImageConfigStore, ref *v1.RuntimeConfigR
 	return ic.ConfigReference.Name, cfg, nil
 }
 
-// DeploymentRuntimeConfig returns the DeploymentRuntimeConfig a revision's runtime uses,
-// and records the ImageConfig that chose it, if any, in the revision's status.
+// DeploymentRuntimeConfig returns the DeploymentRuntimeConfig a revision's
+// runtime uses. The revision controller records the ImageConfig that chose
+// it, if any.
 func DeploymentRuntimeConfig(ctx context.Context, c client.Reader, cs ImageConfigStore, rev v1.PackageRevisionWithRuntime) (*v1beta1.DeploymentRuntimeConfig, error) {
-	st := rev.GetPackageRevisionStatus()
-	name, cfg, err := ConfigName(ctx, cs, rev.GetPackageRevisionRuntimeSpec().RuntimeConfigReference, st.ResolvedPackage)
+	name, _, err := ConfigName(ctx, cs, rev.GetPackageRevisionRuntimeSpec().RuntimeConfigReference, rev.GetPackageRevisionStatus().ResolvedPackage)
 	if err != nil {
 		return nil, err
-	}
-	// Update the runtime ImageConfig in place, so neither this controller
-	// nor the revision controller reorders the other's.
-	if cfg != "" {
-		st.SetAppliedImageConfigRefs(v1.ImageConfigRef{Name: cfg, Reason: v1.ImageConfigReasonRuntime})
-	} else {
-		st.ClearAppliedImageConfigRef(v1.ImageConfigReasonRuntime)
 	}
 	rc := &v1beta1.DeploymentRuntimeConfig{}
 	return rc, errors.Wrapf(c.Get(ctx, types.NamespacedName{Name: name}, rc), "cannot get DeploymentRuntimeConfig %s", name)
@@ -740,7 +736,43 @@ func ApplyServiceAccount(ctx context.Context, c client.Client, rev v1.PackageRev
 	return errors.Wrap(c.Update(ctx, want, client.FieldOwner(FieldOwner)), "cannot update ServiceAccount")
 }
 
-// UpdateStatus updates a revision's status.
-func UpdateStatus(ctx context.Context, c client.Client, rev v1.PackageRevisionWithRuntime) error {
-	return errors.Wrap(resource.IgnoreNotFound(c.Status().Update(ctx, rev)), "cannot update package revision status")
+// runtimeStatus is the part of a package revision's status the runtime
+// controller owns. The revision controller owns the rest.
+type runtimeStatus struct {
+	xpv2.ConditionedStatus          `json:",inline"`
+	v1.PackageRevisionRuntimeStatus `json:",inline"`
+
+	// Endpoint of a function revision's runtime.
+	Endpoint string `json:"endpoint,omitempty"`
+}
+
+// ApplyStatus applies the parts of a revision's status the runtime controller
+// owns: its RuntimeHealthy and RuntimeActive conditions, the names of its TLS
+// Secrets, and a function revision's endpoint. The revision controller applies
+// the rest of its status, so each field has one writer.
+func ApplyStatus(ctx context.Context, c client.Client, rev v1.PackageRevisionWithRuntime) error {
+	gvk, err := apiutil.GVKForObject(rev, c.Scheme())
+	if err != nil {
+		return errors.Wrap(err, "cannot determine the kind of package revision")
+	}
+	s := runtimeStatus{PackageRevisionRuntimeStatus: *rev.GetPackageRevisionRuntimeStatus()}
+	for _, t := range []xpv2.ConditionType{v1.TypeRuntimeHealthy, v1.TypeRuntimeActive} {
+		if cd := rev.GetCondition(t); cd.Reason != "" {
+			s.Conditions = append(s.Conditions, cd)
+		}
+	}
+	if fr, ok := rev.(*v1.FunctionRevision); ok {
+		s.Endpoint = fr.Status.Endpoint
+	}
+	st, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&s)
+	if err != nil {
+		return errors.Wrap(err, "cannot read runtime status")
+	}
+	u := &unstructured.Unstructured{Object: map[string]any{"status": st}}
+	u.SetGroupVersionKind(gvk)
+	u.SetName(rev.GetName())
+
+	//nolint:staticcheck // Applying with client.Apply needs typed apply configurations, which Crossplane's APIs don't have.
+	err = c.Status().Patch(ctx, u, client.Apply, client.FieldOwner(FieldOwner), client.ForceOwnership)
+	return errors.Wrap(resource.IgnoreNotFound(err), "cannot apply package revision status")
 }

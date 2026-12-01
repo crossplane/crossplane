@@ -172,12 +172,33 @@ func (c *cluster) client(w *writes) *test.MockClient {
 			w.Deleted = append(w.Deleted, obj.DeepCopyObject().(client.Object))
 			return c.deleteErr
 		},
-		MockStatusUpdate: func(_ context.Context, obj client.Object, _ ...client.SubResourceUpdateOption) error {
-			w.Status = obj.DeepCopyObject().(client.Object)
+		MockStatusPatch: func(_ context.Context, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+			u, ok := obj.(*unstructured.Unstructured)
+			if !ok {
+				return errors.Errorf("applied status of %T, not an unstructured object", obj)
+			}
+			o, err := scheme.New(u.GroupVersionKind())
+			if err != nil {
+				return err
+			}
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, o); err != nil {
+				return err
+			}
+			w.Status = o.(client.Object)
 			return c.statusErr
 		},
+		MockScheme: func() *runtime.Scheme { return scheme },
 	}
 }
+
+// scheme knows Crossplane's package types.
+var scheme = func() *runtime.Scheme {
+	s := runtime.NewScheme()
+	if err := v1.AddToScheme(s); err != nil {
+		panic(err)
+	}
+	return s
+}()
 
 // record a created or updated object.
 func (w *writes) record(obj client.Object) {
@@ -300,6 +321,32 @@ func functionRevision(mods ...revisionModifier) *v1.FunctionRevision {
 		withPackage("xpkg.example.io/org/function-a:v1.0.0"),
 		withResolvedPackage("xpkg.example.io/org/function-a:v1.0.0"),
 	}, mods...) {
+		m(r)
+	}
+	return r
+}
+
+// providerStatus returns the parts of revision rev-1 of provider-a the runtime
+// controller applies: its kind, its name, and the supplied status.
+func providerStatus(mods ...revisionModifier) *v1.ProviderRevision {
+	r := &v1.ProviderRevision{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
+		ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
+	}
+	for _, m := range mods {
+		m(r)
+	}
+	return r
+}
+
+// functionStatus returns the parts of revision rev-1 of function-a the runtime
+// controller applies: its kind, its name, and the supplied status.
+func functionStatus(mods ...revisionModifier) *v1.FunctionRevision {
+	r := &v1.FunctionRevision{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "FunctionRevision"},
+		ObjectMeta: metav1.ObjectMeta{Name: "rev-1"},
+	}
+	for _, m := range mods {
 		m(r)
 	}
 	return r
@@ -485,9 +532,7 @@ func TestReconcile(t *testing.T) {
 					ServiceAccount: "rev-1",
 				},
 				ServiceAccount: providerSA,
-				Status: providerRevision(
-					withResolvedPackage("mirror.example.io/org/provider-a:v1.0.0"),
-					withImageConfigRefs(v1.ImageConfigRef{Name: "rewrite-ic", Reason: v1.ImageConfigReasonRewrite}),
+				Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
 				),
@@ -535,9 +580,7 @@ func TestReconcile(t *testing.T) {
 						}},
 					},
 				},
-				Status: providerRevision(
-					withRuntimeConfig("default"),
-					withImageConfigRefs(v1.ImageConfigRef{Name: "runtime-ic", Reason: v1.ImageConfigReasonRuntime}),
+				Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
 				),
@@ -554,7 +597,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerRevision(
+				writes: writes{Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot get runtime config: cannot look up the runtime ImageConfig for xpkg.example.io/org/provider-a:v1.0.0: boom")),
 				)},
@@ -568,7 +611,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerRevision(
+				writes: writes{Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage(`cannot get runtime config: cannot get DeploymentRuntimeConfig default:  "default" not found`)),
 				)},
@@ -580,8 +623,7 @@ func TestReconcile(t *testing.T) {
 				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{objects: []client.Object{providerRevision(withResolvedPackage("")), defaultConfig, core, pinned}},
 			},
-			want: want{writes: writes{Status: providerRevision(
-				withResolvedPackage(""),
+			want: want{writes: writes{Status: providerStatus(
 				providerTLS,
 				withConditions(v1.RuntimeUnknownHealth().WithMessage("Waiting for the revision to resolve its package")),
 			)}},
@@ -596,8 +638,7 @@ func TestReconcile(t *testing.T) {
 					core,
 				}},
 			},
-			want: want{writes: writes{Status: providerRevision(
-				withDigest(digest),
+			want: want{writes: writes{Status: providerStatus(
 				providerTLS,
 				withConditions(v1.RuntimeUnknownHealth().WithMessage("Waiting for a LockRevision to pin the revision to a digest")),
 			)}},
@@ -610,7 +651,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerRevision(
+				writes: writes{Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot list LockRevisions: boom")),
 				)},
@@ -641,10 +682,8 @@ func TestReconcile(t *testing.T) {
 					ServiceAccount: "rev-1",
 				},
 				ServiceAccount: providerSA,
-				Status: providerRevision(
+				Status: providerStatus(
 
-					withPackage("xpkg.example.io/org/provider-a@"+digest),
-					withResolvedPackage("xpkg.example.io/org/provider-a@"+digest),
 					providerTLS,
 					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
 				),
@@ -658,8 +697,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerRevision(
-					withPackage("not a reference"),
+				writes: writes{Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage(`cannot determine runtime image: cannot parse the revision's package: cannot parse package reference "not a reference": could not parse reference: not a reference`)),
 				)},
@@ -690,11 +728,7 @@ func TestReconcile(t *testing.T) {
 					ServiceAccount: "rev-1",
 				},
 				ServiceAccount: providerSA,
-				Status: providerRevision(
-					func(r v1.PackageRevisionWithRuntime) {
-						r.GetPackageRevisionRuntimeSpec().TLSServerSecretName = new("custom-server")
-						r.GetPackageRevisionRuntimeSpec().TLSClientSecretName = new("custom-client")
-					},
+				Status: providerStatus(
 					withTLSSecretNames(new("custom-server"), new("custom-client")),
 					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
 				),
@@ -716,7 +750,7 @@ func TestReconcile(t *testing.T) {
 						ServiceAccount: "rev-1",
 					},
 					ServiceAccount: providerSA,
-					Status: providerRevision(
+					Status: providerStatus(
 						providerTLS,
 						withConditions(v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: Deployment does not have minimum availability.")),
 					),
@@ -744,7 +778,7 @@ func TestReconcile(t *testing.T) {
 						ServiceAccount: "rev-1",
 					},
 					ServiceAccount: providerSA,
-					Status: providerRevision(
+					Status: providerStatus(
 						providerTLS,
 						withConditions(v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: ")),
 					),
@@ -767,7 +801,7 @@ func TestReconcile(t *testing.T) {
 						ServiceAccount: "rev-1",
 					},
 					ServiceAccount: providerSA,
-					Status: providerRevision(
+					Status: providerStatus(
 						providerTLS,
 						withConditions(v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 has no Available condition yet")),
 					),
@@ -794,8 +828,7 @@ func TestReconcile(t *testing.T) {
 						ServiceAccount: "rev-1",
 					},
 					ServiceAccount: providerSA,
-					Status: providerRevision(
-						withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff),
+					Status: providerStatus(
 						providerTLS,
 						withConditions(v1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over")),
 					),
@@ -822,8 +855,7 @@ func TestReconcile(t *testing.T) {
 						ServiceAccount: "rev-1",
 					},
 					ServiceAccount: providerSA,
-					Status: providerRevision(
-						withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff),
+					Status: providerStatus(
 						providerTLS,
 						withConditions(v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: Deployment does not have minimum availability.")),
 					),
@@ -850,8 +882,7 @@ func TestReconcile(t *testing.T) {
 						ServiceAccount: "rev-1",
 					},
 					ServiceAccount: providerSA,
-					Status: providerRevision(
-						withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff),
+					Status: providerStatus(
 						providerTLS,
 						withConditions(v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: Deployment does not have minimum availability.")),
 					),
@@ -882,8 +913,7 @@ func TestReconcile(t *testing.T) {
 						ServiceAccount: "rev-1",
 					},
 					ServiceAccount: providerSA,
-					Status: providerRevision(
-						withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff),
+					Status: providerStatus(
 						providerTLS,
 						withConditions(v1.RuntimeUnhealthy().WithMessage("Deployment rev-1 is unavailable: Deployment does not have minimum availability.")),
 					),
@@ -910,8 +940,7 @@ func TestReconcile(t *testing.T) {
 						ServiceAccount: "rev-1",
 					},
 					ServiceAccount: providerSA,
-					Status: providerRevision(
-						withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff),
+					Status: providerStatus(
 						providerTLS,
 						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot determine whether runtime is on standby: cannot list runtime pods: boom")),
 					),
@@ -935,8 +964,7 @@ func TestReconcile(t *testing.T) {
 					ServiceAccount: "rev-1",
 				},
 				ServiceAccount: providerSA,
-				Status: providerRevision(
-					withCapabilities(pkgmetav1.ProviderCapabilitySafeStart),
+				Status: providerStatus(
 					providerTLS,
 					withConditions(
 						v1.RuntimeHealthy(),
@@ -962,8 +990,7 @@ func TestReconcile(t *testing.T) {
 					ServiceAccount: "rev-1",
 				},
 				ServiceAccount: providerSA,
-				Status: providerRevision(
-					withCapabilities(pkgmetav1.ProviderCapabilitySafeStart),
+				Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
 				),
@@ -992,8 +1019,7 @@ func TestReconcile(t *testing.T) {
 					ServiceAccount: "rev-1",
 				},
 				ServiceAccount: providerSA,
-				Status: providerRevision(
-					withCapabilities(pkgmetav1.ProviderCapabilitySafeStart),
+				Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
 				),
@@ -1010,8 +1036,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerRevision(
-					withCapabilities(pkgmetav1.ProviderCapabilitySafeStart),
+				writes: writes{Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot determine whether runtime awaits activation: cannot list ManagedResourceDefinitions: boom")),
 				)},
@@ -1028,7 +1053,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerRevision(
+				writes: writes{Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot get Crossplane's ServiceAccount: boom")),
 				)},
@@ -1070,8 +1095,7 @@ func TestReconcile(t *testing.T) {
 					ObjectMeta:       metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: controlledBy("ProviderRevision")},
 					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "core-pull"}},
 				},
-				Status: providerRevision(
-					withImageConfigRefs(v1.ImageConfigRef{Name: "pull-ic", Reason: v1.ImageConfigReasonSetPullSecret}),
+				Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
 				),
@@ -1093,8 +1117,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerRevision(
-					withImageConfigRefs(v1.ImageConfigRef{Name: "pull-ic", Reason: v1.ImageConfigReasonSetPullSecret}),
+				writes: writes{Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot get the pull secret ImageConfig sets: cannot get ImageConfig pull-ic: boom")),
 				)},
@@ -1126,8 +1149,7 @@ func TestReconcile(t *testing.T) {
 					Replicas:       new(int32(1)),
 					ServiceAccount: "users-sa",
 				},
-				Status: providerRevision(
-					withRuntimeConfig("custom"),
+				Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
 				),
@@ -1175,7 +1197,7 @@ func TestReconcile(t *testing.T) {
 					},
 					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "added-by-someone"}, {Name: "core-pull"}},
 				},
-				Status: providerRevision(
+				Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
 				),
@@ -1191,7 +1213,7 @@ func TestReconcile(t *testing.T) {
 				err: cmpopts.AnyError,
 				writes: writes{
 					ServiceAccount: providerSA,
-					Status: providerRevision(
+					Status: providerStatus(
 						providerTLS,
 						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot apply runtime ServiceAccount: cannot create ServiceAccount: boom")),
 					),
@@ -1214,7 +1236,7 @@ func TestReconcile(t *testing.T) {
 						ServiceAccount: "rev-1",
 					},
 					ServiceAccount: providerSA,
-					Status: providerRevision(
+					Status: providerStatus(
 						providerTLS,
 						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot apply runtime Deployment: boom")),
 					),
@@ -1255,7 +1277,7 @@ func TestReconcile(t *testing.T) {
 					TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
 					ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: controlledBy("FunctionRevision")},
 				},
-				Status: functionRevision(
+				Status: functionStatus(
 					withTLSSecretNames(new("rev-1-tls-server"), nil),
 					withEndpoint("dns:///rev-1.crossplane-system:9443"),
 					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
@@ -1272,7 +1294,7 @@ func TestReconcile(t *testing.T) {
 				err: cmpopts.AnyError,
 				writes: writes{
 					Services: []*corev1.Service{deployment.FunctionService(functionRevision(), defaultConfig, namespace)},
-					Status: functionRevision(
+					Status: functionStatus(
 						withTLSSecretNames(new("rev-1-tls-server"), nil),
 						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot apply function Service: boom")),
 					),
@@ -1289,7 +1311,7 @@ func TestReconcile(t *testing.T) {
 				err: cmpopts.AnyError,
 				writes: writes{
 					Services: []*corev1.Service{deployment.FunctionService(functionRevision(), defaultConfig, namespace)},
-					Status: functionRevision(
+					Status: functionStatus(
 						withTLSSecretNames(new("rev-1-tls-server"), nil),
 						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot generate function TLS certificates: cannot load or generate certificate signer: cannot get TLS secret: crossplane-root-ca: boom")),
 					),
@@ -1305,8 +1327,7 @@ func TestReconcile(t *testing.T) {
 					pods:    []corev1.Pod{providerPod("rev-2", corev1.PodRunning, 1, running)},
 				},
 			},
-			want: want{writes: writes{Status: providerRevision(
-				withDesiredState(v1.PackageRevisionInactive),
+			want: want{writes: writes{Status: providerStatus(
 				providerTLS,
 				withConditions(v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped")),
 			)}},
@@ -1325,8 +1346,7 @@ func TestReconcile(t *testing.T) {
 				result: reconcile.Result{RequeueAfter: podWait},
 				writes: writes{
 					Deleted: []client.Object{controlledDeployment("ProviderRevision")},
-					Status: providerRevision(
-						withDesiredState(v1.PackageRevisionInactive),
+					Status: providerStatus(
 						providerTLS,
 					),
 				},
@@ -1343,8 +1363,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				result: reconcile.Result{RequeueAfter: podWait},
-				writes: writes{Status: providerRevision(
-					withDesiredState(v1.PackageRevisionInactive),
+				writes: writes{Status: providerStatus(
 					providerTLS,
 				)},
 			},
@@ -1359,8 +1378,7 @@ func TestReconcile(t *testing.T) {
 					&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1"}},
 				}},
 			},
-			want: want{writes: writes{Status: providerRevision(
-				withDesiredState(v1.PackageRevisionInactive),
+			want: want{writes: writes{Status: providerStatus(
 				providerTLS,
 				withConditions(v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped")),
 			)}},
@@ -1378,9 +1396,7 @@ func TestReconcile(t *testing.T) {
 				result: reconcile.Result{RequeueAfter: podWait},
 				writes: writes{
 					Deleted: []client.Object{controlledDeployment("ProviderRevision")},
-					Status: providerRevision(
-						withDesiredState(v1.PackageRevisionInactive),
-						withRuntimeConfig("gone"),
+					Status: providerStatus(
 						providerTLS,
 					),
 				},
@@ -1404,8 +1420,7 @@ func TestReconcile(t *testing.T) {
 						&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: controlledBy("FunctionRevision")}},
 						&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1-tls-server", OwnerReferences: controlledBy("FunctionRevision")}},
 					},
-					Status: functionRevision(
-						withDesiredState(v1.PackageRevisionInactive),
+					Status: functionStatus(
 						withTLSSecretNames(new("rev-1-tls-server"), nil),
 					),
 				},
@@ -1422,8 +1437,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerRevision(
-					withDesiredState(v1.PackageRevisionInactive),
+				writes: writes{Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot stop runtime: cannot get Deployment rev-1: boom")),
 				)},
@@ -1442,8 +1456,7 @@ func TestReconcile(t *testing.T) {
 				err: cmpopts.AnyError,
 				writes: writes{
 					Deleted: []client.Object{controlledDeployment("ProviderRevision")},
-					Status: providerRevision(
-						withDesiredState(v1.PackageRevisionInactive),
+					Status: providerStatus(
 						providerTLS,
 						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot stop runtime: cannot delete Deployment rev-1: boom")),
 					),
@@ -1461,8 +1474,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerRevision(
-					withDesiredState(v1.PackageRevisionInactive),
+				writes: writes{Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot stop runtime: cannot list runtime pods: boom")),
 				)},
@@ -1476,8 +1488,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerRevision(
-					withDesiredState(v1.PackageRevisionInactive),
+				writes: writes{Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped")),
 				)},
