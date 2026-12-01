@@ -8702,6 +8702,97 @@ lockRevisions:
 			LockRevisionsPackageManager: {Finding: "A2", Reason: "applies one deadline to the whole activation, so the second batch of runtimes runs out of time"},
 		},
 	},
+	"AbortStopsNewRuntimeBeforeRestoringOld": {
+		Reason:         "Aborting an upgrade stops the new runtime before it starts the old one again, so two copies of a provider never run at once.",
+		Classification: CurrentBug,
+		Evidence:       "Activating a Lock Revision: when either revision lacks the SafeHandoff capability, the controller stops the old Deployment before starting the new one. Aborting restores the old runtimes. Review finding A5.",
+		Pods:           true,
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
+		},
+		// Shorter than the time the control plane must stay unchanged to
+		// settle, so the scenario settles after the deadline.
+		ActivationDeadline: 8 * time.Second,
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+`),
+			Settle{},
+			// The new runtime never becomes ready, and takes a while to
+			// stop.
+			Roll{Image: "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0", Rollout: RolloutCrashlooping},
+			StopAfter{Image: "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0", After: 5 * time.Second},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+`),
+			Settle{},
+		},
+		// No overlaps: provider-nop never ran two revisions at once.
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.3.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
+  version: v0.3.1
+lockConditions:
+- {type: Resolved, status: "False", reason: DependencyResolutionFailed}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  currentRevision: provider-nop@v0.4.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "False", reason: ActivationFailed}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.3.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Inactive
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.1}
+deployments:
+- name: provider-nop@v0.3.1
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.3.1
+services:
+- {name: provider-nop, selects: provider-nop@v0.3.1, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+lockRevisions:
+- {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.3.1]}
+- {desiredState: Active, active: "False", reason: Failed, locks: [provider-nop@v0.4.0]}
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Overlaps"}},
+		},
+		ExpectedFailures: map[string]ExpectedFailure{
+			LockRevisionsPackageManager: {Finding: "A5, H5", Reason: "starts the old runtime again in the same step it stops the new one, so they run at once while the new one stops. It also names the running revision as currentRevision"},
+		},
+	},
 }
 
 // redact returns a function that redacts the undecided part of a state by
