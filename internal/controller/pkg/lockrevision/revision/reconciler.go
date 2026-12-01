@@ -70,6 +70,12 @@ const (
 	// FieldOwner is the field manager the revision controller applies a
 	// revision's status with.
 	FieldOwner = "pkg.crossplane.io/lock-revision-health"
+
+	// How often to check on the objects an active revision installs while
+	// some are missing. We don't watch every object a package installs, or
+	// the CRDs MRDs and XRDs generate, so nothing tells us when they
+	// exist and are established.
+	missingWait = 10 * time.Second
 )
 
 // Event reasons.
@@ -175,7 +181,7 @@ func NewReconciler(c client.Client, f Fetcher, newRev func() v1.PackageRevision,
 }
 
 // Reconcile a package revision.
-func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) { //nolint:gocognit // Reconcilers are complex.
 	log := r.log.WithValues("request", req)
 	log.Debug("Reconciling")
 
@@ -295,7 +301,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 		if len(missing) > 0 {
 			status.MarkConditions(v1.RevisionUnhealthy().WithMessage(strings.Join(missing, "; ")))
-			return reconcile.Result{}, ApplyStatus(ctx, r.client, rev)
+			if err := ApplyStatus(ctx, r.client, rev); err != nil {
+				return reconcile.Result{}, err
+			}
+			return reconcile.Result{RequeueAfter: missingWait}, nil
 		}
 	}
 

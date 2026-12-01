@@ -815,7 +815,7 @@ func TestReconcile(t *testing.T) {
 			},
 		},
 		"ObjectsMissing": {
-			reason: "An active revision is unhealthy while objects it installs don't exist, or define APIs that aren't established. This includes objects of kinds the scheme doesn't know. Webhook configurations are renamed, so they're not checked. Nor is the API of an inactive MRD.",
+			reason: "An active revision is unhealthy while objects it installs don't exist, or define APIs that aren't established, and checks them again soon. This includes objects of kinds the scheme doesn't know. Webhook configurations are renamed, so they're not checked. Nor is the API of an inactive MRD.",
 			params: params{
 				newRev: newProviderRevision,
 				client: &test.MockClient{
@@ -905,6 +905,7 @@ func TestReconcile(t *testing.T) {
 				}),
 			},
 			want: want{
+				result: reconcile.Result{RequeueAfter: missingWait},
 				statusApplied: []client.Object{
 					&v1.ProviderRevision{
 						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
@@ -1028,6 +1029,7 @@ func TestReconcile(t *testing.T) {
 				}),
 			},
 			want: want{
+				result: reconcile.Result{RequeueAfter: missingWait},
 				statusApplied: []client.Object{
 					&v1.ConfigurationRevision{
 						TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ConfigurationRevision"},
