@@ -383,8 +383,9 @@ then:
 
 Planning treats these schema changes as breaking:
 
-* Removing a field.
-* Changing a field's type.
+* Removing a field, including from a map's values, or no longer preserving
+  unknown fields.
+* Changing a field's type, including turning an object into a map.
 * Removing a version.
 * Changing the storage version.
 

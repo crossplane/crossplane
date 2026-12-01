@@ -72,6 +72,16 @@ func TestStages(t *testing.T) {
 			args:   args{stage: Promote, old: "v2.yaml", new: "v3.yaml"},
 			want:   "promote-v2-v3.yaml",
 		},
+		"ExpandMapsAndUnknownFields": {
+			reason: "Expanding adds the fields a map's values gain, and starts preserving unknown fields. It doesn't turn an object into a map.",
+			args:   args{stage: Expand, old: "map-v1.yaml", new: "map-v2.yaml"},
+			want:   "expand-map-v1-v2.yaml",
+		},
+		"PromoteMapsAndUnknownFields": {
+			reason: "Promoting keeps the fields a map's values lose, and keeps preserving unknown fields. An object that becomes a map takes its new type.",
+			args:   args{stage: Promote, old: "map-v1.yaml", new: "map-v2.yaml"},
+			want:   "promote-map-v1-v2.yaml",
+		},
 		"PromoteXRD": {
 			reason: "An XRD marks its storage version as referenceable.",
 			args:   args{stage: Promote, old: "xrd-v1.yaml", new: "xrd-v2.yaml"},
@@ -128,6 +138,18 @@ func TestDiff(t *testing.T) {
 				{Type: v1alpha1.SchemaFieldTypeChanged, API: api, Version: "v1beta1", Field: "spec.a"},
 			},
 		},
+		"MapsAndUnknownFields": {
+			reason: "Diff reports fields a map's values gain and lose, an object becoming a map as a type change, and starting or stopping preserving unknown fields as adding or removing them.",
+			old:    "map-v1.yaml",
+			new:    "map-v2.yaml",
+			want: []v1alpha1.SchemaChange{
+				{Type: v1alpha1.SchemaFieldRemoved, API: api, Version: "v1alpha1", Field: "spec.config.*"},
+				{Type: v1alpha1.SchemaFieldAdded, API: api, Version: "v1alpha1", Field: "spec.extra.*"},
+				{Type: v1alpha1.SchemaFieldAdded, API: api, Version: "v1alpha1", Field: "spec.labels.*.added"},
+				{Type: v1alpha1.SchemaFieldRemoved, API: api, Version: "v1alpha1", Field: "spec.labels.*.old"},
+				{Type: v1alpha1.SchemaFieldTypeChanged, API: api, Version: "v1alpha1", Field: "spec.settings"},
+			},
+		},
 		"NewAPI": {
 			reason: "An API that didn't exist is added.",
 			new:    "v1.yaml",
@@ -167,6 +189,12 @@ func TestContracts(t *testing.T) {
 			reason: "A change that removes a version contracts.",
 			old:    "v2.yaml",
 			new:    "v3.yaml",
+			want:   true,
+		},
+		"StopsPreservingUnknownFields": {
+			reason: "A change that stops preserving unknown fields, or removes a field from a map's values, contracts.",
+			old:    "map-v1.yaml",
+			new:    "map-v2.yaml",
 			want:   true,
 		},
 		"OnlyAdds": {

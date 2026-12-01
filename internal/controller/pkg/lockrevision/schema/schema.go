@@ -157,12 +157,16 @@ func Contracts(old, nu *unstructured.Unstructured) bool {
 	return !reflect.DeepEqual(Promote(old, nu).Object, nu.Object)
 }
 
-// addFields returns the old schema with every property the new schema adds.
+// addFields returns the old schema with every property the new schema adds. A
+// schema that starts preserving unknown fields adds them all.
 func addFields(old, nu map[string]any) map[string]any {
-	if old == nil || nu == nil {
+	if old == nil || nu == nil || changesType(old, nu) {
 		return old
 	}
 	out := maps.Clone(old)
+	if p, _ := nu[keyPreserveUnknownFields].(bool); p {
+		out[keyPreserveUnknownFields] = true
+	}
 	op, _ := old["properties"].(map[string]any)
 	np, _ := nu["properties"].(map[string]any)
 	if np != nil {
@@ -182,21 +186,27 @@ func addFields(old, nu map[string]any) map[string]any {
 		}
 		out["properties"] = props
 	}
-	if oi, ok := old["items"].(map[string]any); ok {
-		if ni, ok := nu["items"].(map[string]any); ok {
-			out["items"] = addFields(oi, ni)
+	for _, k := range []string{"items", "additionalProperties"} {
+		if oi, ok := old[k].(map[string]any); ok {
+			if ni, ok := nu[k].(map[string]any); ok {
+				out[k] = addFields(oi, ni)
+			}
 		}
 	}
 	return out
 }
 
 // keepFields returns the new schema with every property the old schema has
-// that the new one removes.
+// that the new one removes. A schema that stops preserving unknown fields keeps
+// preserving them.
 func keepFields(nu, old map[string]any) map[string]any {
-	if nu == nil || old == nil {
+	if nu == nil || old == nil || changesType(old, nu) {
 		return nu
 	}
 	out := maps.Clone(nu)
+	if p, _ := old[keyPreserveUnknownFields].(bool); p {
+		out[keyPreserveUnknownFields] = true
+	}
 	np, _ := nu["properties"].(map[string]any)
 	op, _ := old["properties"].(map[string]any)
 	if op != nil {
@@ -216,9 +226,11 @@ func keepFields(nu, old map[string]any) map[string]any {
 		}
 		out["properties"] = props
 	}
-	if ni, ok := nu["items"].(map[string]any); ok {
-		if oi, ok := old["items"].(map[string]any); ok {
-			out["items"] = keepFields(ni, oi)
+	for _, k := range []string{"items", "additionalProperties"} {
+		if ni, ok := nu[k].(map[string]any); ok {
+			if oi, ok := old[k].(map[string]any); ok {
+				out[k] = keepFields(ni, oi)
+			}
 		}
 	}
 	return out
@@ -267,11 +279,16 @@ func Diff(api string, old, nu *unstructured.Unstructured) []v1alpha1.SchemaChang
 	return out
 }
 
+// keyPreserveUnknownFields is the schema keyword that keeps fields a schema
+// doesn't define, rather than pruning them.
+const keyPreserveUnknownFields = "x-kubernetes-preserve-unknown-fields"
+
 // validation returns the parts of a schema node that validate it: everything
-// but its description, its children, and its type.
+// but its description, its children, its type, and whether it keeps unknown
+// fields.
 func validation(s map[string]any) map[string]any {
 	out := maps.Clone(s)
-	for _, k := range []string{"description", "properties", "items", "type", "additionalProperties"} {
+	for _, k := range []string{"description", "properties", "items", "type", "additionalProperties", keyPreserveUnknownFields} {
 		delete(out, k)
 	}
 	return out
@@ -281,13 +298,33 @@ func diffSchema(api, version, path string, old, nu map[string]any) []v1alpha1.Sc
 	if old == nil || nu == nil {
 		return nil
 	}
+	change := func(t v1alpha1.SchemaChangeType, field string) v1alpha1.SchemaChange {
+		return v1alpha1.SchemaChange{Type: t, API: api, Version: version, Field: field}
+	}
+
+	if changesType(old, nu) {
+		return []v1alpha1.SchemaChange{change(v1alpha1.SchemaFieldTypeChanged, path)}
+	}
+
 	var out []v1alpha1.SchemaChange
-	if old["type"] != nu["type"] {
-		return []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaFieldTypeChanged, API: api, Version: version, Field: path}}
-	}
 	if !equal(validation(old), validation(nu)) {
-		out = append(out, v1alpha1.SchemaChange{Type: v1alpha1.SchemaValidationChanged, API: api, Version: version, Field: path})
+		out = append(out, change(v1alpha1.SchemaValidationChanged, path))
 	}
+
+	// The API server prunes the fields a schema doesn't define unless it
+	// preserves them, so no longer preserving them removes them.
+	unknown := strings.TrimPrefix(path+".*", ".")
+	oKeep, _ := old[keyPreserveUnknownFields].(bool)
+	nKeep, _ := nu[keyPreserveUnknownFields].(bool)
+	switch {
+	case oKeep && !nKeep:
+		out = append(out, change(v1alpha1.SchemaFieldRemoved, unknown))
+	case !oKeep && nKeep:
+		out = append(out, change(v1alpha1.SchemaFieldAdded, unknown))
+	}
+	oa, _ := old["additionalProperties"].(map[string]any)
+	na, _ := nu["additionalProperties"].(map[string]any)
+	out = append(out, diffSchema(api, version, unknown, oa, na)...)
 
 	op, _ := old["properties"].(map[string]any)
 	np, _ := nu["properties"].(map[string]any)
@@ -295,7 +332,7 @@ func diffSchema(api, version, path string, old, nu map[string]any) []v1alpha1.Sc
 		child := strings.TrimPrefix(path+"."+k, ".")
 		nv, ok := np[k]
 		if !ok {
-			out = append(out, v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldRemoved, API: api, Version: version, Field: child})
+			out = append(out, change(v1alpha1.SchemaFieldRemoved, child))
 			continue
 		}
 		om, _ := op[k].(map[string]any)
@@ -304,7 +341,7 @@ func diffSchema(api, version, path string, old, nu map[string]any) []v1alpha1.Sc
 	}
 	for _, k := range slices.Sorted(maps.Keys(np)) {
 		if _, ok := op[k]; !ok {
-			out = append(out, v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: api, Version: version, Field: strings.TrimPrefix(path+"."+k, ".")})
+			out = append(out, change(v1alpha1.SchemaFieldAdded, strings.TrimPrefix(path+"."+k, ".")))
 		}
 	}
 
@@ -312,6 +349,15 @@ func diffSchema(api, version, path string, old, nu map[string]any) []v1alpha1.Sc
 	ni, _ := nu["items"].(map[string]any)
 	out = append(out, diffSchema(api, version, path+"[*]", oi, ni)...)
 	return out
+}
+
+// changesType returns true if a schema node's type changes. A map's values
+// have a schema, under additionalProperties, so an object that becomes a map,
+// or stops being one, changes its type too.
+func changesType(old, nu map[string]any) bool {
+	_, oMap := old["additionalProperties"].(map[string]any)
+	_, nMap := nu["additionalProperties"].(map[string]any)
+	return old["type"] != nu["type"] || oMap != nMap
 }
 
 // equal compares two JSON values, ignoring the difference between number
