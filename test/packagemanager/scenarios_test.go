@@ -1409,6 +1409,7 @@ metadata:
 spec:
   package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
 `),
+			AwaitLockRevision{Reason: "Degraded"},
 			Settle{},
 		},
 		Want: MustParseState(`
@@ -3713,6 +3714,7 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
 `),
+			AwaitLockRevision{Reason: "Failed"},
 			Settle{},
 		},
 		Want: MustParseState(`
@@ -7814,6 +7816,7 @@ metadata:
 spec:
   package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
 `),
+			AwaitLockRevision{Reason: "Degraded"},
 			Settle{},
 			// v0.3.1 has the same schema as v0.3.0.
 			Apply(`
@@ -8192,6 +8195,7 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
 `),
+			AwaitLockRevision{Reason: "Failed"},
 			Settle{},
 			Fail{Repository: "xpkg.upbound.io/crossplane-contrib/provider-nop", Status: http.StatusForbidden},
 			Apply(`
