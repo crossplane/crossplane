@@ -1080,6 +1080,99 @@ lockRevisions:
 			CurrentPackageManager: {Reason: "replaces the schema and the runtime at once", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Fields"}},
 		},
 	},
+	"ApprovedBreakingUpgradeWaitsForDeadline": {
+		Reason:         "An approved upgrade that removes a field keeps waiting for a runtime that reports its rollout failed until the activation deadline, rather than rolling forward at once.",
+		Classification: CurrentBug,
+		Evidence:       "Activating a Lock Revision: if a changed runtime isn't ready by a deadline, the controller aborts the LockRevision, or rolls it forward if it can't abort. Review finding H1: no scenario showed the deadline being honoured.",
+		Registry: map[string]string{
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0",
+		},
+		Fields: []string{
+			"nopresources.nop.crossplane.io/v1alpha1/spec.providerRef",
+			"nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies",
+			"nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type",
+		},
+		// Long enough that the scenario settles well before the deadline.
+		ActivationDeadline: 2 * time.Minute,
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+`),
+			Settle{},
+			// The new runtime's Deployment reports ProgressDeadlineExceeded
+			// at once. That's the Deployment's deadline, not activation's.
+			Roll{Image: "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0", Rollout: RolloutNeverReady},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+  annotations:
+    pkg.crossplane.io/approve-breaking-changes: v0.3.0
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+`),
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.2.1
+lockConditions:
+- {type: Resolved, status: "True", reason: DependencyResolutionSucceeded}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  currentRevision: provider-nop@v0.3.0
+  conditions:
+  - {type: Healthy, status: "False", reason: UnhealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.3.0
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "False", reason: UnhealthyPackageRevision}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.0}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.0}
+deployments:
+- name: provider-nop@v0.3.0
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0@sha256:37f3300ebfa7c0b5efae15008e2ff05d94fdc3bdbd1ebc43d33cd0f488fa257f
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.3.0
+services:
+- {name: provider-nop, selects: provider-nop@v0.3.0, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+fields:
+- nopresources.nop.crossplane.io/v1alpha1/spec.providerRef
+- nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies
+lockRevisions:
+- {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.2.1]}
+- {desiredState: Active, active: "False", reason: Activating, phase: HandOff, locks: [provider-nop@v0.3.0]}
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "replaces the schema and the runtime at once", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Fields"}},
+		},
+	},
 	"RollbackReusesLockRevision": {
 		Reason:         "Returning a package to the version it ran before returns to the earlier LockRevision, without resolving its tag again.",
 		Classification: DeliberateChange,
@@ -3069,6 +3162,136 @@ lockRevisions:
 		// exists, even though activating it failed.
 		ExpectedFailures: map[string]ExpectedFailure{
 			LockRevisionsPackageManager: {Finding: "H5", Reason: "names the running revision as currentRevision, because it ignores failed LockRevisions when it looks for the revision for the package's spec"},
+		},
+	},
+	"ProviderRuntimeWaitsForDeadline": {
+		Reason:         "An upgraded provider whose new runtime reports its rollout failed keeps activating until the activation deadline, rather than aborting at once.",
+		Classification: DeliberateChange,
+		Evidence:       "Activating a Lock Revision: if a changed runtime isn't ready by a deadline, the controller aborts the LockRevision. Review finding H1: no scenario showed the deadline being honoured.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
+		},
+		// Long enough that the scenario settles well before the deadline.
+		ActivationDeadline: 2 * time.Minute,
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+`),
+			Settle{},
+			// The new runtime's Deployment reports ProgressDeadlineExceeded
+			// at once. That's the Deployment's deadline, not activation's.
+			Roll{Image: "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0", Rollout: RolloutNeverReady},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+`),
+			Settle{},
+		},
+		// Neither revision declares SafeHandoff, so the old runtime has
+		// stopped. The webhook configuration is one of the objects activation
+		// applies after the handoff, so the old revision still controls it.
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.3.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
+  version: v0.3.1
+lockConditions:
+- {type: Resolved, status: "True", reason: DependencyResolutionSucceeded}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  currentRevision: provider-nop@v0.4.0
+  conditions:
+  - {type: Healthy, status: "False", reason: UnhealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.3.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "False", reason: UnhealthyPackageRevision}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.1}
+deployments:
+- name: provider-nop@v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0@sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.4.0
+services:
+- {name: provider-nop, selects: provider-nop@v0.4.0, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+lockRevisions:
+- {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.3.1]}
+- {desiredState: Active, active: "False", reason: Activating, phase: HandOff, locks: [provider-nop@v0.4.0]}
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "has no activation to wait for. It records the new revision in the Lock and moves every object to it at once", Want: new(RevisionControlsProviderRuntime(TagImages(MustParseState(`
+lock:
+- name: provider-nop@v0.4.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
+  version: v0.4.0
+lockConditions:
+- {type: Resolved, status: "True", reason: DependencyResolutionSucceeded}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  currentRevision: provider-nop@v0.4.0
+  conditions:
+  - {type: Healthy, status: "False", reason: UnhealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.3.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "False", reason: UnhealthyPackageRevision}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.4.0}
+deployments:
+- name: provider-nop@v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0@sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.4.0
+services:
+- {name: provider-nop, selects: provider-nop@v0.4.0, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+`))))},
 		},
 	},
 	"UpgradeThatCannotApplyKeepsRunningRevision": {
