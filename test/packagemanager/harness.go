@@ -174,8 +174,7 @@ type Config struct {
 
 	// PackageRuntime runs package runtimes. Defaults to
 	// PackageRuntimeDeployment. PackageRuntimeExternal runs a stand-in for
-	// the external controller, which reports every active revision's
-	// runtime healthy.
+	// the external controller.
 	PackageRuntime pkgcontroller.PackageRuntime
 
 	// RBAC runs the RBAC manager's role controller, and observes the APIs it
