@@ -216,8 +216,16 @@ func (r *Reconciler) safeHandoff(ctx context.Context, from, to v1.PackageRevisio
 // runtime controller creates the Service, and owns everything but its
 // selector.
 func (r *Reconciler) selectRevision(ctx context.Context, pkg, rev string) error {
+	p := &v1.Provider{}
+	if err := r.client.Get(ctx, types.NamespacedName{Name: pkg}, p); err != nil {
+		return errors.Wrapf(err, "cannot get Provider %s", pkg)
+	}
+	want, err := runtime.ProviderService(ctx, r.client, r.config, r.apply.Namespace(), p)
+	if err != nil {
+		return errors.Wrapf(err, "cannot determine the Service of %s", pkg)
+	}
 	svc := &corev1.Service{}
-	if err := r.client.Get(ctx, types.NamespacedName{Namespace: r.apply.Namespace(), Name: pkg}, svc); err != nil {
+	if err := r.client.Get(ctx, types.NamespacedName{Namespace: want.GetNamespace(), Name: want.GetName()}, svc); err != nil {
 		// The runtime controller may not have created it yet.
 		return errors.Wrapf(err, "cannot get the Service of %s", pkg)
 	}
@@ -227,7 +235,7 @@ func (r *Reconciler) selectRevision(ctx context.Context, pkg, rev string) error 
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Service",
-		"metadata":   map[string]any{"namespace": r.apply.Namespace(), "name": pkg},
+		"metadata":   map[string]any{"namespace": svc.GetNamespace(), "name": svc.GetName()},
 		"spec":       map[string]any{"selector": map[string]any{v1.LabelRevision: rev}},
 	}}
 	//nolint:staticcheck // See Applier.Apply.

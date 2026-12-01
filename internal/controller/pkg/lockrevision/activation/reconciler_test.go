@@ -464,6 +464,33 @@ func newScheme() *runtime.Scheme {
 // newClient returns a fake API server that stores the supplied objects, and a
 // client of it that the supplied functions intercept.
 func newClient(fns interceptor.Funcs, objs ...client.Object) (client.WithWatch, client.Client) {
+	// Activation finds a provider's Service by building it from the
+	// provider and its runtime config. Every Service a test supplies
+	// belongs to a provider that uses the default runtime config.
+	providers := map[string]bool{}
+	configured := false
+	for _, o := range objs {
+		switch o.(type) {
+		case *v1.Provider:
+			providers[o.GetName()] = true
+		case *v1beta1.DeploymentRuntimeConfig:
+			configured = configured || o.GetName() == "default"
+		}
+	}
+	for _, o := range objs {
+		if _, ok := o.(*corev1.Service); !ok {
+			continue
+		}
+		if !providers[o.GetName()] {
+			objs = append(objs, provider(o.GetName()))
+			providers[o.GetName()] = true
+		}
+		if !configured {
+			objs = append(objs, runtimeConfig("default", nil))
+			configured = true
+		}
+	}
+
 	server := fake.NewClientBuilder().
 		WithScheme(newScheme()).
 		WithObjects(objs...).

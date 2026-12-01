@@ -42,6 +42,22 @@ const (
 	reasonRunShared event.Reason = "RunSharedRuntime"
 )
 
+// ProviderService returns the Service that fronts the webhooks of a provider's
+// runtime, which every revision of the provider shares. The runtime config the
+// provider's runtime uses, which an ImageConfig may choose, configures it, and
+// may name it.
+func ProviderService(ctx context.Context, c client.Reader, cs ImageConfigStore, namespace string, p *v1.Provider) (*corev1.Service, error) {
+	name, _, err := ConfigName(ctx, cs, p.Spec.RuntimeConfigReference, p.Status.ResolvedPackage)
+	if err != nil {
+		return nil, err
+	}
+	rc := &v1beta1.DeploymentRuntimeConfig{}
+	if err := c.Get(ctx, types.NamespacedName{Name: name}, rc); err != nil {
+		return nil, errors.Wrapf(err, "cannot get DeploymentRuntimeConfig %s", name)
+	}
+	return deployment.ProviderPackageService(p, rc, namespace), nil
+}
+
 // A ProviderReconcilerOption configures a ProviderReconciler.
 type ProviderReconcilerOption func(*ProviderReconciler)
 
@@ -143,24 +159,14 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 		return reconcile.Result{}, nil
 	}
 
-	// Use the runtime config the provider's runtime uses, which an
-	// ImageConfig may override.
-	name, _, err := ConfigName(ctx, r.config, p.Spec.RuntimeConfigReference, p.Status.ResolvedPackage)
-	if err != nil {
-		err = errors.Wrap(err, "cannot determine runtime config")
-		r.record.Event(p, event.Warning(reasonRunShared, err))
-		return reconcile.Result{}, err
-	}
-	rc := &v1beta1.DeploymentRuntimeConfig{}
-	if err := r.client.Get(ctx, types.NamespacedName{Name: name}, rc); err != nil {
-		err = errors.Wrapf(err, "cannot get DeploymentRuntimeConfig %s", name)
-		r.record.Event(p, event.Warning(reasonRunShared, err))
-		return reconcile.Result{}, err
-	}
-
 	// The Service has no selector. Activation points it at the revision
 	// that serves, with its own field manager.
-	svc := deployment.ProviderPackageService(p, rc, r.namespace)
+	svc, err := ProviderService(ctx, r.client, r.config, r.namespace, p)
+	if err != nil {
+		err = errors.Wrap(err, "cannot build provider Service")
+		r.record.Event(p, event.Warning(reasonRunShared, err))
+		return reconcile.Result{}, err
+	}
 	if err := r.apply.Apply(ctx, svc); err != nil {
 		err = errors.Wrap(err, "cannot apply provider Service")
 		r.record.Event(p, event.Warning(reasonRunShared, err))

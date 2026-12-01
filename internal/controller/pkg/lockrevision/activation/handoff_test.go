@@ -361,6 +361,8 @@ func TestHandOff(t *testing.T) {
 			args: args{
 				objects: []client.Object{
 					providerRevision("provider-a-2", v1.PackageRevisionInactive, validated(), runtimeStopped()),
+					provider("provider-a"),
+					runtimeConfig("default", nil),
 				},
 				changes: []*change{{key: plan.KeyOf(providerA2), to: providerA2}},
 			},
@@ -464,6 +466,8 @@ func TestHandOverAll(t *testing.T) {
 			args: args{
 				objects: []client.Object{
 					providerRevision("provider-a-2", v1.PackageRevisionInactive),
+					provider("provider-a"),
+					runtimeConfig("default", nil),
 				},
 				changes: []*change{
 					{key: plan.KeyOf(providerA2), toRev: providerRevision("provider-a-2", v1.PackageRevisionInactive)},
@@ -782,6 +786,28 @@ func TestSelectRevision(t *testing.T) {
 			},
 			want: want{selectors: map[string]map[string]string{"provider-a": selecting("provider-a-2")}},
 		},
+		"RuntimeConfigNamesService": {
+			reason: "We should point the Service the provider's runtime config names at the supplied revision.",
+			args: args{
+				objects: []client.Object{
+					func() *v1.Provider {
+						p := provider("provider-a")
+						p.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "custom"}
+						return p
+					}(),
+					&v1beta1.DeploymentRuntimeConfig{
+						ObjectMeta: metav1.ObjectMeta{Name: "custom"},
+						Spec: v1beta1.DeploymentRuntimeConfigSpec{ServiceTemplate: &v1beta1.ServiceTemplate{
+							Metadata: &v1beta1.ObjectMeta{Name: new("webhooks")},
+						}},
+					},
+					service("webhooks", selecting("provider-a-1")),
+				},
+				pkg: "provider-a",
+				rev: "provider-a-2",
+			},
+			want: want{selectors: map[string]map[string]string{"webhooks": selecting("provider-a-2")}},
+		},
 		"SelectsOnlyRevision": {
 			reason: "The Service should select only the revision's pods.",
 			args: args{
@@ -806,8 +832,9 @@ func TestSelectRevision(t *testing.T) {
 		"NoService": {
 			reason: "We should return an error if the runtime controller hasn't created the Service yet.",
 			args: args{
-				pkg: "provider-a",
-				rev: "provider-a-2",
+				objects: []client.Object{provider("provider-a"), runtimeConfig("default", nil)},
+				pkg:     "provider-a",
+				rev:     "provider-a-2",
 			},
 			want: want{err: errors.Wrap(errors.New(`services "provider-a" not found`), "cannot get the Service of provider-a")},
 		},

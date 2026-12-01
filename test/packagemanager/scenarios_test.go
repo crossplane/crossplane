@@ -8390,54 +8390,6 @@ secrets:
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.4.0+custom]}
 `),
-		ExpectedFailures: map[string][]ExpectedFailure{
-			LockRevisionsPackageManager: {{Finding: "R6", Reason: "looks the Service up by the provider's name, and the provider controller clears its selector", Got: new(MustParseState(`
-lock:
-- name: provider-nop@v0.4.0+custom
-  apiVersion: pkg.crossplane.io/v1
-  kind: Provider
-  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
-  version: v0.4.0
-lockConditions:
-- {type: Resolved, status: "True", reason: DependencyResolutionSucceeded}
-packages:
-- kind: Provider
-  name: provider-nop
-  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
-  currentRevision: provider-nop@v0.4.0+custom
-  conditions:
-  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
-  - {type: Installed, status: "True", reason: ActivePackageRevision}
-revisions:
-- kind: ProviderRevision
-  name: provider-nop@v0.3.1+custom
-  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
-  desiredState: Inactive
-- kind: ProviderRevision
-  name: provider-nop@v0.4.0+custom
-  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
-  desiredState: Active
-  conditions:
-  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
-  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
-controllers:
-- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0+custom}
-- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0+custom}
-- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.4.0+custom}
-deployments:
-- name: provider-nop@v0.4.0+custom
-  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0@sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331
-  replicas: 1
-  controller: ProviderRevision/provider-nop@v0.4.0+custom
-services:
-- {name: nop-webhooks, controller: Provider/provider-nop}
-secrets:
-- {name: provider-nop-tls-client, controller: Provider/provider-nop}
-- {name: provider-nop-tls-server, controller: Provider/provider-nop}
-lockRevisions:
-- {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.4.0+custom]}
-`))}},
-		},
 	},
 	"ApprovedChangeBuiltOnFailedChange": {
 		Reason:         "When a change that needs no approval fails after someone approves a change planned on top of it, the approved change activates without the failed one, and the failure is blamed on the change that failed.",
