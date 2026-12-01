@@ -38,6 +38,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xcrd"
 
+	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
 	"github.com/crossplane/crossplane/v2/internal/ssa"
@@ -57,12 +58,31 @@ type Applier struct {
 	namespace string
 }
 
+// An Option configures an Applier.
+type Option func(a *Applier)
+
+// WithManagedFieldsUpgrader takes over the fields of existing objects with the
+// supplied upgrader. By default the Applier takes them over for FieldOwner.
+func WithManagedFieldsUpgrader(u ssa.ManagedFieldsUpgrader) Option {
+	return func(a *Applier) {
+		a.upgrader = u
+	}
+}
+
 // Namespace returns the namespace package runtimes run in.
 func (a *Applier) Namespace() string { return a.namespace }
 
-// New returns an Applier.
-func New(c client.Client, namespace string) *Applier {
-	return &Applier{client: c, upgrader: ssa.NewPatchingManagedFieldsUpgrader(c, ssa.ExactMatch(FieldOwner)), namespace: namespace}
+// New returns an Applier that runs package runtimes in the supplied namespace.
+func New(c client.Client, namespace string, o ...Option) *Applier {
+	a := &Applier{
+		client:    c,
+		upgrader:  ssa.NewPatchingManagedFieldsUpgrader(c, ssa.ExactMatch(FieldOwner)),
+		namespace: namespace,
+	}
+	for _, fn := range o {
+		fn(a)
+	}
+	return a
 }
 
 // Desired returns the object a revision should apply: the supplied object,
@@ -178,13 +198,25 @@ func encodeCA(ca []byte) string {
 	return strings.Trim(string(b), `"`)
 }
 
+// Get the live copy of an object. It reads kinds the client's scheme knows as
+// their Go types, which the client caches, and other kinds as unstructured
+// objects, which it reads from the API server.
+func Get(ctx context.Context, c client.Client, o *unstructured.Unstructured) (client.Object, error) {
+	var live client.Object = &unstructured.Unstructured{}
+	if obj, err := c.Scheme().New(o.GroupVersionKind()); err == nil {
+		if co, ok := obj.(client.Object); ok {
+			live = co
+		}
+	}
+	live.GetObjectKind().SetGroupVersionKind(o.GroupVersionKind())
+	return live, c.Get(ctx, types.NamespacedName{Namespace: o.GetNamespace(), Name: o.GetName()}, live)
+}
+
 // Apply an object with server-side apply. It first takes over fields an
 // earlier controller wrote with client-side apply or updates, so applying
 // can remove them.
 func (a *Applier) Apply(ctx context.Context, o *unstructured.Unstructured) error {
-	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(o.GroupVersionKind())
-	err := a.client.Get(ctx, types.NamespacedName{Namespace: o.GetNamespace(), Name: o.GetName()}, live)
+	live, err := Get(ctx, a.client, o)
 	if resource.IgnoreNotFound(err) != nil {
 		return errors.Wrapf(err, "cannot get %s %s", o.GetKind(), o.GetName())
 	}
@@ -199,7 +231,7 @@ func (a *Applier) Apply(ctx context.Context, o *unstructured.Unstructured) error
 	desired := o.DeepCopy()
 	desired.SetResourceVersion("")
 	desired.SetManagedFields(nil)
-	//nolint:staticcheck // client.Apply with unstructured objects is how this repo applies today.
+	//nolint:staticcheck // Applying with client.Apply needs typed apply configurations, which Crossplane's APIs don't have.
 	return errors.Wrapf(a.client.Patch(ctx, desired, client.Apply, client.FieldOwner(FieldOwner), client.ForceOwnership), "cannot apply %s %s", o.GetKind(), o.GetName())
 }
 
@@ -237,16 +269,20 @@ func (a *Applier) DryRun(ctx context.Context, o *unstructured.Unstructured) erro
 func (a *Applier) Ready(ctx context.Context, o *unstructured.Unstructured) (bool, string, error) {
 	gk := o.GroupVersionKind().GroupKind()
 	if gk == content.MRD {
-		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(o.GroupVersionKind())
-		if err := a.client.Get(ctx, types.NamespacedName{Name: o.GetName()}, live); err != nil {
+		mrd := &extv1alpha1.ManagedResourceDefinition{}
+		if err := a.client.Get(ctx, types.NamespacedName{Name: o.GetName()}, mrd); err != nil {
 			return false, "", errors.Wrapf(err, "cannot get ManagedResourceDefinition %s", o.GetName())
 		}
-		if s, _, _ := unstructured.NestedString(live.Object, "spec", "state"); s != "Active" {
+		if !mrd.Spec.State.IsActive() {
 			return true, "", nil
 		}
 		// Render the CRD from the MRD as it is, with the state the
 		// activation policy controller gave it.
+		live, err := content.ToUnstructured(mrd)
+		if err != nil {
+			return false, "", errors.Wrapf(err, "cannot read ManagedResourceDefinition %s", o.GetName())
+		}
+		live.SetGroupVersionKind(o.GroupVersionKind())
 		o = live
 	}
 

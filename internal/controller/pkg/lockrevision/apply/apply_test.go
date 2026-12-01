@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
@@ -35,6 +36,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 
+	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
 	"github.com/crossplane/crossplane/v2/internal/ssa"
@@ -231,7 +233,7 @@ func TestDesired(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			in := tc.args.o.DeepCopy()
-			a := &Applier{client: tc.params.client, namespace: namespace}
+			a := New(tc.params.client, namespace)
 
 			got, err := a.Desired(context.Background(), tc.args.o, providerRevision("provider-nop-abc"), provider("provider-nop"))
 			if diff := cmp.Diff(tc.want.err, err, test.EquateErrors()); diff != "" {
@@ -485,16 +487,73 @@ func TestApply(t *testing.T) {
 					got.opts.ApplyOptions(opts)
 					return tc.args.patch
 				},
+				MockScheme: runtime.NewScheme,
 			}
 			u := &MockUpgrader{MockUpgrade: func(_ context.Context, obj client.Object) error {
 				got.upgraded = obj.DeepCopyObject().(client.Object)
 				return tc.args.upgrade
 			}}
-			a := &Applier{client: c, upgrader: u, namespace: namespace}
+			a := New(c, namespace, WithManagedFieldsUpgrader(u))
 
 			got.err = a.Apply(context.Background(), desired())
 			if diff := cmp.Diff(tc.want, got, test.EquateErrors(), cmp.AllowUnexported(want{})); diff != "" {
 				t.Errorf("\n%s\na.Apply(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestGet(t *testing.T) {
+	s := runtime.NewScheme()
+	if err := extv1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+
+	type want struct {
+		live client.Object
+		err  error
+	}
+
+	cases := map[string]struct {
+		reason string
+		o      *unstructured.Unstructured
+		want   want
+	}{
+		"KnownKind": {
+			reason: "We should read a kind the scheme knows as its Go type, so the client reads it from its cache.",
+			o:      crd("nops.nop.crossplane.io", nil),
+			want: want{live: &extv1.CustomResourceDefinition{
+				TypeMeta:   metav1.TypeMeta{APIVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition"},
+				ObjectMeta: metav1.ObjectMeta{Name: "nops.nop.crossplane.io", ResourceVersion: "42"},
+			}},
+		},
+		"UnknownKind": {
+			reason: "We should read a kind the scheme doesn't know as an unstructured object.",
+			o:      mrd("nops.nop.crossplane.io", nil),
+			want: want{live: &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "apiextensions.crossplane.io/v1alpha1",
+				"kind":       "ManagedResourceDefinition",
+				"metadata":   map[string]any{"name": "nops.nop.crossplane.io", "resourceVersion": "42"},
+			}}},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := &test.MockClient{
+				MockGet: func(_ context.Context, key client.ObjectKey, obj client.Object) error {
+					obj.SetName(key.Name)
+					obj.SetResourceVersion("42")
+					return nil
+				},
+				MockScheme: func() *runtime.Scheme { return s },
+			}
+			live, err := Get(context.Background(), c, tc.o)
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\nGet(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.live, live); diff != "" {
+				t.Errorf("\n%s\nGet(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}
@@ -613,7 +672,7 @@ func TestDryRun(t *testing.T) {
 				got.Opts.ApplyOptions(opts)
 				return tc.patch
 			}}
-			a := &Applier{client: c, namespace: namespace}
+			a := New(c, namespace)
 
 			got.Err = a.DryRun(context.Background(), o)
 			if diff := cmp.Diff(tc.want, got, test.EquateErrors()); diff != "" {
@@ -641,12 +700,11 @@ func established(name string, ok bool, versions ...extv1.CustomResourceDefinitio
 func crds(m *unstructured.Unstructured, cs ...*extv1.CustomResourceDefinition) test.MockGetFn {
 	return func(_ context.Context, key client.ObjectKey, obj client.Object) error {
 		switch o := obj.(type) {
-		case *unstructured.Unstructured:
+		case *extv1alpha1.ManagedResourceDefinition:
 			if m == nil || m.GetName() != key.Name {
 				return kerrors.NewNotFound(schema.GroupResource{}, key.Name)
 			}
-			m.DeepCopyInto(o)
-			return nil
+			return runtime.DefaultUnstructuredConverter.FromUnstructured(m.Object, o)
 		case *extv1.CustomResourceDefinition:
 			for _, c := range cs {
 				if c.GetName() == key.Name {
@@ -810,7 +868,7 @@ func TestReady(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			a := &Applier{client: &test.MockClient{MockGet: tc.args.get}, namespace: namespace}
+			a := New(&test.MockClient{MockGet: tc.args.get}, namespace)
 			ready, msg, err := a.Ready(context.Background(), tc.args.o)
 			if diff := cmp.Diff(tc.want.err, err, test.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\na.Ready(...): -want error, +got error:\n%s", tc.reason, diff)
