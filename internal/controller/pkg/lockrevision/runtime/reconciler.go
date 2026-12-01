@@ -261,7 +261,8 @@ func NewReconciler(c client.Client, newRev func() v1.PackageRevisionWithRuntime,
 	return r
 }
 
-// Reconcile a package revision's runtime.
+// Reconcile a package revision's runtime. A write that conflicts means we read
+// a stale object, so we try again rather than report the runtime unhealthy.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) { //nolint:gocognit // Reconcilers are complex.
 	log := r.log.WithValues("request", req)
 	log.Debug("Reconciling")
@@ -300,6 +301,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		stopped, err := Stop(ctx, r.client, r.pods, rev, rc, r.namespace)
 		if err != nil {
+			if kerrors.IsConflict(err) {
+				return reconcile.Result{}, err
+			}
 			err = errors.Wrap(err, "cannot stop runtime")
 			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 			r.record.Event(rev, event.Warning(reasonStop, err))
@@ -403,6 +407,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// certificate. A provider's belong to the provider.
 		svc := deployment.FunctionService(rev, rc, r.namespace)
 		if err := r.apply.Apply(ctx, svc); err != nil {
+			if kerrors.IsConflict(err) {
+				return reconcile.Result{}, err
+			}
 			err = errors.Wrap(err, "cannot apply function Service")
 			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 			r.record.Event(rev, event.Warning(reasonRun, err))
@@ -413,6 +420,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		if err := initializer.NewTLSCertificateGenerator(r.namespace, initializer.RootCACertSecretName,
 			initializer.TLSCertificateGeneratorWithServerSecretName(deployment.TLSServerSecret(rev, r.namespace).GetName(), initializer.DNSNamesForService(svc.Name, svc.Namespace)),
 			initializer.TLSCertificateGeneratorWithOwner(owner)).Run(ctx, r.client); err != nil {
+			if kerrors.IsConflict(err) {
+				return reconcile.Result{}, err
+			}
 			err = errors.Wrap(err, "cannot generate function TLS certificates")
 			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 			r.record.Event(rev, event.Warning(reasonRun, err))
@@ -427,6 +437,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// instead.
 	if sa.Name == d.Spec.Template.Spec.ServiceAccountName {
 		if err := ApplyServiceAccount(ctx, r.client, rev, sa); err != nil {
+			if kerrors.IsConflict(err) {
+				return reconcile.Result{}, err
+			}
 			err = errors.Wrap(err, "cannot apply runtime ServiceAccount")
 			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 			r.record.Event(rev, event.Warning(reasonRun, err))
@@ -436,6 +449,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	if err := r.apply.Apply(ctx, d); err != nil {
+		if kerrors.IsConflict(err) {
+			return reconcile.Result{}, err
+		}
 		err = errors.Wrap(err, "cannot apply runtime Deployment")
 		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 		r.record.Event(rev, event.Warning(reasonRun, err))

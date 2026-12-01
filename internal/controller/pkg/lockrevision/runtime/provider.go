@@ -20,6 +20,7 @@ import (
 	"context"
 
 	corev1 "k8s.io/api/core/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -168,6 +169,9 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 		return reconcile.Result{}, err
 	}
 	if err := r.apply.Apply(ctx, svc); err != nil {
+		if kerrors.IsConflict(err) {
+			return reconcile.Result{}, err
+		}
 		err = errors.Wrap(err, "cannot apply provider Service")
 		r.record.Event(p, event.Warning(reasonRunShared, err))
 		return reconcile.Result{}, err
@@ -180,6 +184,9 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 		initializer.TLSCertificateGeneratorWithOwner(owner),
 		initializer.TLSCertificateGeneratorWithServerSecretName(*server, initializer.DNSNamesForService(svc.GetName(), svc.GetNamespace())),
 		initializer.TLSCertificateGeneratorWithClientSecretName(*clientSecret, []string{p.GetName()})).Run(ctx, r.client); err != nil {
+		if kerrors.IsConflict(err) {
+			return reconcile.Result{}, err
+		}
 		err = errors.Wrap(err, "cannot generate TLS certificates")
 		r.record.Event(p, event.Warning(reasonRunShared, err))
 		return reconcile.Result{}, err
@@ -199,6 +206,9 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 		}
 		s.SetOwnerReferences(owner)
 		if err := r.client.Update(ctx, s); err != nil {
+			if kerrors.IsConflict(err) {
+				return reconcile.Result{}, err
+			}
 			err = errors.Wrapf(err, "cannot make the Provider control Secret %s", n)
 			r.record.Event(p, event.Warning(reasonRunShared, err))
 			return reconcile.Result{}, err

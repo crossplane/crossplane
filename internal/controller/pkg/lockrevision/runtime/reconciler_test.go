@@ -55,7 +55,10 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
 )
 
-var errBoom = errors.New("boom")
+var (
+	errBoom     = errors.New("boom")
+	errConflict = kerrors.NewConflict(schema.GroupResource{Group: "apps", Resource: "deployments"}, "rev-1", errBoom)
+)
 
 const (
 	namespace = "crossplane-system"
@@ -1240,6 +1243,25 @@ func TestReconcile(t *testing.T) {
 						providerTLS,
 						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot apply runtime Deployment: boom")),
 					),
+				},
+			},
+		},
+		"ApplyDeploymentConflict": {
+			reason: "A conflict applying a runtime's Deployment means we read a stale object. We should try again without reporting the runtime unhealthy.",
+			params: params{
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core, pinned}, applyErr: errConflict},
+			},
+			want: want{
+				err: errConflict,
+				writes: writes{
+					Deployment: &runtimeDeployment{
+						Name:           "rev-1",
+						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+						Replicas:       new(int32(1)),
+						ServiceAccount: "rev-1",
+					},
+					ServiceAccount: providerSA,
 				},
 			},
 		},
