@@ -269,11 +269,6 @@ func (r *Reconciler) start(ctx context.Context, lr *v1alpha1.LockRevision, all [
 	if lr.GetDeletionTimestamp() != nil {
 		return reconcile.Result{}, r.release(ctx, lr)
 	}
-	if lr.GetCondition(v1alpha1.TypeActive).Reason == "" {
-		// The package manager hasn't recorded its plan, including the
-		// changes activation makes, yet.
-		return reconcile.Result{}, nil
-	}
 	if lr.Spec.DesiredState != v1alpha1.LockRevisionActive {
 		return reconcile.Result{}, r.condition(ctx, lr, v1alpha1.AwaitingApproval())
 	}
@@ -550,7 +545,7 @@ func removedPackages(lr, previous *v1alpha1.LockRevision) []v1alpha1.LockedPacka
 
 // pairPlanned pairs the replacements the package manager planned.
 func (r *Reconciler) pairPlanned(ctx context.Context, h *handOffs, lr *v1alpha1.LockRevision, orphans, removed []v1alpha1.LockedPackage) error {
-	for _, ch := range lr.Status.Changes {
+	for _, ch := range lr.Spec.Changes {
 		if ch.Replaces == "" {
 			continue
 		}
@@ -944,7 +939,7 @@ func (r *Reconciler) removeReplaced(ctx context.Context, a *activation) error {
 			replaced[plan.Key{Kind: ho.Kind, Name: ho.FromPackage}] = true
 		}
 	}
-	for _, ch := range a.lr.Status.Changes {
+	for _, ch := range a.lr.Spec.Changes {
 		if ch.ReplacedBy != "" {
 			replaced[plan.Key{Kind: ch.Kind, Name: ch.Name}] = true
 		}
@@ -1019,7 +1014,7 @@ func reversible(a *activation) bool {
 			return false
 		}
 	}
-	for _, ch := range a.lr.Status.Changes {
+	for _, ch := range a.lr.Spec.Changes {
 		if ch.NeedsApproval == v1alpha1.ApprovalBreakingSchemaChange {
 			return false
 		}

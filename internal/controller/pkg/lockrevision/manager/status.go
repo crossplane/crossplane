@@ -17,17 +17,13 @@ limitations under the License.
 package manager
 
 import (
-	"context"
 	"fmt"
-	"reflect"
+	"maps"
 	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
@@ -40,153 +36,170 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
 
-// status reports each package's status.
+// SetStatus sets a package's status.
 //
-// A package's current revision is the revision for its spec, once a
-// LockRevision installs it, whether that LockRevision is active, activating,
-// or awaiting approval. Until then it's the revision that's running. The
-// package is installed once a LockRevision that's active, activating, or
-// approved installs its spec. Its health is the health of the revision that's
-// running.
-func (r *Reconciler) status(ctx context.Context, s *snapshot, held map[plan.Key]string) error {
-	active := history.Active(s.lrs)
-	running := history.Packages(active)
-
-	for _, p := range s.packages {
-		if err := r.packageStatus(ctx, s, p, active, running, held); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// packageStatus reports a package's status.
-func (r *Reconciler) packageStatus(ctx context.Context, s *snapshot, p v1.Package, active *v1alpha1.LockRevision, running map[plan.Key]v1alpha1.LockedPackage, held map[plan.Key]string) error {
+// A package is installed once a LockRevision that's active, activating, or
+// approved installs its spec. It stays installed while a change to its spec
+// waits to be planned, because its earlier version still runs. Its current
+// revision is the revision for its spec, once one exists, even if activating
+// it failed. Until then it's the revision that runs. Its health is the health
+// of the revision that runs.
+func SetStatus(cp *ControlPlane, p v1.Package, holds map[plan.Key]plan.Hold) {
 	if meta.WasDeleted(p) {
 		// Planning no longer installs a deleted package, but it runs
 		// until it's gone. Its status still describes what runs.
-		return nil
+		return
 	}
-	before := p.DeepCopyObject()
-	k := plan.Key{Kind: kindOf(p), Name: p.GetName()}
-	st := p.GetPackageStatus()
 
 	if fn, ok := p.(*v1.Function); ok {
-		fn.Status.ExternalRevisionRefs = externalRevisionRefs(s, fn)
+		fn.Status.ExternalRevisionRefs = externalRevisionRefs(cp, fn)
 	}
 
 	if p.GetPackageSpec().Package == "" {
-		externalStatus(s, p)
-		return r.updateStatus(ctx, before, p)
+		externalStatus(cp, p)
+		return
 	}
 
 	if meta.IsPaused(p) {
 		// A paused package's spec changes nothing. Its other conditions
 		// still describe the generation they did before it paused.
 		setConditions(p, xpv2.ReconcilePaused())
-		return r.updateStatus(ctx, before, p)
+		return
 	}
 	if p.GetCondition(xpv2.TypeSynced).Reason == xpv2.ReasonReconcilePaused {
 		removeCondition(p, xpv2.TypeSynced)
 	}
 
-	lr, want := current(s, p)
-	run, isRunning := running[k]
+	pkg := Plannable([]v1.Package{p})[0]
+	running := runningRevision(cp, p)
+
+	var lr *v1alpha1.LockRevision
+	for _, n := range Needed(cp.LockRevisions) {
+		if l, ok := history.Packages(&n)[pkg.Key()]; ok && plan.Installs(l, pkg) {
+			lr = &n
+			break
+		}
+	}
+	h, held := holds[pkg.Key()]
 	switch {
-	case lr != nil && (lr == active || history.IsActivating(lr) || lr.Spec.DesiredState == v1alpha1.LockRevisionActive):
+	case lr != nil && lr.Spec.DesiredState == v1alpha1.LockRevisionActive:
 		setConditions(p, v1.Active())
 	case lr != nil:
-		setConditions(p, installed(v1alpha1.ReasonPackageAwaitingApproval, fmt.Sprintf("LockRevision %s awaits approval. Set its spec.desiredState to Active to approve it.", lr.GetName())))
-	case held[k] != "":
-		msg := held[k]
-		if isRunning {
-			msg += fmt.Sprintf(". %s is still running.", plan.Ref(run.Source, run.Version))
+		setConditions(p, notInstalled(v1alpha1.ReasonPackageAwaitingApproval, fmt.Sprintf("LockRevision %s awaits approval. Set its spec.desiredState to Active to approve it.", lr.GetName())))
+	case held:
+		msg := h.Message
+		if running != nil {
+			msg += fmt.Sprintf(". %s is still running.", running.GetPackageRevisionSpec().Package)
 		}
-		setConditions(p, installed(heldReason(k, held[k]), msg))
+		setConditions(p, notInstalled(heldReason(h.Reason), msg))
+	case running != nil:
+		// Planning waits while a LockRevision activates.
+		setConditions(p, v1.Active().WithMessage(fmt.Sprintf("Waiting for the package manager to plan the change. %s is still running.", running.GetPackageRevisionSpec().Package)))
 	default:
 		setConditions(p, v1.Unpacking().WithMessage("Waiting for the package manager to plan the package"))
 	}
 
+	st := p.GetPackageStatus()
 	st.CurrentIdentifier = p.GetPackageSpec().Package
+	current := specRevision(cp, p, pkg)
+	if current == nil {
+		current = running
+	}
 	st.CurrentRevision = ""
-	if isRunning {
-		st.CurrentRevision = run.Revision
-	}
-	if lr != nil {
-		st.CurrentRevision = want.Revision
-	}
-	if rev := s.revision(k.Kind, st.CurrentRevision); rev != nil {
-		st.ResolvedPackage = rev.GetPackageRevisionStatus().ResolvedPackage
-		st.AppliedImageConfigRefs = rev.GetPackageRevisionStatus().AppliedImageConfigRefs
+	if current != nil {
+		st.CurrentRevision = current.GetName()
+		st.ResolvedPackage = current.GetPackageRevisionStatus().ResolvedPackage
+		st.AppliedImageConfigRefs = current.GetPackageRevisionStatus().AppliedImageConfigRefs
 	}
 
-	if rev := s.revision(k.Kind, run.Revision); isRunning && rev != nil {
-		setConditions(p, v1.PackageHealth(rev))
-	} else {
+	if running == nil {
 		removeCondition(p, v1.TypeHealthy)
+		return
 	}
-
-	return r.updateStatus(ctx, before, p)
+	setConditions(p, v1.PackageHealth(running))
 }
 
-// current returns the newest LockRevision that installs a package's spec,
-// and the package as it installs it.
-func current(s *snapshot, p v1.Package) (*v1alpha1.LockRevision, v1alpha1.LockedPackage) {
-	k := plan.Key{Kind: kindOf(p), Name: p.GetName()}
-	src, ver, err := plan.ParseRef(p.GetPackageSpec().Package)
+// runningRevision returns the revision of a package that runs: the one the
+// active LockRevision locks, or else the newest active revision the package
+// controls, for example one another package manager activated. A revision a
+// LockRevision is still activating doesn't run until that LockRevision
+// commits, because activation may yet abort and stop it.
+func runningRevision(cp *ControlPlane, p v1.Package) v1.PackageRevision {
+	if l, ok := history.Packages(history.Active(cp.LockRevisions))[KeyOf(p)]; ok {
+		if rev := cp.Revision(l.Kind, l.Revision); rev != nil {
+			return rev
+		}
+	}
+	for _, lr := range cp.LockRevisions {
+		if _, ok := history.Packages(&lr)[KeyOf(p)]; ok && (history.IsActivating(&lr) || !history.IsStarted(&lr) && !meta.WasDeleted(&lr)) {
+			return nil
+		}
+	}
+	var out v1.PackageRevision
+	for _, rev := range cp.RevisionsOf(p) {
+		if rev.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
+			continue
+		}
+		if out == nil || rev.GetPackageRevisionSpec().Revision > out.GetPackageRevisionSpec().Revision {
+			out = rev
+		}
+	}
+	return out
+}
+
+// specRevision returns the newest revision that installs a package's spec, if
+// one exists: one at the version and digest the spec names, with the settings
+// it sets. Planning names a revision for its package, digest, and settings.
+func specRevision(cp *ControlPlane, p v1.Package, pkg plan.Package) v1.PackageRevision {
+	src, ver, err := plan.ParseRef(pkg.Ref)
 	if err != nil {
-		return nil, v1alpha1.LockedPackage{}
+		return nil
 	}
-	settings := SettingsOf(p)
-	newest := history.Newest(s.lrs)
-	for i := range newest {
-		lr := &newest[i]
-		reason := lr.GetCondition(v1alpha1.TypeActive).Reason
-		if reason == v1alpha1.ReasonFailed || lr.GetDeletionTimestamp() != nil {
+	var out v1.PackageRevision
+	for _, rev := range cp.RevisionsOf(p) {
+		d := rev.GetAnnotations()[v1alpha1.AnnotationDigest]
+		rsrc, rver, err := plan.ParseRef(rev.GetPackageRevisionSpec().Package)
+		if err != nil || d == "" || rsrc != src || rver != ver {
 			continue
 		}
-		if reason == v1alpha1.ReasonSuperseded && history.Active(s.lrs) != lr {
+		if pin := plan.PinnedDigest(pkg.Ref); pin != "" && pin != d {
 			continue
 		}
-		l, ok := history.Packages(lr)[k]
-		if !ok {
+		if plan.RevisionName(pkg.Name, d, pkg.Settings) != rev.GetName() {
 			continue
 		}
-		if installedBy(p) == v1alpha1.InstalledByUser && (l.Source != src || l.Version != ver || !installs(s, l, p.GetName(), settings)) {
-			continue
+		if out == nil || rev.GetPackageRevisionSpec().Revision > out.GetPackageRevisionSpec().Revision {
+			out = rev
 		}
-		return lr, l
 	}
-	return nil, v1alpha1.LockedPackage{}
+	return out
 }
 
-// installs returns true if a locked package's revision has the supplied
-// settings. A revision the package manager adopted doesn't have the name it
-// would derive from them, so compare the revision's own settings.
-func installs(s *snapshot, l v1alpha1.LockedPackage, name string, settings plan.Settings) bool {
-	if plan.RevisionName(name, l.Digest, settings) == l.Revision {
-		return true
-	}
-	rev := s.revision(l.Kind, l.Revision)
-	return rev != nil && plan.RevisionName(name, l.Digest, RevisionSettingsOf(rev)) == plan.RevisionName(name, l.Digest, settings)
-}
-
-// heldReason returns the reason a held back package isn't installed. A
-// package the package manager can't fetch is still unpacking, as it is
-// today.
-func heldReason(k plan.Key, why string) xpv2.ConditionReason {
-	switch {
-	case strings.HasPrefix(why, "LockRevision "):
-		return v1alpha1.ReasonActivationFailed
-	case strings.HasPrefix(why, fmt.Sprintf("cannot fetch %s:", k)):
+// heldReason returns the reason a package whose change planning holds back
+// isn't installed. A package that can't be fetched is still unpacking.
+func heldReason(r plan.HoldReason) xpv2.ConditionReason {
+	switch r {
+	case plan.HoldUnpacking:
 		return v1.ReasonUnpacking
-	default:
+	case plan.HoldActivationFailed:
+		return v1alpha1.ReasonActivationFailed
+	case plan.HoldConflict:
 		return v1alpha1.ReasonConflict
 	}
+	return v1alpha1.ReasonConflict
 }
 
-func installed(reason xpv2.ConditionReason, msg string) xpv2.Condition {
+func notInstalled(reason xpv2.ConditionReason, msg string) xpv2.Condition {
 	return xpv2.Condition{Type: v1.TypeInstalled, Status: corev1.ConditionFalse, Reason: reason, Message: msg, LastTransitionTime: metav1.Now()}
+}
+
+// setConditions sets a package's conditions, recording the generation of the
+// package they describe.
+func setConditions(p v1.Package, cs ...xpv2.Condition) {
+	for i := range cs {
+		cs[i].ObservedGeneration = p.GetGeneration()
+	}
+	p.SetConditions(cs...)
 }
 
 func removeCondition(p v1.Package, t xpv2.ConditionType) {
@@ -207,10 +220,10 @@ func removeCondition(p v1.Package, t xpv2.ConditionType) {
 // externalRevisionRefs returns the revisions of a Function that something other
 // than the package manager manages, such as a Composition that references the
 // function by OCI reference.
-func externalRevisionRefs(s *snapshot, fn *v1.Function) []corev1.LocalObjectReference {
+func externalRevisionRefs(cp *ControlPlane, fn *v1.Function) []corev1.LocalObjectReference {
 	var out []corev1.LocalObjectReference
-	for _, r := range s.revisions {
-		if revisionKind(r) != plan.KindFunction || r.GetLabels()[v1.LabelParentPackage] != fn.GetName() || metav1.IsControlledBy(r, fn) {
+	for _, r := range cp.Revisions {
+		if RevisionKindOf(r) != plan.KindFunction || r.GetLabels()[v1.LabelParentPackage] != fn.GetName() || metav1.IsControlledBy(r, fn) {
 			continue
 		}
 		out = append(out, corev1.LocalObjectReference{Name: r.GetName()})
@@ -221,7 +234,7 @@ func externalRevisionRefs(s *snapshot, fn *v1.Function) []corev1.LocalObjectRefe
 
 // externalStatus reports the status of a Function with no source, whose
 // revisions are all managed by something else.
-func externalStatus(s *snapshot, p v1.Package) {
+func externalStatus(cp *ControlPlane, p v1.Package) {
 	fn, ok := p.(*v1.Function)
 	if !ok {
 		return
@@ -234,7 +247,7 @@ func externalStatus(s *snapshot, p v1.Package) {
 	setConditions(p, v1.Active())
 	health := v1.Healthy()
 	for _, ref := range fn.Status.ExternalRevisionRefs {
-		if h := v1.PackageHealth(s.revision(plan.KindFunction, ref.Name)); h.Status != corev1.ConditionTrue {
+		if h := v1.PackageHealth(cp.Revision(plan.KindFunction, ref.Name)); h.Status != corev1.ConditionTrue {
 			health = h
 			break
 		}
@@ -242,111 +255,44 @@ func externalStatus(s *snapshot, p v1.Package) {
 	setConditions(p, health)
 }
 
-func (r *Reconciler) updateStatus(ctx context.Context, before any, p v1.Package) error {
-	if reflect.DeepEqual(before, p.DeepCopyObject()) {
-		return nil
-	}
-	err := r.client.Status().Update(ctx, p)
-	if kerrors.IsConflict(err) || kerrors.IsNotFound(err) {
-		return nil
-	}
-	return errors.Wrapf(err, "cannot update the status of %s %s", kindOf(p), p.GetName())
-}
-
-// mirror the active LockRevision to the Lock, in the Lock's format. A root
-// that skips dependency resolution isn't in the Lock. The Lock reports
-// ResolutionFailed while planning holds any root back.
-func (r *Reconciler) mirror(ctx context.Context, s *snapshot, held map[plan.Key]string) error {
-	lock := &v1beta1.Lock{}
-	if err := r.client.Get(ctx, types.NamespacedName{Name: "lock"}, lock); err != nil {
-		if !kerrors.IsNotFound(err) {
-			return errors.Wrap(err, "cannot get Lock")
+// LockPackages returns the active LockRevision's packages in the Lock's format.
+// A root that skips dependency resolution isn't in the Lock.
+func LockPackages(active *v1alpha1.LockRevision) []v1beta1.LockPackage {
+	var out []v1beta1.LockPackage
+	for _, l := range history.Packages(active) {
+		if l.InstalledBy == v1alpha1.InstalledByUser && l.Settings.SkipDependencyResolution {
+			continue
 		}
-		lock.SetName("lock")
-		if err := r.client.Create(ctx, lock); err != nil {
-			return errors.Wrap(err, "cannot create Lock")
+		lp := v1beta1.LockPackage{
+			Name:         l.Revision,
+			APIVersion:   new(l.APIVersion),
+			Kind:         new(l.Kind),
+			Source:       l.Source,
+			Version:      l.Version,
+			Dependencies: []v1beta1.Dependency{},
 		}
-	}
-
-	var pkgs []v1beta1.LockPackage
-	if active := history.Active(s.lrs); active != nil {
-		for _, l := range active.Spec.Packages {
-			if l.InstalledBy == v1alpha1.InstalledByUser {
-				if rev := s.revision(l.Kind, l.Revision); rev != nil && ptr.Deref(rev.GetPackageRevisionSpec().SkipDependencyResolution, false) {
-					continue
-				}
+		for _, d := range l.Dependencies {
+			ld := v1beta1.Dependency{Package: d.Package, APIVersion: d.APIVersion, Kind: d.Kind, Constraints: d.Constraints}
+			if d.Type != nil {
+				ld.Type = new(v1beta1.PackageType(*d.Type))
 			}
-			pkgs = append(pkgs, lockPackage(l))
+			lp.Dependencies = append(lp.Dependencies, ld)
 		}
+		out = append(out, lp)
 	}
-	slices.SortFunc(pkgs, func(a, b v1beta1.LockPackage) int { return strings.Compare(a.Name, b.Name) })
-
-	if !reflect.DeepEqual(normalise(lock.Packages), normalise(pkgs)) {
-		lock.Packages = pkgs
-		if err := r.client.Update(ctx, lock); err != nil {
-			return errors.Wrap(resource(err), "cannot update Lock")
-		}
-	}
-
-	var roots []string
-	for k, why := range held {
-		roots = append(roots, fmt.Sprintf("%s (%s)", k, why))
-	}
-	slices.Sort(roots)
-	c := v1beta1.ResolutionSucceeded()
-	if len(roots) > 0 {
-		c = v1beta1.ResolutionFailed(errors.Errorf("planning held back %s", strings.Join(roots, "; ")))
-	}
-	if lock.GetCondition(c.Type).Equal(c) {
-		return nil
-	}
-	if len(roots) == 0 && len(pkgs) == 0 && lock.GetCondition(c.Type).Status == corev1.ConditionUnknown {
-		// Like the Lock controller, don't report resolving an empty Lock.
-		return nil
-	}
-	lock.SetConditions(c)
-	return errors.Wrap(resource(r.client.Status().Update(ctx, lock)), "cannot update Lock status")
+	slices.SortFunc(out, func(a, b v1beta1.LockPackage) int { return strings.Compare(a.Name, b.Name) })
+	return out
 }
 
-// lockPackage returns a locked package in the Lock's format.
-func lockPackage(l v1alpha1.LockedPackage) v1beta1.LockPackage {
-	lp := v1beta1.LockPackage{
-		Name:         l.Revision,
-		APIVersion:   new(l.APIVersion),
-		Kind:         new(l.Kind),
-		Source:       l.Source,
-		Version:      l.Version,
-		Dependencies: []v1beta1.Dependency{},
+// Resolved returns the Lock's Resolved condition. It's false while planning
+// holds back any change.
+func Resolved(holds map[plan.Key]plan.Hold) xpv2.Condition {
+	if len(holds) == 0 {
+		return v1beta1.ResolutionSucceeded()
 	}
-	for _, d := range l.Dependencies {
-		ld := v1beta1.Dependency{Package: d.Package, APIVersion: d.APIVersion, Kind: d.Kind, Constraints: d.Constraints}
-		if d.Type != nil {
-			ld.Type = new(v1beta1.PackageType(*d.Type))
-		}
-		lp.Dependencies = append(lp.Dependencies, ld)
+	held := make([]string, 0, len(holds))
+	for _, k := range slices.SortedFunc(maps.Keys(holds), func(a, b plan.Key) int { return strings.Compare(a.String(), b.String()) }) {
+		held = append(held, fmt.Sprintf("%s (%s)", k, holds[k].Message))
 	}
-	return lp
-}
-
-func normalise(pkgs []v1beta1.LockPackage) []v1beta1.LockPackage {
-	if len(pkgs) == 0 {
-		return nil
-	}
-	return pkgs
-}
-
-func resource(err error) error {
-	if kerrors.IsConflict(err) {
-		return nil
-	}
-	return err
-}
-
-// setConditions sets a package's conditions, recording the generation of the
-// package they describe.
-func setConditions(p v1.Package, cs ...xpv2.Condition) {
-	for i := range cs {
-		cs[i].ObservedGeneration = p.GetGeneration()
-	}
-	p.SetConditions(cs...)
+	return v1beta1.ResolutionFailed(errors.Errorf("planning held back %s", strings.Join(held, "; ")))
 }

@@ -16,15 +16,23 @@ limitations under the License.
 
 // Package plan computes the set of packages a control plane should run.
 //
-// Compute is a pure function. It takes the packages installed in the control
-// plane, the LockRevision that's active, and the contents of the registry,
-// and returns the packages the next LockRevision should contain, plus the
-// roots it had to hold back and why.
+// A Planner takes the packages installed in the control plane and what the
+// active LockRevision records about them, and returns the packages the next
+// LockRevisions should contain, plus the changes it had to hold back and why.
+// It makes every decision itself. It reads the registry and asks the API
+// server to validate what it would install only through the interfaces it's
+// given, so its decisions can be tested without either.
 package plan
 
 import (
 	"cmp"
+	"context"
+	"maps"
 	"slices"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
@@ -51,22 +59,6 @@ func (k Key) String() string { return k.Kind + " " + k.Name }
 // KeyOf returns the key of a locked package.
 func KeyOf(p v1alpha1.LockedPackage) Key { return Key{Kind: p.Kind, Name: p.Name} }
 
-// Settings are the parts of a package's spec the package manager copies to its
-// PackageRevisions. Two revisions of a package at the same digest with the
-// same settings are the same revision.
-type Settings struct {
-	PullSecrets                 []string          `json:"pullSecrets,omitempty"`
-	PullPolicy                  string            `json:"pullPolicy,omitempty"`
-	IgnoreCrossplaneConstraints bool              `json:"ignoreCrossplaneConstraints,omitempty"`
-	SkipDependencyResolution    bool              `json:"skipDependencyResolution,omitempty"`
-	CommonLabels                map[string]string `json:"commonLabels,omitempty"`
-	CommonAnnotations           map[string]string `json:"commonAnnotations,omitempty"`
-
-	// RuntimeConfig is the name of the package's effective
-	// DeploymentRuntimeConfig. It's empty for a Configuration.
-	RuntimeConfig string `json:"runtimeConfig,omitempty"`
-}
-
 // A Package installed in the control plane: a Provider, Configuration, or
 // Function with a source.
 type Package struct {
@@ -80,7 +72,7 @@ type Package struct {
 	InstalledBy v1alpha1.InstalledBy
 
 	// Settings the package's revisions copy.
-	Settings Settings
+	Settings v1alpha1.PackageSettings
 
 	// Manual packages need approval before their changes activate.
 	Manual bool
@@ -119,16 +111,19 @@ type Contents struct {
 	// APIs the package defines: the names of the CRDs its CRDs, MRDs, and
 	// XRDs define.
 	APIs []string
+
+	// Objects the package installs.
+	Objects []*unstructured.Unstructured
 }
 
 // A Registry serves packages.
 type Registry interface {
 	// Get the contents of the referenced package. The reference may be a
 	// tag or a digest.
-	Get(ref string) (Contents, error)
+	Get(ctx context.Context, ref string, pullSecrets ...string) (Contents, error)
 
 	// Versions lists the tags of a repository.
-	Versions(source string) ([]string, error)
+	Versions(ctx context.Context, source string, pullSecrets ...string) ([]string, error)
 }
 
 // A Crossplane version against which to check packages' constraints.
@@ -136,25 +131,44 @@ type Crossplane interface {
 	InConstraints(c string) (bool, error)
 }
 
-// A Validation is the result of validating a candidate set of packages.
-type Validation struct {
-	// SchemaChanges each changed package makes, by package.
-	SchemaChanges map[Key][]v1alpha1.SchemaChange
-}
-
-// A Validator validates the packages a candidate LockRevision changes,
-// relative to the installed packages. It returns an error if the API server
-// would reject anything the candidate installs.
+// A Validator validates a change to one package. It returns how the schemas
+// of the APIs the package defines change, or an error if the API server would
+// reject anything the package installs. The package changes from nothing if
+// it's new.
 type Validator interface {
-	Validate(installed, candidate []v1alpha1.LockedPackage) (Validation, error)
+	Validate(ctx context.Context, k Key, from, to *Contents) ([]v1alpha1.SchemaChange, error)
 }
 
-// ValidatorFn validates a candidate set of packages.
-type ValidatorFn func(installed, candidate []v1alpha1.LockedPackage) (Validation, error)
+// ValidatorFn validates a change to one package.
+type ValidatorFn func(ctx context.Context, k Key, from, to *Contents) ([]v1alpha1.SchemaChange, error)
 
-// Validate a candidate set of packages.
-func (fn ValidatorFn) Validate(installed, candidate []v1alpha1.LockedPackage) (Validation, error) {
-	return fn(installed, candidate)
+// Validate a change to one package.
+func (fn ValidatorFn) Validate(ctx context.Context, k Key, from, to *Contents) ([]v1alpha1.SchemaChange, error) {
+	return fn(ctx, k, from, to)
+}
+
+// A HoldReason is why planning held back a change.
+type HoldReason string
+
+// Reasons planning holds back a change.
+const (
+	// HoldUnpacking changes need a package planning can't fetch, or whose
+	// repository's tags it can't list.
+	HoldUnpacking HoldReason = "Unpacking"
+
+	// HoldConflict changes conflict with other packages, with Crossplane's
+	// version, or with what the API server would accept.
+	HoldConflict HoldReason = "Conflict"
+
+	// HoldActivationFailed changes failed to activate. Planning doesn't
+	// decide these. Its caller supplies them.
+	HoldActivationFailed HoldReason = "ActivationFailed"
+)
+
+// A Hold is why planning held back a change to a package.
+type Hold struct {
+	Reason  HoldReason
+	Message string
 }
 
 // Input to a plan.
@@ -162,21 +176,23 @@ type Input struct {
 	// Packages in the control plane that have a source.
 	Packages []Package
 
-	// Installed packages: those in the active LockRevision.
+	// Installed packages: those in the active LockRevision, as it records
+	// them. Planning doesn't fetch or check a package that isn't changing.
 	Installed []v1alpha1.LockedPackage
 
-	// InstalledSettings are the settings of each installed package's
-	// revision. A root that isn't changing keeps them, even if its spec's
-	// settings changed and planning holds that change back.
-	InstalledSettings map[Key]Settings
+	// Holds are changes planning mustn't try, and why. A held change keeps
+	// its package as it's installed.
+	Holds map[Key]Hold
 
-	// Holds are roots that can't be planned until their spec changes,
-	// because a LockRevision that changed them failed. The value is why.
-	Holds map[Key]string
+	// Earlier are the packages of earlier LockRevisions that committed,
+	// newest first. Returning every changed root to how one of them
+	// installed it returns to it, dependencies included.
+	Earlier [][]v1alpha1.LockedPackage
 
-	Registry   Registry
-	Crossplane Crossplane
-	Validator  Validator
+	// AwaitingApproval is the spec of the LockRevision that awaits approval
+	// on top of the installed packages, if one does. While it covers every
+	// change, planning returns it rather than resolving the changes again.
+	AwaitingApproval *v1alpha1.LockRevisionSpec
 }
 
 // A Plan is the packages the next LockRevisions should contain.
@@ -196,56 +212,94 @@ type Plan struct {
 	// ApprovalChanges are the changes Approval makes relative to Packages.
 	ApprovalChanges []v1alpha1.PackageChange
 
-	// Held roots, and why planning held them back.
-	Held map[Key]string
+	// Held changes, and why planning held them back.
+	Held map[Key]Hold
 }
 
-// Compute the next plan.
-func Compute(in Input) Plan {
-	reg := &memoRegistry{inner: in.Registry, got: map[string]memoGet{}, versions: map[string]memoVersions{}}
-	in.Registry = reg
+// A Planner plans the packages a control plane should run.
+type Planner struct {
+	registry   Registry
+	crossplane Crossplane
+	validator  Validator
+}
 
-	installed := map[Key]v1alpha1.LockedPackage{}
-	for _, p := range in.Installed {
-		installed[KeyOf(p)] = p
+// NewPlanner returns a Planner that fetches packages from the supplied
+// registry, checks their constraints against the supplied Crossplane version,
+// and validates them with the supplied validator.
+func NewPlanner(r Registry, c Crossplane, v Validator) *Planner {
+	return &Planner{registry: r, crossplane: c, validator: v}
+}
+
+// Plan the next LockRevisions.
+func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
+	// Fetch each reference, list each repository, and validate each change
+	// at most once per plan, however many attempts need them.
+	p := &planner{
+		in:        in,
+		reg:       &memoRegistry{inner: pl.registry, got: map[string]memo[Contents]{}, versions: map[string]memo[[]string]{}},
+		xp:        pl.crossplane,
+		validator: pl.validator,
+		validated: map[validation]memo[[]v1alpha1.SchemaChange]{},
+		installed: map[Key]v1alpha1.LockedPackage{},
+	}
+	for _, l := range in.Installed {
+		p.installed[KeyOf(l)] = l
 	}
 
-	out := Plan{Held: map[Key]string{}}
+	out := Plan{Held: map[Key]Hold{}}
 	var auto, manual []Key
-	for _, p := range in.Packages {
-		if p.InstalledBy != v1alpha1.InstalledByUser || !changed(p, installed[p.Key()], in.InstalledSettings, reg) {
+	tried := map[Key]bool{}
+	for _, pkg := range in.Packages {
+		l, ok := p.installed[pkg.Key()]
+		if !p.changed(ctx, pkg, l, ok) {
 			continue
 		}
-		if why, ok := in.Holds[p.Key()]; ok {
-			out.Held[p.Key()] = why
+		if h, ok := in.Holds[pkg.Key()]; ok {
+			out.Held[pkg.Key()] = h
 			continue
 		}
-		if p.Manual {
-			manual = append(manual, p.Key())
+		tried[pkg.Key()] = true
+		if pkg.Manual {
+			manual = append(manual, pkg.Key())
 			continue
 		}
-		auto = append(auto, p.Key())
+		auto = append(auto, pkg.Key())
 	}
 	slices.SortFunc(auto, compareKeys)
 
-	p := planner{in: in, held: out.Held}
+	// A LockRevision awaiting approval already covers every change, so
+	// there's nothing to resolve again until a user approves it or
+	// something changes.
+	if aw := in.AwaitingApproval; aw != nil && p.covers(aw.Packages, tried) {
+		out.Packages = slices.Clone(in.Installed)
+		out.Approval = aw.Packages
+		out.ApprovalChanges = aw.Changes
+		return out
+	}
 
-	base, ok := p.try(nil, in.Installed)
-	if !ok {
-		// The installed packages don't plan, so nothing can change. That
-		// happens if what's installed is broken, for example because two
-		// packages define the same API, if the registry can't serve an
-		// installed package, or if Crossplane no longer satisfies an
-		// installed package's constraints. Hold back every change rather
-		// than make things worse.
+	base, err := p.try(ctx, nil, in.Installed)
+	if err != nil {
+		// Planning can't resolve the installed packages as they are,
+		// for example because a dependency someone deleted can't be
+		// fetched again, so every change would fail the same way.
 		for _, k := range append(auto, manual...) {
-			out.Held[k] = base.err.Error()
+			out.Held[k] = holdFor(err)
 		}
 		out.Packages = slices.Clone(in.Installed)
 		return out
 	}
 
-	a, breaking := p.accept(base, auto, in.Installed, false)
+	// Returning to an earlier LockRevision restores what it installed,
+	// dependencies included, rather than resolving them again.
+	if r, ok := p.rollback(ctx, base, tried); ok {
+		out.Packages = r.Packages
+		out.Changes = r.Changes
+		out.Approval = r.Approval
+		out.ApprovalChanges = r.ApprovalChanges
+		return out
+	}
+
+	a, breaking := p.accept(ctx, base, auto, in.Installed, false, out.Held)
 	out.Packages = a.res.packages
 	out.Changes = changes(in.Installed, a.res.packages, a.res.replaced, a.sc)
 
@@ -255,71 +309,78 @@ func Compute(in Input) Plan {
 		return out
 	}
 
-	b, _ := p.accept(a, manual, a.res.packages, true)
+	b, _ := p.accept(ctx, a, manual, a.res.packages, true, out.Held)
 	if len(b.keys) == len(a.keys) {
 		return out
 	}
 	out.Approval = b.res.packages
-	out.ApprovalChanges = changes(a.res.packages, b.res.packages, b.res.replaced, b.sc)
-
-	// Each change that needs approval says why.
-	isManual := map[Key]bool{}
-	for _, p := range in.Packages {
-		isManual[p.Key()] = p.Manual
-	}
-	for i, c := range out.ApprovalChanges {
-		switch {
-		case isManual[Key{Kind: c.Kind, Name: c.Name}]:
-			out.ApprovalChanges[i].NeedsApproval = v1alpha1.ApprovalManualActivationPolicy
-		case c.Schema == v1alpha1.SchemaBreaking:
-			out.ApprovalChanges[i].NeedsApproval = v1alpha1.ApprovalBreakingSchemaChange
-		}
-	}
-
+	out.ApprovalChanges = needsApproval(in, changes(a.res.packages, b.res.packages, b.res.replaced, b.sc))
 	return out
 }
 
-// A planner tries to accept changed roots.
-type planner struct {
-	in   Input
-	held map[Key]string
+// needsApproval says why each change that needs approval needs it.
+func needsApproval(in Input, cs []v1alpha1.PackageChange) []v1alpha1.PackageChange {
+	manual := map[Key]bool{}
+	for _, p := range in.Packages {
+		manual[p.Key()] = p.Manual
+	}
+	for i, c := range cs {
+		switch {
+		case manual[Key{Kind: c.Kind, Name: c.Name}]:
+			cs[i].NeedsApproval = v1alpha1.ApprovalManualActivationPolicy
+		case c.Schema == v1alpha1.SchemaBreaking:
+			cs[i].NeedsApproval = v1alpha1.ApprovalBreakingSchemaChange
+		}
+	}
+	return cs
 }
 
-// An attempt to accept a set of changed roots.
+// A planner plans one set of inputs.
+type planner struct {
+	in        Input
+	reg       *memoRegistry
+	xp        Crossplane
+	validator Validator
+	validated map[validation]memo[[]v1alpha1.SchemaChange]
+	installed map[Key]v1alpha1.LockedPackage
+}
+
+// An attempt to accept a set of changes.
 type attempt struct {
 	keys []Key
 	res  result
 	sc   map[Key][]v1alpha1.SchemaChange
-	err  error
 }
 
-// try to accept the supplied changed roots, resolving then validating them
-// relative to the supplied base packages.
-func (p planner) try(keys []Key, base []v1alpha1.LockedPackage) (attempt, bool) {
+// try to accept the supplied changes, resolving then validating them relative
+// to the supplied base packages.
+func (p *planner) try(ctx context.Context, keys []Key, base []v1alpha1.LockedPackage) (attempt, error) {
 	a := attempt{keys: keys}
-	a.res, a.err = resolve(p.in, keys)
-	if a.err != nil {
-		return a, false
+	accepted := map[Key]bool{}
+	for _, k := range keys {
+		accepted[k] = true
 	}
-	var v Validation
-	v, a.err = p.in.Validator.Validate(base, a.res.packages)
-	a.sc = v.SchemaChanges
-	return a, a.err == nil
+	var err error
+	if a.res, err = resolve(ctx, p, accepted); err != nil {
+		return a, err
+	}
+	a.sc, err = p.validate(ctx, base, a.res.packages, a.res.replaced)
+	return a, err
 }
 
-// accept as many candidate roots as possible on top of an accepted attempt.
+// accept as many candidate changes as possible on top of an accepted attempt.
 // It first tries to accept every candidate together. When that fails it
 // accepts them one at a time in name order, holding back each one that fails,
-// then retries those it held back until it accepts no more. A root that only
-// plans with another sorts after it may need the retry. Unless breaking
+// then retries those it held back until it accepts no more. A change that only
+// plans with another that sorts after it may need the retry. Unless breaking
 // changes are allowed, it returns the candidates whose changes are otherwise
 // valid but breaking, which need approval.
-func (p planner) accept(accepted attempt, candidates []Key, base []v1alpha1.LockedPackage, allowBreaking bool) (attempt, []Key) {
+func (p *planner) accept(ctx context.Context, accepted attempt, candidates []Key, base []v1alpha1.LockedPackage, allowBreaking bool, held map[Key]Hold) (attempt, []Key) {
 	if len(candidates) == 0 {
 		return accepted, nil
 	}
 
-	if a, ok := p.try(append(slices.Clone(accepted.keys), candidates...), base); ok && (allowBreaking || !p.breaking(accepted, a, candidates)) {
+	if a, err := p.try(ctx, append(slices.Clone(accepted.keys), candidates...), base); err == nil && (allowBreaking || !unapprovedBreaking(p.in, accepted, a, candidates)) {
 		return a, nil
 	}
 
@@ -328,14 +389,14 @@ func (p planner) accept(accepted attempt, candidates []Key, base []v1alpha1.Lock
 	for {
 		var failed []Key
 		for _, k := range pending {
-			a, ok := p.try(append(slices.Clone(accepted.keys), k), base)
-			if !ok {
-				p.held[k] = a.err.Error()
+			a, err := p.try(ctx, append(slices.Clone(accepted.keys), k), base)
+			if err != nil {
+				held[k] = holdFor(err)
 				failed = append(failed, k)
 				continue
 			}
-			delete(p.held, k)
-			if !allowBreaking && p.breaking(accepted, a, []Key{k}) {
+			delete(held, k)
+			if !allowBreaking && unapprovedBreaking(p.in, accepted, a, []Key{k}) {
 				breaking = append(breaking, k)
 				continue
 			}
@@ -348,11 +409,161 @@ func (p planner) accept(accepted attempt, candidates []Key, base []v1alpha1.Lock
 	}
 }
 
-// breaking returns true if an attempt makes breaking schema changes, beyond
-// those the attempt it builds on already made, that the supplied candidate
-// roots haven't approved in advance.
-func (p planner) breaking(from, to attempt, candidates []Key) bool {
-	return unapprovedBreaking(p.in, from, to, candidates)
+// validation identifies a change to one package. Validating it gives the same
+// answer however many attempts include it.
+type validation struct {
+	key  Key
+	from string
+	to   string
+}
+
+// validate the packages a candidate set changes relative to a base set, and
+// return how each changes its schemas. A package that replaces another
+// changes from the package it replaces. A package whose digest doesn't change
+// installs nothing new, so there's nothing to validate.
+func (p *planner) validate(ctx context.Context, base, candidate []v1alpha1.LockedPackage, replaced map[Key]Key) (map[Key][]v1alpha1.SchemaChange, error) {
+	before := map[Key]v1alpha1.LockedPackage{}
+	for _, l := range base {
+		before[KeyOf(l)] = l
+	}
+	replaces := map[Key]Key{}
+	for old, replacement := range replaced {
+		replaces[replacement] = old
+	}
+
+	out := map[Key][]v1alpha1.SchemaChange{}
+	for _, l := range candidate {
+		k := KeyOf(l)
+		b, existed := before[k]
+		if !existed {
+			b, existed = before[replaces[k]]
+		}
+		if existed && b.Digest == l.Digest {
+			continue
+		}
+
+		v := validation{key: k, to: l.Digest}
+		if existed {
+			v.from = b.Digest
+		}
+		m, ok := p.validated[v]
+		if !ok {
+			m.v, m.err = p.validateOne(ctx, k, b, existed, l)
+			p.validated[v] = m
+		}
+		if m.err != nil {
+			return nil, m.err
+		}
+		if len(m.v) > 0 {
+			out[k] = m.v
+		}
+	}
+	return out, nil
+}
+
+// validateOne validates a change to one package.
+func (p *planner) validateOne(ctx context.Context, k Key, from v1alpha1.LockedPackage, existed bool, to v1alpha1.LockedPackage) ([]v1alpha1.SchemaChange, error) {
+	contents, err := p.reg.Get(ctx, Ref(to.Source, to.Digest), to.Settings.PackagePullSecrets...)
+	if err != nil {
+		return nil, errors.Wrapf(err, "cannot fetch %s", k)
+	}
+	var installed *Contents
+	if existed {
+		c, err := p.reg.Get(ctx, Ref(from.Source, from.Digest), from.Settings.PackagePullSecrets...)
+		if err != nil {
+			return nil, errors.Wrapf(err, "cannot fetch installed %s %s", from.Kind, from.Name)
+		}
+		installed = &c
+	}
+	return p.validator.Validate(ctx, k, installed, &contents)
+}
+
+// changed returns true if a package differs from how it's installed. A root
+// changes when its spec does. A package the package manager installed changes
+// only when someone edits its settings. Planning chooses its version.
+func (p *planner) changed(ctx context.Context, pkg Package, l v1alpha1.LockedPackage, installed bool) bool {
+	if pkg.Frozen {
+		return false
+	}
+	if !installed {
+		// A package the package manager created for a LockRevision that
+		// never activated isn't installed, and nothing plans it until a
+		// dependency needs it.
+		return pkg.InstalledBy == v1alpha1.InstalledByUser
+	}
+	if !Installs(l, pkg) {
+		return true
+	}
+	if pkg.InstalledBy != v1alpha1.InstalledByUser || !pkg.Refresh {
+		return false
+	}
+	src, ver, err := ParseRef(pkg.Ref)
+	if err != nil || IsDigest(ver) || PinnedDigest(pkg.Ref) != "" {
+		return false
+	}
+	// Ask whether the tag moved. A tag the registry doesn't serve is a
+	// change planning can't make, and holds back.
+	c, err := p.reg.Get(ctx, Ref(src, ver), pkg.Settings.PackagePullSecrets...)
+	return err != nil || c.Digest != l.Digest
+}
+
+// Installs returns true if a locked package installs a package's spec. A root's
+// source, version, pinned digest, and settings must match. A package the
+// package manager installed only needs the same settings, because planning
+// chooses its version.
+func Installs(l v1alpha1.LockedPackage, p Package) bool {
+	if !SameSettings(l.Settings, p.Settings) {
+		return false
+	}
+	if p.InstalledBy != v1alpha1.InstalledByUser {
+		return true
+	}
+	src, ver, err := ParseRef(p.Ref)
+	if err != nil || src != l.Source || ver != l.Version {
+		return false
+	}
+	d := PinnedDigest(p.Ref)
+	return d == "" || d == l.Digest
+}
+
+// covers returns true if a set of packages that awaits approval makes every
+// supplied change, and no root change that's since been undone.
+func (p *planner) covers(awaiting []v1alpha1.LockedPackage, changes map[Key]bool) bool {
+	pkgs := map[Key]Package{}
+	for _, pkg := range p.in.Packages {
+		pkgs[pkg.Key()] = pkg
+	}
+	byKey := map[Key]v1alpha1.LockedPackage{}
+	for _, l := range awaiting {
+		byKey[KeyOf(l)] = l
+	}
+	for k := range changes {
+		l, ok := byKey[k]
+		if !ok || !Installs(l, pkgs[k]) || pkgs[k].Refresh {
+			return false
+		}
+	}
+	for k, l := range byKey {
+		_, exists := pkgs[k]
+		if l.InstalledBy == v1alpha1.InstalledByUser && !exists {
+			// A root someone deleted.
+			return false
+		}
+		i, installed := p.installed[k]
+		if installed && i.Revision == l.Revision {
+			continue
+		}
+		// It changes a package. If that's a root, or a package someone
+		// edited the settings of, the change must still be wanted. A
+		// dependency's version changes because a root's does.
+		if l.InstalledBy == v1alpha1.InstalledByUser && !changes[k] {
+			return false
+		}
+		if installed && !SameSettings(l.Settings, i.Settings) && !changes[k] {
+			return false
+		}
+	}
+	return true
 }
 
 // unapprovedBreaking returns true if an attempt makes breaking schema changes
@@ -386,45 +597,6 @@ func unapprovedBreaking(in Input, from, to attempt, candidates []Key) bool {
 	return false
 }
 
-// changed returns true if a user-installed package differs from the package
-// installed for it.
-func changed(p Package, l v1alpha1.LockedPackage, installed map[Key]Settings, reg Registry) bool {
-	if l.Name == "" {
-		return !p.Frozen
-	}
-	if p.Frozen {
-		return false
-	}
-	src, ver, err := ParseRef(p.Ref)
-	if err != nil {
-		return true
-	}
-	if src != l.Source || ver != l.Version {
-		return true
-	}
-	if d := PinnedDigest(p.Ref); d != "" && d != l.Digest {
-		return true
-	}
-	if p.Refresh && !IsDigest(ver) && PinnedDigest(p.Ref) == "" {
-		c, err := reg.Get(p.Ref)
-		if err != nil || c.Digest != l.Digest {
-			return true
-		}
-	}
-	if RevisionName(p.Name, l.Digest, p.Settings) == l.Revision {
-		return false
-	}
-	// A revision the package manager adopted has another name, so compare
-	// its settings.
-	s, ok := installed[p.Key()]
-	return !ok || !sameSettings(p.Name, l.Digest, s, p.Settings)
-}
-
-// sameSettings returns true if two settings name the same revision.
-func sameSettings(pkg, digest string, a, b Settings) bool {
-	return RevisionName(pkg, digest, a) == RevisionName(pkg, digest, b)
-}
-
 // changes computes the changes to packages from one set to another.
 func changes(from, to []v1alpha1.LockedPackage, replaced map[Key]Key, sc map[Key][]v1alpha1.SchemaChange) []v1alpha1.PackageChange {
 	before := map[Key]v1alpha1.LockedPackage{}
@@ -446,8 +618,8 @@ func changes(from, to []v1alpha1.LockedPackage, replaced map[Key]Key, sc map[Key
 		if existed {
 			c.From = Ref(b.Source, b.Version)
 		}
-		c.SchemaChanges = sc[k]
 		c.Schema = summarise(sc[k])
+		c.SchemaChanges, c.OmittedSchemaChanges = listed(sc[k])
 		out = append(out, c)
 	}
 	for k, b := range before {
@@ -459,11 +631,11 @@ func changes(from, to []v1alpha1.LockedPackage, replaced map[Key]Key, sc map[Key
 
 	for i := range out {
 		k := Key{Kind: out[i].Kind, Name: out[i].Name}
-		if nu, ok := replaced[k]; ok {
-			out[i].ReplacedBy = nu.Name
+		if by, ok := replaced[k]; ok {
+			out[i].ReplacedBy = by.Name
 		}
-		for old, nu := range replaced {
-			if nu == k {
+		for old, replacement := range replaced {
+			if replacement == k {
 				out[i].Replaces = old.Name
 			}
 		}
@@ -473,6 +645,28 @@ func changes(from, to []v1alpha1.LockedPackage, replaced map[Key]Key, sc map[Key
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
 	})
 	return out
+}
+
+// listed returns at most MaxSchemaChanges schema changes, breaking changes
+// first, and how many it omits. A LockRevision records its plan in one object,
+// which the API server limits in size, and a large upgrade can change every
+// field of hundreds of APIs.
+func listed(sc []v1alpha1.SchemaChange) ([]v1alpha1.SchemaChange, int64) {
+	if len(sc) <= v1alpha1.MaxSchemaChanges {
+		return sc, 0
+	}
+	out := slices.Clone(sc)
+	slices.SortStableFunc(out, func(a, b v1alpha1.SchemaChange) int {
+		switch {
+		case a.Type.Breaking() == b.Type.Breaking():
+			return 0
+		case a.Type.Breaking():
+			return -1
+		default:
+			return 1
+		}
+	})
+	return out[:v1alpha1.MaxSchemaChanges], int64(len(sc) - v1alpha1.MaxSchemaChanges)
 }
 
 func summarise(sc []v1alpha1.SchemaChange) v1alpha1.SchemaSummary {
@@ -491,38 +685,65 @@ func compareKeys(a, b Key) int {
 	return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Kind, b.Kind))
 }
 
+// SameSettings returns true if two packages' revisions would have the same
+// settings.
+func SameSettings(a, b v1alpha1.PackageSettings) bool {
+	return revisionSettings(a) == revisionSettings(b)
+}
+
+// fetchError is an error fetching a package or listing its repository's tags.
+type fetchError struct{ error }
+
+func (e fetchError) Unwrap() error { return e.error }
+
+// holdFor returns why planning holds back a change that failed to plan. A
+// change that needs a package planning can't fetch is still unpacking.
+// Anything else is a conflict.
+func holdFor(err error) Hold {
+	if errors.As(err, &fetchError{}) {
+		return Hold{Reason: HoldUnpacking, Message: err.Error()}
+	}
+	return Hold{Reason: HoldConflict, Message: err.Error()}
+}
+
+type memo[T any] struct {
+	v   T
+	err error
+}
+
 // memoRegistry fetches each reference, and lists each repository's tags, once
 // per plan, so planning never resolves the same tag twice.
 type memoRegistry struct {
 	inner    Registry
-	got      map[string]memoGet
-	versions map[string]memoVersions
+	got      map[string]memo[Contents]
+	versions map[string]memo[[]string]
 }
 
-type memoGet struct {
-	c   Contents
-	err error
-}
-
-type memoVersions struct {
-	v   []string
-	err error
-}
-
-func (r *memoRegistry) Get(ref string) (Contents, error) {
+func (r *memoRegistry) Get(ctx context.Context, ref string, pullSecrets ...string) (Contents, error) {
 	if m, ok := r.got[ref]; ok {
-		return m.c, m.err
+		return m.v, m.err
 	}
-	c, err := r.inner.Get(ref)
-	r.got[ref] = memoGet{c: c, err: err}
+	c, err := r.inner.Get(ctx, ref, pullSecrets...)
+	if err != nil {
+		err = fetchError{err}
+	}
+	r.got[ref] = memo[Contents]{v: c, err: err}
 	return c, err
 }
 
-func (r *memoRegistry) Versions(source string) ([]string, error) {
+func (r *memoRegistry) Versions(ctx context.Context, source string, pullSecrets ...string) ([]string, error) {
 	if m, ok := r.versions[source]; ok {
 		return m.v, m.err
 	}
-	v, err := r.inner.Versions(source)
-	r.versions[source] = memoVersions{v: v, err: err}
+	v, err := r.inner.Versions(ctx, source, pullSecrets...)
+	if err != nil {
+		err = fetchError{err}
+	}
+	r.versions[source] = memo[[]string]{v: v, err: err}
 	return v, err
+}
+
+// sortedKeys returns a map's keys in name order.
+func sortedKeys[V any](m map[Key]V) []Key {
+	return slices.SortedFunc(maps.Keys(m), compareKeys)
 }

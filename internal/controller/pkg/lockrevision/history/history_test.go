@@ -61,8 +61,12 @@ func withDeleted() option {
 	}
 }
 
-func withAnnotations(a map[string]string) option {
-	return func(lr *v1alpha1.LockRevision) { lr.SetAnnotations(a) }
+func withOrigin(o v1alpha1.LockRevisionOrigin) option {
+	return func(lr *v1alpha1.LockRevision) { lr.Spec.Origin = o }
+}
+
+func withBase(name string) option {
+	return func(lr *v1alpha1.LockRevision) { lr.Spec.Base = name }
 }
 
 func withPackages(pkgs ...v1alpha1.LockedPackage) option {
@@ -91,9 +95,9 @@ func superseded() []option {
 	return []option{withPhase(v1alpha1.PhaseDone), withActive(corev1.ConditionFalse, v1alpha1.ReasonSuperseded)}
 }
 
-func names(lrs []v1alpha1.LockRevision) []string {
-	out := make([]string, 0, len(lrs))
-	for _, lr := range lrs {
+func names(lockRevisions []v1alpha1.LockRevision) []string {
+	out := make([]string, 0, len(lockRevisions))
+	for _, lr := range lockRevisions {
 		out = append(out, lr.GetName())
 	}
 	return out
@@ -114,18 +118,13 @@ func TestIsAdopted(t *testing.T) {
 		want   bool
 	}{
 		"Adopted": {
-			reason: "A LockRevision annotated as adopted locks packages the control plane already ran.",
-			lr:     lockRevision("a", 1, withAnnotations(map[string]string{AnnotationAdopted: "true"})),
+			reason: "A LockRevision adoption created locks packages the control plane already ran.",
+			lr:     lockRevision("a", 1, withOrigin(v1alpha1.LockRevisionAdopted)),
 			want:   true,
 		},
-		"NotTrue": {
-			reason: "Only the value true marks a LockRevision adopted.",
-			lr:     lockRevision("a", 1, withAnnotations(map[string]string{AnnotationAdopted: "false"})),
-			want:   false,
-		},
-		"NoAnnotations": {
+		"Planned": {
 			reason: "A LockRevision the package manager planned isn't adopted.",
-			lr:     lockRevision("a", 1),
+			lr:     lockRevision("a", 1, withOrigin(v1alpha1.LockRevisionPlanned)),
 			want:   false,
 		},
 	}
@@ -193,13 +192,13 @@ func TestPredicates(t *testing.T) {
 
 func TestContracting(t *testing.T) {
 	cases := map[string]struct {
-		reason string
-		lrs    []v1alpha1.LockRevision
-		want   string
+		reason        string
+		lockRevisions []v1alpha1.LockRevision
+		want          string
 	}{
 		"Contracting": {
 			reason: "The LockRevision in the contract phase is contracting.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("old", 1, superseded()...),
 				lockRevision("contracting", 2, withPhase(v1alpha1.PhaseContract), withActive(corev1.ConditionTrue, v1alpha1.ReasonCommitted)),
 				lockRevision("next", 3),
@@ -208,7 +207,7 @@ func TestContracting(t *testing.T) {
 		},
 		"NoneContracting": {
 			reason: "No LockRevision is contracting unless one is in the contract phase.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("active", 1, committed()...),
 				lockRevision("activating", 2, activating(v1alpha1.PhaseCommit)...),
 			},
@@ -221,7 +220,7 @@ func TestContracting(t *testing.T) {
 	}
 	for n, tc := range cases {
 		t.Run(n, func(t *testing.T) {
-			got := name(Contracting(tc.lrs))
+			got := name(Contracting(tc.lockRevisions))
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("\n%s\nContracting(...): -want, +got:\n%s", tc.reason, diff)
 			}
@@ -231,13 +230,13 @@ func TestContracting(t *testing.T) {
 
 func TestActive(t *testing.T) {
 	cases := map[string]struct {
-		reason string
-		lrs    []v1alpha1.LockRevision
-		want   string
+		reason        string
+		lockRevisions []v1alpha1.LockRevision
+		want          string
 	}{
 		"NewestCommitted": {
 			reason: "The newest committed LockRevision is active, wherever it is in the list.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("one", 1, committed()...),
 				lockRevision("three", 3, committed()...),
 				lockRevision("two", 2, committed()...),
@@ -246,7 +245,7 @@ func TestActive(t *testing.T) {
 		},
 		"Degraded": {
 			reason: "A LockRevision that rolled forward degraded is active.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("one", 1, superseded()...),
 				lockRevision("two", 2, degraded()...),
 			},
@@ -254,7 +253,7 @@ func TestActive(t *testing.T) {
 		},
 		"IgnoresUncommitted": {
 			reason: "A newer LockRevision that's activating, failed, or waiting doesn't displace the active one.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("one", 1, committed()...),
 				lockRevision("two", 2, failed()...),
 				lockRevision("three", 3, activating(v1alpha1.PhaseHandOff)...),
@@ -264,7 +263,7 @@ func TestActive(t *testing.T) {
 		},
 		"NoneActive": {
 			reason: "There's no active LockRevision until one commits.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("one", 1, activating(v1alpha1.PhaseExpand)...),
 			},
 			want: "",
@@ -272,7 +271,7 @@ func TestActive(t *testing.T) {
 	}
 	for n, tc := range cases {
 		t.Run(n, func(t *testing.T) {
-			got := name(Active(tc.lrs))
+			got := name(Active(tc.lockRevisions))
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("\n%s\nActive(...): -want, +got:\n%s", tc.reason, diff)
 			}
@@ -282,13 +281,13 @@ func TestActive(t *testing.T) {
 
 func TestActivating(t *testing.T) {
 	cases := map[string]struct {
-		reason string
-		lrs    []v1alpha1.LockRevision
-		want   string
+		reason        string
+		lockRevisions []v1alpha1.LockRevision
+		want          string
 	}{
 		"Activating": {
 			reason: "The LockRevision that started and hasn't committed or failed is activating.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("active", 1, committed()...),
 				lockRevision("failed", 2, failed()...),
 				lockRevision("activating", 3, activating(v1alpha1.PhasePromote)...),
@@ -298,7 +297,7 @@ func TestActivating(t *testing.T) {
 		},
 		"NoneActivating": {
 			reason: "No LockRevision is activating while the next one waits to start.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("active", 1, committed()...),
 				lockRevision("next", 2, withActive(corev1.ConditionFalse, v1alpha1.ReasonPending)),
 			},
@@ -307,7 +306,7 @@ func TestActivating(t *testing.T) {
 	}
 	for n, tc := range cases {
 		t.Run(n, func(t *testing.T) {
-			got := name(Activating(tc.lrs))
+			got := name(Activating(tc.lockRevisions))
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("\n%s\nActivating(...): -want, +got:\n%s", tc.reason, diff)
 			}
@@ -317,22 +316,22 @@ func TestActivating(t *testing.T) {
 
 func TestNext(t *testing.T) {
 	cases := map[string]struct {
-		reason string
-		lrs    []v1alpha1.LockRevision
-		want   string
+		reason        string
+		lockRevisions []v1alpha1.LockRevision
+		want          string
 	}{
 		"OldestWaiting": {
-			reason: "The oldest approved LockRevision newer than the active one activates next, wherever it is in the list.",
-			lrs: []v1alpha1.LockRevision{
-				lockRevision("four", 4),
+			reason: "The oldest approved LockRevision that builds on the active one activates next, wherever it is in the list.",
+			lockRevisions: []v1alpha1.LockRevision{
+				lockRevision("four", 4, withBase("one")),
 				lockRevision("one", 1, committed()...),
-				lockRevision("three", 3),
+				lockRevision("three", 3, withBase("one")),
 			},
 			want: "three",
 		},
 		"NoActive": {
-			reason: "With no active LockRevision, the oldest approved one activates next.",
-			lrs: []v1alpha1.LockRevision{
+			reason: "With no active LockRevision, the oldest approved one with no base activates next.",
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("two", 2),
 				lockRevision("one", 1),
 			},
@@ -340,7 +339,7 @@ func TestNext(t *testing.T) {
 		},
 		"OlderThanActive": {
 			reason: "A LockRevision no newer than the active one never activates, even if it never started.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("one", 1),
 				lockRevision("two", 2, committed()...),
 			},
@@ -348,35 +347,53 @@ func TestNext(t *testing.T) {
 		},
 		"SkipsStarted": {
 			reason: "A LockRevision that started, including one that failed, doesn't activate again.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("one", 1, committed()...),
-				lockRevision("two", 2, failed()...),
-				lockRevision("three", 3, activating(v1alpha1.PhaseExpand)...),
-				lockRevision("four", 4),
+				lockRevision("two", 2, append(failed(), withBase("one"))...),
+				lockRevision("three", 3, append(activating(v1alpha1.PhaseExpand), withBase("one"))...),
+				lockRevision("four", 4, withBase("one")),
 			},
 			want: "four",
 		},
 		"SkipsUnapproved": {
 			reason: "A LockRevision that awaits approval doesn't activate.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("one", 1, committed()...),
-				lockRevision("two", 2, withDesiredState(v1alpha1.LockRevisionInactive)),
-				lockRevision("three", 3),
+				lockRevision("two", 2, withBase("one"), withDesiredState(v1alpha1.LockRevisionInactive)),
+				lockRevision("three", 3, withBase("one")),
 			},
 			want: "three",
 		},
 		"SkipsDeleted": {
 			reason: "A LockRevision that's being deleted doesn't activate.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("one", 1, committed()...),
-				lockRevision("two", 2, withDeleted()),
-				lockRevision("three", 3),
+				lockRevision("two", 2, withBase("one"), withDeleted()),
+				lockRevision("three", 3, withBase("one")),
 			},
 			want: "three",
 		},
+		"WaitsForBase": {
+			reason: "A LockRevision that builds on one that hasn't activated yet waits for it.",
+			lockRevisions: []v1alpha1.LockRevision{
+				lockRevision("one", 1, committed()...),
+				lockRevision("two", 2, append(activating(v1alpha1.PhaseHandOff), withBase("one"))...),
+				lockRevision("three", 3, withBase("two")),
+			},
+			want: "",
+		},
+		"NeverOnFailedBase": {
+			reason: "A LockRevision that builds on one that failed never activates. It would make the change that failed again.",
+			lockRevisions: []v1alpha1.LockRevision{
+				lockRevision("one", 1, committed()...),
+				lockRevision("two", 2, append(failed(), withBase("one"))...),
+				lockRevision("three", 3, withBase("two")),
+			},
+			want: "",
+		},
 		"NoneWaiting": {
 			reason: "Nothing activates next once every LockRevision has started.",
-			lrs: []v1alpha1.LockRevision{
+			lockRevisions: []v1alpha1.LockRevision{
 				lockRevision("one", 1, committed()...),
 			},
 			want: "",
@@ -384,7 +401,7 @@ func TestNext(t *testing.T) {
 	}
 	for n, tc := range cases {
 		t.Run(n, func(t *testing.T) {
-			got := name(Next(tc.lrs))
+			got := name(Next(tc.lockRevisions))
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("\n%s\nNext(...): -want, +got:\n%s", tc.reason, diff)
 			}
@@ -406,14 +423,14 @@ func TestNewest(t *testing.T) {
 
 func TestMaxRevision(t *testing.T) {
 	cases := map[string]struct {
-		reason string
-		lrs    []v1alpha1.LockRevision
-		want   int64
+		reason        string
+		lockRevisions []v1alpha1.LockRevision
+		want          int64
 	}{
 		"Highest": {
-			reason: "The highest revision of any LockRevision, wherever it is in the list.",
-			lrs:    []v1alpha1.LockRevision{lockRevision("two", 2), lockRevision("five", 5), lockRevision("one", 1)},
-			want:   5,
+			reason:        "The highest revision of any LockRevision, wherever it is in the list.",
+			lockRevisions: []v1alpha1.LockRevision{lockRevision("two", 2), lockRevision("five", 5), lockRevision("one", 1)},
+			want:          5,
 		},
 		"Empty": {
 			reason: "A control plane with no LockRevisions has revision zero, so the first is revision one.",
@@ -422,7 +439,7 @@ func TestMaxRevision(t *testing.T) {
 	}
 	for n, tc := range cases {
 		t.Run(n, func(t *testing.T) {
-			got := MaxRevision(tc.lrs)
+			got := MaxRevision(tc.lockRevisions)
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("\n%s\nMaxRevision(...): -want, +got:\n%s", tc.reason, diff)
 			}
@@ -431,50 +448,20 @@ func TestMaxRevision(t *testing.T) {
 }
 
 func TestName(t *testing.T) {
-	nop := v1alpha1.LockedPackage{
-		APIVersion:  "pkg.crossplane.io/v1",
-		Kind:        "Provider",
-		Name:        "provider-nop",
-		InstalledBy: v1alpha1.InstalledByUser,
-		Source:      "xpkg.crossplane.io/crossplane-contrib/provider-nop",
-		Version:     "v0.4.0",
-		Digest:      "sha256:abc",
-		Revision:    "provider-nop-abc",
-	}
-	upgraded := nop
-	upgraded.Version = "v0.5.0"
-
 	cases := map[string]struct {
-		reason string
-		pkgs   []v1alpha1.LockedPackage
-		want   string
+		reason   string
+		revision int64
+		want     string
 	}{
-		// The names below are the first 12 hex characters of the
-		// SHA-256 of the JSON encoded packages, computed outside Go.
-		"Nil": {
-			reason: "Nil packages name the same LockRevision as an empty list.",
-			pkgs:   nil,
-			want:   "lock-4f53cda18c2b",
-		},
-		"Empty": {
-			reason: "An empty list of packages has a stable name.",
-			pkgs:   []v1alpha1.LockedPackage{},
-			want:   "lock-4f53cda18c2b",
-		},
-		"Packages": {
-			reason: "A LockRevision's name is derived from its packages, so it's the same across releases that encode them the same way.",
-			pkgs:   []v1alpha1.LockedPackage{nop},
-			want:   "lock-fcfa1c213489",
-		},
-		"DifferentPackages": {
-			reason: "LockRevisions that install different packages have different names.",
-			pkgs:   []v1alpha1.LockedPackage{upgraded},
-			want:   "lock-0c105552da07",
+		"Revision": {
+			reason:   "A LockRevision is named for its revision number, so two package managers can't both create the next one.",
+			revision: 7,
+			want:     "lock-7",
 		},
 	}
 	for n, tc := range cases {
 		t.Run(n, func(t *testing.T) {
-			got := Name(tc.pkgs)
+			got := Name(tc.revision)
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("\n%s\nName(...): -want, +got:\n%s", tc.reason, diff)
 			}

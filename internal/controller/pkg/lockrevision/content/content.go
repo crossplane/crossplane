@@ -130,7 +130,7 @@ func (p *Package) APIs() []string {
 
 // Contents returns what the planner needs to know about the package.
 func (p *Package) Contents() plan.Contents {
-	c := plan.Contents{Digest: p.Digest, Kind: p.Kind(), Dependencies: p.Meta.GetDependencies(), APIs: p.APIs()}
+	c := plan.Contents{Digest: p.Digest, Kind: p.Kind(), Dependencies: p.Meta.GetDependencies(), APIs: p.APIs(), Objects: p.Objects}
 	if cs := p.Meta.GetCrossplaneConstraints(); cs != nil {
 		c.Crossplane = cs.Version
 	}

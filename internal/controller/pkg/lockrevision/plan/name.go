@@ -28,19 +28,26 @@ import (
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
+
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 )
 
 // RevisionName returns the name of a package's revision at a digest, with the
 // supplied settings. Reverting a package to an earlier digest and settings
-// returns to the revision it had before.
-func RevisionName(pkg, digest string, s Settings) string {
-	s.PullSecrets = slices.Sorted(slices.Values(s.PullSecrets))
-	b, _ := json.Marshal(struct { //nolint:errchkjson // Can't fail; every field is a string, bool, or string map.
-		Digest   string   `json:"digest"`
-		Settings Settings `json:"settings"`
-	}{Digest: digest, Settings: s})
-	h := sha256.Sum256(b)
+// returns to the revision it had before. The name is truncated to fit, so the
+// hash includes the package's name: two packages whose long names share a
+// prefix don't share a revision.
+func RevisionName(pkg, digest string, s v1alpha1.PackageSettings) string {
+	h := sha256.Sum256([]byte(pkg + "\n" + digest + "\n" + revisionSettings(s)))
 	return xpkg.FriendlyID(pkg, hex.EncodeToString(h[:]))
+}
+
+// revisionSettings returns settings in a canonical form: two revisions with
+// the same canonical settings have the same settings.
+func revisionSettings(s v1alpha1.PackageSettings) string {
+	s.PackagePullSecrets = slices.Sorted(slices.Values(s.PackagePullSecrets))
+	b, _ := json.Marshal(s) //nolint:errchkjson // Can't fail; every field is a string, a bool, or a slice or map of strings.
+	return string(b)
 }
 
 // DerivedName returns the name the package manager gives a package it installs

@@ -344,7 +344,7 @@ func TestPackageContents(t *testing.T) {
 		want   plan.Contents
 	}{
 		"Contents": {
-			reason: "The planner learns a package's digest, kind, Crossplane constraint, dependencies, and APIs.",
+			reason: "The planner learns a package's digest, kind, Crossplane constraint, dependencies, APIs, and objects.",
 			pkg: &Package{
 				Digest: "sha256:abc",
 				Meta: &pkgmetav1.Provider{Spec: pkgmetav1.ProviderSpec{MetaSpec: pkgmetav1.MetaSpec{
@@ -359,6 +359,7 @@ func TestPackageContents(t *testing.T) {
 				Crossplane:   ">=v2.0.0",
 				Dependencies: deps,
 				APIs:         []string{"nops.nop.crossplane.io"},
+				Objects:      []*unstructured.Unstructured{object("apiextensions.k8s.io/v1", "CustomResourceDefinition", "nops.nop.crossplane.io", nil)},
 			},
 		},
 		"NoConstraint": {

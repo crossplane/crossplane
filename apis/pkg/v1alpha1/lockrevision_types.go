@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
@@ -93,6 +94,68 @@ const (
 	// LockRevision that awaits approval is Inactive.
 	LockRevisionInactive LockRevisionDesiredState = "Inactive"
 )
+
+// LockRevisionOrigin is how the package manager came to create a
+// LockRevision.
+// +kubebuilder:validation:Enum=Planned;Adopted
+type LockRevisionOrigin string
+
+// Origins of a LockRevision.
+const (
+	// LockRevisionPlanned LockRevisions change the packages the control
+	// plane runs.
+	LockRevisionPlanned LockRevisionOrigin = "Planned"
+
+	// LockRevisionAdopted LockRevisions lock the packages the control plane
+	// already ran when it started using LockRevisions. Their revisions ran
+	// before they activated, so there's nothing to restore if activating
+	// one fails.
+	LockRevisionAdopted LockRevisionOrigin = "Adopted"
+)
+
+// PackageSettings are the settings of a package that its PackageRevision
+// copies. Two revisions of a package at the same digest with the same
+// settings are the same revision.
+type PackageSettings struct {
+	// PackagePullSecrets are the names of the Secrets, in Crossplane's
+	// namespace, the package is pulled with.
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=253
+	// +listType=atomic
+	// +optional
+	PackagePullSecrets []string `json:"packagePullSecrets,omitempty"`
+
+	// PackagePullPolicy is when the package is pulled.
+	// +kubebuilder:validation:Enum=Always;IfNotPresent;Never
+	PackagePullPolicy corev1.PullPolicy `json:"packagePullPolicy"`
+
+	// IgnoreCrossplaneConstraints is true if the package installs whatever
+	// Crossplane version its metadata says it needs.
+	// +optional
+	IgnoreCrossplaneConstraints bool `json:"ignoreCrossplaneConstraints,omitempty"`
+
+	// SkipDependencyResolution is true if the package manager neither
+	// installs nor checks the package's dependencies.
+	// +optional
+	SkipDependencyResolution bool `json:"skipDependencyResolution,omitempty"`
+
+	// CommonLabels added to the objects the package installs.
+	// +kubebuilder:validation:MaxProperties=256
+	// +optional
+	CommonLabels map[string]string `json:"commonLabels,omitempty"`
+
+	// CommonAnnotations added to the objects the package installs.
+	// +kubebuilder:validation:MaxProperties=256
+	// +optional
+	CommonAnnotations map[string]string `json:"commonAnnotations,omitempty"`
+
+	// RuntimeConfigName is the name of the DeploymentRuntimeConfig the
+	// package's runtime uses. It's empty for a Configuration, which has no
+	// runtime.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	RuntimeConfigName string `json:"runtimeConfigName,omitempty"`
+}
 
 // A LockedDependency is a dependency of a locked package, and the package that
 // satisfies it.
@@ -173,6 +236,18 @@ type LockedPackage struct {
 	// +kubebuilder:validation:MaxLength=253
 	Revision string `json:"revision"`
 
+	// Settings the package's revision copies.
+	Settings PackageSettings `json:"settings"`
+
+	// APIs the package defines: the names of the CRDs its CRDs, MRDs, and
+	// XRDs define. Planning reads them to match dependencies by API, and
+	// to find conflicts, without fetching the package again.
+	// +kubebuilder:validation:MaxItems=4096
+	// +kubebuilder:validation:items:MaxLength=253
+	// +listType=atomic
+	// +optional
+	APIs []string `json:"apis,omitempty"`
+
 	// Dependencies of the package, and the packages that satisfy them.
 	// +kubebuilder:validation:MaxItems=256
 	// +listType=atomic
@@ -180,16 +255,38 @@ type LockedPackage struct {
 	Dependencies []LockedDependency `json:"dependencies,omitempty"`
 }
 
-// LockRevisionSpec specifies the packages a control plane should run.
+// LockRevisionSpec specifies the packages a control plane should run, and
+// how they change the packages it ran before. The package manager writes it
+// when it creates the LockRevision. Only desiredState changes afterwards.
+// +kubebuilder:validation:XValidation:rule="has(self.base) == has(oldSelf.base)",message="base is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.packages) == has(oldSelf.packages)",message="packages is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.changes) == has(oldSelf.changes)",message="changes is immutable"
 type LockRevisionSpec struct {
 	// Revision number. The LockRevision with the highest revision is the
-	// newest. Reusing a LockRevision gives it a new revision number.
+	// newest.
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="revision is immutable"
 	Revision int64 `json:"revision"`
 
 	// DesiredState of the LockRevision. A LockRevision that needs approval is
 	// created Inactive. Set it to Active to approve it.
 	DesiredState LockRevisionDesiredState `json:"desiredState"`
+
+	// Origin is how the package manager came to create the LockRevision.
+	// +kubebuilder:default=Planned
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="origin is immutable"
+	// +optional
+	Origin LockRevisionOrigin `json:"origin,omitempty"`
+
+	// Base is the name of the LockRevision whose packages this one's changes
+	// are relative to: the one that was active when it was planned, or the
+	// one that activates before it. A LockRevision only activates on top of
+	// its base, so it never activates on top of one that failed. It's empty
+	// if no LockRevision was active.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="base is immutable"
+	// +optional
+	Base string `json:"base,omitempty"`
 
 	// Packages the control plane should run: every root package, and every
 	// package they depend on, directly or transitively.
@@ -200,6 +297,14 @@ type LockRevisionSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="packages is immutable"
 	// +optional
 	Packages []LockedPackage `json:"packages,omitempty"`
+
+	// Changes this LockRevision makes relative to its base. They're the
+	// plan a user approves.
+	// +kubebuilder:validation:MaxItems=1024
+	// +listType=atomic
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="changes is immutable"
+	// +optional
+	Changes []PackageChange `json:"changes,omitempty"`
 }
 
 // SchemaChangeType is a type of change to a CRD, MRD, or XRD schema.
@@ -281,8 +386,10 @@ const (
 	ApprovalBreakingSchemaChange ApprovalReason = "BreakingSchemaChange"
 )
 
-// A PackageChange is a change a LockRevision makes relative to the
-// LockRevision that was active when it was planned.
+// MaxSchemaChanges is how many schema changes a PackageChange lists.
+const MaxSchemaChanges = 16
+
+// A PackageChange is a change a LockRevision makes relative to its base.
 type PackageChange struct {
 	// Kind of the package.
 	// +kubebuilder:validation:Enum=Provider;Configuration;Function
@@ -319,11 +426,18 @@ type PackageChange struct {
 	Schema SchemaSummary `json:"schema,omitempty"`
 
 	// SchemaChanges are the changes to the schemas of the APIs the package
-	// defines.
-	// +kubebuilder:validation:MaxItems=512
+	// defines, breaking changes first. A large upgrade can change thousands
+	// of fields, so it lists at most 16, and counts the rest in
+	// omittedSchemaChanges.
+	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional
 	SchemaChanges []SchemaChange `json:"schemaChanges,omitempty"`
+
+	// OmittedSchemaChanges is how many schema changes schemaChanges omits.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	OmittedSchemaChanges int64 `json:"omittedSchemaChanges,omitempty"`
 
 	// NeedsApproval is why the change needs approval, if it does.
 	// +optional
@@ -407,13 +521,6 @@ const (
 // LockRevisionStatus is the observed state of a LockRevision.
 type LockRevisionStatus struct {
 	xpv2.ConditionedStatus `json:",inline"`
-
-	// Changes this LockRevision makes relative to the LockRevision that was
-	// active when it was planned.
-	// +kubebuilder:validation:MaxItems=1024
-	// +listType=atomic
-	// +optional
-	Changes []PackageChange `json:"changes,omitempty"`
 
 	// Phase is the furthest phase activation has reached. Activation never
 	// returns to an earlier phase, except by aborting.

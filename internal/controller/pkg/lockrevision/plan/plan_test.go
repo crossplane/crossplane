@@ -17,6 +17,7 @@ limitations under the License.
 package plan
 
 import (
+	"context"
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
@@ -51,6 +52,9 @@ const (
 	capped       = "xpkg.example.org/acme/capped"
 	future       = "xpkg.example.org/acme/future"
 	needsDep     = "xpkg.example.org/acme/needs-unpullable"
+	oscRoot      = "xpkg.example.org/acme/osc-root"
+	oscX         = "xpkg.example.org/acme/provider-osc-x"
+	oscY         = "xpkg.example.org/acme/provider-osc-y"
 )
 
 // Digests in the test registry. Each is a sha256 of its name.
@@ -81,44 +85,58 @@ const (
 	dPinsOther    = "sha256:9000000000000000000000000000000000000000000000000000000000000000"
 	dCapped       = "sha256:a000000000000000000000000000000000000000000000000000000000000000"
 	dFuture       = "sha256:b000000000000000000000000000000000000000000000000000000000000000"
+	dOscRoot      = "sha256:c000000000000000000000000000000000000000000000000000000000000000"
+	dOscX1        = "sha256:c100000000000000000000000000000000000000000000000000000000000000"
+	dOscX2        = "sha256:c200000000000000000000000000000000000000000000000000000000000000"
+	dOscY1        = "sha256:d100000000000000000000000000000000000000000000000000000000000000"
+	dOscY2        = "sha256:d200000000000000000000000000000000000000000000000000000000000000"
 )
 
-// Revision names. See TestCompute for why they're pinned.
+// Revision names. See TestPlan for why they're pinned.
 const (
-	rNop031          = "provider-nop-5c622d6dc9d3"
-	rNop040          = "provider-nop-ca19546fb900"
-	rNopCustom040    = "provider-nop-39cd47907a3b"
-	rNopAlways031    = "provider-nop-bdefae10685f"
-	rNopAlways040    = "provider-nop-b139be2d421b"
-	rCoolNop030      = "cool-provider-f5cfb79fa71f"
-	rCCNop020        = "crossplane-contrib-provider-nop-9ecd1479981c"
-	rCCNop021        = "crossplane-contrib-provider-nop-d11d9c20edea"
-	rCCNop030        = "crossplane-contrib-provider-nop-f5cfb79fa71f"
-	rCCNop031        = "crossplane-contrib-provider-nop-5c622d6dc9d3"
-	rCCNop040        = "crossplane-contrib-provider-nop-ca19546fb900"
-	rCCNopHalf       = "crossplane-contrib-provider-nop-8470b631d655"
-	hashedNop        = "crossplane-contrib-provider-nop-2db74c"
-	rHashedNop021    = "crossplane-contrib-provider-nop-2db74c-d11d9c20edea"
-	rDepNop021       = "depends-on-provider-nop-4a2da45660a3"
-	rDepNopSkip021   = "depends-on-provider-nop-981ea62b2455"
-	rDepNop031       = "depends-on-provider-nop-e992faa218f5"
-	rPlatform100     = "platform-f7d6aa91a492"
-	rPlatform110     = "platform-1e8b954a362d"
-	rFamily290       = "provider-family-aws-a2c565c16e65"
-	rFamilyIgnore290 = "provider-family-aws-312c1b2f8b63"
-	rCCFamilyUp290   = "crossplane-contrib-provider-family-aws-18691d0cbf0e"
-	rCCFamilyCreds   = "crossplane-contrib-provider-family-aws-ee6781b34801"
-	rUpFamilyCreds   = "upbound-provider-family-aws-0ef9791a6b25"
-	rAccount290      = "provider-aws-account-c13b753442c1"
-	rUpAccount290    = "provider-aws-account-ea7fc2ce2370"
-	rHalfFamily      = "provider-half-family-8470b631d655"
-	rDummy041        = "function-dummy-d516867b8488"
-	rCCDummy040      = "crossplane-contrib-function-dummy-f90e7bbb3e49"
-	rCCDummyAcme     = "crossplane-contrib-function-dummy-084e8e5f684c"
-	rFnUpgrade010    = "composition-function-upgrade-76c5f67adc52"
-	rCapped          = "zcapped-7c56f0f1deea"
-	rZFunction041    = "zfunction-d516867b8488"
-	rDependsOnDig    = "depends-on-digest-91913b5de202"
+	rNop031           = "provider-nop-f0b069b45f61"
+	rNop040           = "provider-nop-c53b61c1d846"
+	rNopCustom040     = "provider-nop-dc86b187f572"
+	rNopAlways031     = "provider-nop-7c9f2756aa6f"
+	rNopAlways040     = "provider-nop-22cd30025046"
+	rCoolNop030       = "cool-provider-bf566ca08fa3"
+	rCCNop020         = "crossplane-contrib-provider-nop-d685568d77bf"
+	rCCNop021         = "crossplane-contrib-provider-nop-6c09b5c8e3b5"
+	rCCNop030         = "crossplane-contrib-provider-nop-2e902c17d05a"
+	rCCNop031         = "crossplane-contrib-provider-nop-3f5915a3ae93"
+	rCCNop040         = "crossplane-contrib-provider-nop-1c75d2b66bad"
+	rCCNopHalf        = "crossplane-contrib-provider-nop-e5d95a2f7746"
+	hashedNop         = "crossplane-contrib-provider-nop-2db74c"
+	rHashedNop021     = "crossplane-contrib-provider-nop-2db74c-712d1d31e730"
+	rDepNop021        = "depends-on-provider-nop-058c3bc1afa1"
+	rDepNopSkip021    = "depends-on-provider-nop-1960cbd3a375"
+	rDepNop031        = "depends-on-provider-nop-86c7b34c855a"
+	rPlatform100      = "platform-8ea2075a3df3"
+	rPlatform110      = "platform-4b7314f504ad"
+	rFamily290        = "provider-family-aws-1ca5197895d8"
+	rFamilyIgnore290  = "provider-family-aws-c4a2fbedcfa5"
+	rCCFamilyUp290    = "crossplane-contrib-provider-family-aws-1e896a927690"
+	rCCFamilyCreds    = "crossplane-contrib-provider-family-aws-8f77e57a211c"
+	rUpFamilyCreds    = "upbound-provider-family-aws-f9ab6a08016f"
+	rCCFamilyIgnore   = "crossplane-contrib-provider-family-aws-521ff976171c"
+	rAccountIgnore290 = "provider-aws-account-12e2e2e00aad"
+	rAccount290       = "provider-aws-account-f15fa0566746"
+	rUpAccount290     = "provider-aws-account-50214ae403bf"
+	rHalfFamily       = "provider-half-family-c5591d4cb234"
+	rDummy041         = "function-dummy-aaacf6d5d7a5"
+	rCCDummy040       = "crossplane-contrib-function-dummy-a08ef40703a8"
+	rCCDummyAcme      = "crossplane-contrib-function-dummy-a6d4e76b118d"
+	rFnUpgrade010     = "composition-function-upgrade-485540e5239b"
+	rCapped           = "zcapped-9f8221149f50"
+	rZFunction041     = "zfunction-723b152ad18d"
+	rDependsOnDig     = "depends-on-digest-2ac963ee7037"
+	rCCFamily290      = "crossplane-contrib-provider-family-aws-6b89b130bbf2"
+	rCCNopCustom021   = "crossplane-contrib-provider-nop-01a7462d8603"
+)
+
+var (
+	nopAPIs     = []string{"nopresources.nop.crossplane.io"}
+	accountAPIs = []string{"regions.account.aws.upbound.io"}
 )
 
 var familyAPIs = []string{
@@ -138,7 +156,7 @@ type fakeRegistry struct {
 	fail map[string]bool
 }
 
-func (r fakeRegistry) Get(ref string) (Contents, error) {
+func (r fakeRegistry) Get(_ context.Context, ref string, _ ...string) (Contents, error) {
 	src, _, _ := ParseRef(ref)
 	if r.fail[src] {
 		return Contents{}, errors.Errorf("%s: 403 Forbidden", ref)
@@ -150,7 +168,7 @@ func (r fakeRegistry) Get(ref string) (Contents, error) {
 	return c, nil
 }
 
-func (r fakeRegistry) Versions(source string) ([]string, error) {
+func (r fakeRegistry) Versions(_ context.Context, source string, _ ...string) ([]string, error) {
 	if r.fail[source] {
 		return nil, errors.Errorf("%s: 403 Forbidden", source)
 	}
@@ -166,7 +184,6 @@ func registry() fakeRegistry {
 		r.refs[Ref(source, c.Digest)] = c
 		r.tags[source] = append(r.tags[source], tag)
 	}
-	nopAPIs := []string{"nopresources.nop.crossplane.io"}
 
 	for tag, d := range map[string]string{"v0.2.0": dNop020, "v0.2.1": dNop021, "v0.3.0": dNop030, "v0.3.1": dNop031, "v0.4.0": dNop040} {
 		add(nop, tag, Contents{Digest: d, Kind: KindProvider, APIs: nopAPIs})
@@ -187,10 +204,10 @@ func registry() fakeRegistry {
 	add(platform, "v2.0.0", Contents{Digest: dPlatform200, Kind: KindConfiguration})
 	add(familyAWS, "v2.9.0", Contents{Digest: dFamily290, Kind: KindProvider, Crossplane: ">=v1.12.1-0", APIs: familyAPIs})
 	add(upFamilyAWS, "v2.9.0", Contents{Digest: dUpFamily290, Kind: KindProvider, Crossplane: ">=v1.12.1-0", APIs: familyAPIs})
-	add(account, "v2.9.0", Contents{Digest: dAccount290, Kind: KindProvider, APIs: []string{"regions.account.aws.upbound.io"}, Dependencies: []pkgmetav1.Dependency{
+	add(account, "v2.9.0", Contents{Digest: dAccount290, Kind: KindProvider, APIs: accountAPIs, Dependencies: []pkgmetav1.Dependency{
 		{Provider: new(familyAWS), Version: ">= 0.0.0"},
 	}})
-	add(upAccount, "v2.9.0", Contents{Digest: dUpAccount290, Kind: KindProvider, APIs: []string{"regions.account.aws.upbound.io"}, Dependencies: []pkgmetav1.Dependency{
+	add(upAccount, "v2.9.0", Contents{Digest: dUpAccount290, Kind: KindProvider, APIs: accountAPIs, Dependencies: []pkgmetav1.Dependency{
 		{Provider: new(upFamilyAWS), Version: ">= 0.0.0"},
 	}})
 	add(halfFamily, "v1.0.0", Contents{Digest: dHalfFamily, Kind: KindProvider, APIs: familyAPIs[:2]})
@@ -221,6 +238,16 @@ func registry() fakeRegistry {
 	add(future, "v1.0.0", Contents{Digest: dFuture, Kind: KindConfiguration, Dependencies: []pkgmetav1.Dependency{
 		{Provider: new(nop), Version: ">=v9.0.0"},
 	}})
+	// Each version of these providers needs the version of the other that
+	// needs the other version of it.
+	add(oscRoot, "v1.0.0", Contents{Digest: dOscRoot, Kind: KindConfiguration, Dependencies: []pkgmetav1.Dependency{
+		{Provider: new(oscX), Version: ">=v1.0.0"},
+		{Provider: new(oscY), Version: ">=v1.0.0"},
+	}})
+	add(oscX, "v1.0.0", Contents{Digest: dOscX1, Kind: KindProvider, Dependencies: []pkgmetav1.Dependency{{Provider: new(oscY), Version: ">=v2.0.0"}}})
+	add(oscX, "v2.0.0", Contents{Digest: dOscX2, Kind: KindProvider, Dependencies: []pkgmetav1.Dependency{{Provider: new(oscY), Version: "<v2.0.0"}}})
+	add(oscY, "v1.0.0", Contents{Digest: dOscY1, Kind: KindProvider, Dependencies: []pkgmetav1.Dependency{{Provider: new(oscX), Version: "<v2.0.0"}}})
+	add(oscY, "v2.0.0", Contents{Digest: dOscY2, Kind: KindProvider, Dependencies: []pkgmetav1.Dependency{{Provider: new(oscX), Version: ">=v2.0.0"}}})
 	r.fail[unpullable] = true
 
 	return r
@@ -237,20 +264,26 @@ func (v crossplane) InConstraints(c string) (bool, error) {
 	return cs.Check(semver.MustParse(string(v))), nil
 }
 
-// valid accepts every candidate, with no schema changes.
-var valid = ValidatorFn(func(_, _ []v1alpha1.LockedPackage) (Validation, error) {
-	return Validation{}, nil
+// valid accepts every change, with no schema changes.
+var valid = ValidatorFn(func(_ context.Context, _ Key, _, _ *Contents) ([]v1alpha1.SchemaChange, error) {
+	return nil, nil
 })
 
 // provider and function settings, as the API server defaults them.
 var (
-	runtimeDefaults = Settings{PullPolicy: "IfNotPresent", RuntimeConfig: "default"}
-	configDefaults  = Settings{PullPolicy: "IfNotPresent"}
+	runtimeDefaults = v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "default"}
+	configDefaults  = v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent"}
+	// ignoreConstraints are a runtime package's settings with Crossplane version
+	// constraints ignored.
+	ignoreConstraints = v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "default", IgnoreCrossplaneConstraints: true}
 )
 
-func TestCompute(t *testing.T) {
+func TestPlan(t *testing.T) {
 	type args struct {
-		in Input
+		in  Input
+		reg Registry
+		xp  Crossplane
+		v   Validator
 	}
 	type want struct {
 		plan Plan
@@ -273,7 +306,7 @@ func TestCompute(t *testing.T) {
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindProvider, Name: "provider-nop", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged},
@@ -287,41 +320,39 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Registry: without(registry(), nop+":v0.4.0"),
-			}},
+			}, reg: without(registry(), nop+":v0.4.0")},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 		},
 		"AdoptedRevisionsAreKept": {
-			reason: "Packages the package manager adopted keep the revisions they run, though their names aren't the ones planning would derive, as long as their spec and settings don't change. That includes dependencies, whose dependents resolve again.",
+			reason: "Packages the package manager adopted keep the revisions they run, though their names aren't the ones planning would derive, as long as their spec and settings don't change. Adoption records dependencies nothing has resolved yet, and planning resolves them.",
 			args: args{in: Input{
 				Packages: []Package{
 					{Kind: KindConfiguration, Name: "depends-on-provider-nop", Ref: dependsOnNop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults, Frozen: true},
 					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", Ref: nop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: runtimeDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: "depends-on-provider-nop-adopted"},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "crossplane-contrib-provider-nop-adopted"},
-				},
-				InstalledSettings: map[Key]Settings{
-					{Kind: KindConfiguration, Name: "depends-on-provider-nop"}:    configDefaults,
-					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop"}: runtimeDefaults,
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: "depends-on-provider-nop-adopted", Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1"}},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "crossplane-contrib-provider-nop-adopted", Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: "depends-on-provider-nop-adopted",
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: "depends-on-provider-nop-adopted", Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "crossplane-contrib-provider-nop-adopted"},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "crossplane-contrib-provider-nop-adopted", Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 		},
@@ -329,18 +360,15 @@ func TestCompute(t *testing.T) {
 			reason: "A root the package manager adopted gets a new revision, with a derived name, when its settings change.",
 			args: args{in: Input{
 				Packages: []Package{
-					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: Settings{PullPolicy: "IfNotPresent", RuntimeConfig: "custom"}},
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "custom"}},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: "provider-nop-adopted"},
-				},
-				InstalledSettings: map[Key]Settings{
-					{Kind: KindProvider, Name: "provider-nop"}: runtimeDefaults,
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: "provider-nop-adopted", Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNopCustom040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNopCustom040, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "custom"}, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.4.0", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged},
@@ -357,12 +385,12 @@ func TestCompute(t *testing.T) {
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "depends-on-provider-nop", To: dependsOnNop + ":v0.2.1", Schema: v1alpha1.SchemaUnchanged},
@@ -380,12 +408,12 @@ func TestCompute(t *testing.T) {
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rCCNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rCCNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "platform", To: platform + ":v1.0.0", Schema: v1alpha1.SchemaUnchanged},
@@ -402,23 +430,23 @@ func TestCompute(t *testing.T) {
 				},
 				Installed: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: rCCNop030},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: rCCNop030, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.1.0", Digest: dPlatform110, Revision: rPlatform110,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.1.0", Digest: dPlatform110, Revision: rPlatform110, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "platform", From: platform + ":v1.0.0", To: platform + ":v1.1.0", Schema: v1alpha1.SchemaUnchanged},
@@ -435,26 +463,26 @@ func TestCompute(t *testing.T) {
 				},
 				Installed: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.3.1", Digest: dDepNop031, Revision: rDepNop031,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.3.1", Digest: dDepNop031, Revision: rDepNop031, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, APIVersion: new("pkg.crossplane.io/v1"), Kind: new(KindProvider), Constraints: "=v0.3.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.3.1", Digest: dDepNop031, Revision: rDepNop031,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.3.1", Digest: dDepNop031, Revision: rDepNop031, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, APIVersion: new("pkg.crossplane.io/v1"), Kind: new(KindProvider), Constraints: "=v0.3.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Held: map[Key]string{
-					{Kind: KindConfiguration, Name: "depends-on-provider-nop"}: "cannot resolve dependency " + nop + ": only versions older than the installed v0.3.1 satisfy v0.2.1, and the package manager doesn't downgrade dependencies",
+				Held: map[Key]Hold{
+					{Kind: KindConfiguration, Name: "depends-on-provider-nop"}: {Reason: HoldConflict, Message: "cannot resolve dependency " + nop + ": only versions older than the installed v0.3.1 satisfy v0.2.1, and the package manager doesn't downgrade dependencies"},
 				},
 			}},
 		},
@@ -466,15 +494,15 @@ func TestCompute(t *testing.T) {
 					{Kind: KindConfiguration, Name: "platform", Ref: platform + ":v1.1.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "cool-provider", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: rCoolNop030},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "cool-provider", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: rCoolNop030, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "cool-provider", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: rCoolNop030},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "cool-provider", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: rCoolNop030, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Held: map[Key]string{
-					{Kind: KindConfiguration, Name: "platform"}: "dependency " + nop + " (>=v0.3.1) conflicts with user-installed Provider cool-provider at v0.3.0. Change Provider cool-provider to a version that satisfies it",
+				Held: map[Key]Hold{
+					{Kind: KindConfiguration, Name: "platform"}: {Reason: HoldConflict, Message: "dependency " + nop + " (>=v0.3.1) conflicts with user-installed Provider cool-provider at v0.3.0. Change Provider cool-provider to a version that satisfies it"},
 				},
 			}},
 		},
@@ -489,19 +517,19 @@ func TestCompute(t *testing.T) {
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "depends-on-provider-nop", To: dependsOnNop + ":v0.2.1", Schema: v1alpha1.SchemaUnchanged},
 					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", To: nop + ":v0.2.1", Schema: v1alpha1.SchemaUnchanged},
 				},
-				Held: map[Key]string{
-					{Kind: KindConfiguration, Name: "config-1"}: "cannot resolve dependency " + unpullable + " (v1.0.0): cannot list versions of " + unpullable + ": " + unpullable + ": 403 Forbidden",
+				Held: map[Key]Hold{
+					{Kind: KindConfiguration, Name: "config-1"}: {Reason: HoldUnpacking, Message: "cannot resolve dependency " + unpullable + " (v1.0.0): cannot list versions of " + unpullable + ": " + unpullable + ": 403 Forbidden"},
 				},
 			}},
 		},
@@ -513,14 +541,14 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "provider-aws-account", Ref: account + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: rCCFamilyUp290},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: rCCFamilyUp290, Settings: runtimeDefaults, APIs: familyAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: rCCFamilyUp290},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: rCCFamilyUp290, Settings: runtimeDefaults, APIs: familyAPIs},
 					{
-						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: account, Version: "v2.9.0", Digest: dAccount290, Revision: rAccount290,
+						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: account, Version: "v2.9.0", Digest: dAccount290, Revision: rAccount290, Settings: runtimeDefaults, APIs: accountAPIs,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: familyAWS, Type: new(KindProvider), Constraints: ">= 0.0.0", SatisfiedBy: "crossplane-contrib-provider-family-aws", MatchedBy: v1alpha1.MatchedByAPI, ConstraintCheck: v1alpha1.ConstraintUnchecked},
 						},
@@ -539,15 +567,15 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "upbound-provider-family-aws", Ref: upFamilyAWS + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamily290},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamily290, Settings: runtimeDefaults, APIs: familyAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamily290},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamily290, Settings: runtimeDefaults, APIs: familyAPIs},
 				},
-				Held: map[Key]string{
-					{Kind: KindProvider, Name: "upbound-provider-family-aws"}: "Provider provider-family-aws and Provider upbound-provider-family-aws both define clusterproviderconfigs.aws.m.upbound.io",
+				Held: map[Key]Hold{
+					{Kind: KindProvider, Name: "upbound-provider-family-aws"}: {Reason: HoldConflict, Message: "Provider provider-family-aws and Provider upbound-provider-family-aws both define clusterproviderconfigs.aws.m.upbound.io"},
 				},
 			}},
 		},
@@ -559,15 +587,15 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "provider-aws-account", Ref: account + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-half-family", InstalledBy: v1alpha1.InstalledByUser, Source: halfFamily, Version: "v1.0.0", Digest: dHalfFamily, Revision: rHalfFamily},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-half-family", InstalledBy: v1alpha1.InstalledByUser, Source: halfFamily, Version: "v1.0.0", Digest: dHalfFamily, Revision: rHalfFamily, Settings: runtimeDefaults, APIs: familyAPIs[:2]},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-half-family", InstalledBy: v1alpha1.InstalledByUser, Source: halfFamily, Version: "v1.0.0", Digest: dHalfFamily, Revision: rHalfFamily},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-half-family", InstalledBy: v1alpha1.InstalledByUser, Source: halfFamily, Version: "v1.0.0", Digest: dHalfFamily, Revision: rHalfFamily, Settings: runtimeDefaults, APIs: familyAPIs[:2]},
 				},
-				Held: map[Key]string{
-					{Kind: KindProvider, Name: "provider-aws-account"}: "dependency " + familyAWS + " (>= 0.0.0) defines clusterproviderconfigs.aws.m.upbound.io, which Provider provider-half-family from " + halfFamily + " also defines, but Provider provider-half-family doesn't define every API the dependency does",
+				Held: map[Key]Hold{
+					{Kind: KindProvider, Name: "provider-aws-account"}: {Reason: HoldConflict, Message: "dependency " + familyAWS + " (>= 0.0.0) defines clusterproviderconfigs.aws.m.upbound.io, which Provider provider-half-family from " + halfFamily + " also defines, but Provider provider-half-family doesn't define every API the dependency does"},
 				},
 			}},
 		},
@@ -576,23 +604,23 @@ func TestCompute(t *testing.T) {
 			args: args{in: Input{
 				Packages: []Package{
 					{Kind: KindProvider, Name: "provider-aws-account", Ref: account + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
-					{Kind: KindProvider, Name: "upbound-provider-family-aws", Ref: upFamilyAWS + ":v2.9.0", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: Settings{PullPolicy: "IfNotPresent", RuntimeConfig: "aws-creds"}},
+					{Kind: KindProvider, Name: "upbound-provider-family-aws", Ref: upFamilyAWS + ":v2.9.0", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "aws-creds"}},
 				},
 				Installed: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: upAccount, Version: "v2.9.0", Digest: dUpAccount290, Revision: rUpAccount290,
+						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: upAccount, Version: "v2.9.0", Digest: dUpAccount290, Revision: rUpAccount290, Settings: runtimeDefaults, APIs: accountAPIs,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: upFamilyAWS, Type: new(KindProvider), Constraints: ">= 0.0.0", SatisfiedBy: "upbound-provider-family-aws", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "upbound-provider-family-aws", InstalledBy: v1alpha1.InstalledByPackageManager, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: rUpFamilyCreds},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "upbound-provider-family-aws", InstalledBy: v1alpha1.InstalledByPackageManager, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: rUpFamilyCreds, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "aws-creds"}, APIs: familyAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByPackageManager, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rCCFamilyCreds},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByPackageManager, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rCCFamilyCreds, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "aws-creds"}, APIs: familyAPIs},
 					{
-						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: account, Version: "v2.9.0", Digest: dAccount290, Revision: rAccount290,
+						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: account, Version: "v2.9.0", Digest: dAccount290, Revision: rAccount290, Settings: runtimeDefaults, APIs: accountAPIs,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: familyAWS, Type: new(KindProvider), Constraints: ">= 0.0.0", SatisfiedBy: "crossplane-contrib-provider-family-aws", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
@@ -613,19 +641,19 @@ func TestCompute(t *testing.T) {
 					{Kind: KindConfiguration, Name: "depends-on-provider-nop", Ref: dependsOnNop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: halfFamily, Version: "v1.0.0", Digest: dHalfFamily, Revision: rCCNopHalf},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: halfFamily, Version: "v1.0.0", Digest: dHalfFamily, Revision: rCCNopHalf, Settings: runtimeDefaults, APIs: familyAPIs[:2]},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1", SatisfiedBy: hashedNop, MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: halfFamily, Version: "v1.0.0", Digest: dHalfFamily, Revision: rCCNopHalf},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: hashedNop, InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rHashedNop021},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: halfFamily, Version: "v1.0.0", Digest: dHalfFamily, Revision: rCCNopHalf, Settings: runtimeDefaults, APIs: familyAPIs[:2]},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: hashedNop, InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rHashedNop021, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "depends-on-provider-nop", To: dependsOnNop + ":v0.2.1", Schema: v1alpha1.SchemaUnchanged},
@@ -643,12 +671,12 @@ func TestCompute(t *testing.T) {
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "composition-function-upgrade", InstalledBy: v1alpha1.InstalledByUser, Source: fnUpgrade, Version: "v0.1.0", Digest: dFnUpgrade010, Revision: rFnUpgrade010,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "composition-function-upgrade", InstalledBy: v1alpha1.InstalledByUser, Source: fnUpgrade, Version: "v0.1.0", Digest: dFnUpgrade010, Revision: rFnUpgrade010, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: dummy, APIVersion: new("pkg.crossplane.io/v1"), Kind: new(KindFunction), Constraints: "v0.4.0", SatisfiedBy: "crossplane-contrib-function-dummy", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindFunction, Name: "crossplane-contrib-function-dummy", InstalledBy: v1alpha1.InstalledByPackageManager, Source: dummy, Version: "v0.4.0", Digest: dDummy040, Revision: rCCDummy040},
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "crossplane-contrib-function-dummy", InstalledBy: v1alpha1.InstalledByPackageManager, Source: dummy, Version: "v0.4.0", Digest: dDummy040, Revision: rCCDummy040, Settings: runtimeDefaults},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "composition-function-upgrade", To: fnUpgrade + ":v0.1.0", Schema: v1alpha1.SchemaUnchanged},
@@ -664,15 +692,15 @@ func TestCompute(t *testing.T) {
 					{Kind: KindConfiguration, Name: "composition-function-upgrade", Ref: fnUpgrade + ":v0.1.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindFunction, Name: "crossplane-contrib-function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: acmeDummy, Version: "v0.4.0", Digest: dAcmeDummy, Revision: rCCDummyAcme},
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "crossplane-contrib-function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: acmeDummy, Version: "v0.4.0", Digest: dAcmeDummy, Revision: rCCDummyAcme, Settings: runtimeDefaults},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindFunction, Name: "crossplane-contrib-function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: acmeDummy, Version: "v0.4.0", Digest: dAcmeDummy, Revision: rCCDummyAcme},
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "crossplane-contrib-function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: acmeDummy, Version: "v0.4.0", Digest: dAcmeDummy, Revision: rCCDummyAcme, Settings: runtimeDefaults},
 				},
-				Held: map[Key]string{
-					{Kind: KindConfiguration, Name: "composition-function-upgrade"}: "dependency " + dummy + " (v0.4.0) needs Function crossplane-contrib-function-dummy, which installs " + acmeDummy,
+				Held: map[Key]Hold{
+					{Kind: KindConfiguration, Name: "composition-function-upgrade"}: {Reason: HoldConflict, Message: "dependency " + dummy + " (v0.4.0) needs Function crossplane-contrib-function-dummy, which installs " + acmeDummy},
 				},
 			}},
 		},
@@ -686,12 +714,12 @@ func TestCompute(t *testing.T) {
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-digest", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnDig, Version: "v0.1.0", Digest: dDependsOnDig, Revision: rDependsOnDig,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-digest", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnDig, Version: "v0.1.0", Digest: dDependsOnDig, Revision: rDependsOnDig, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: dNop020, SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: dNop020, Digest: dNop020, Revision: rCCNop020},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: dNop020, Digest: dNop020, Revision: rCCNop020, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "depends-on-digest", To: dependsOnDig + ":v0.1.0", Schema: v1alpha1.SchemaUnchanged},
@@ -709,29 +737,29 @@ func TestCompute(t *testing.T) {
 				},
 				Installed: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-digest", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnDig, Version: "v0.1.0", Digest: dDependsOnDig, Revision: rDependsOnDig,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-digest", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnDig, Version: "v0.1.0", Digest: dDependsOnDig, Revision: rDependsOnDig, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: dNop020, SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: dNop020, Digest: dNop020, Revision: rCCNop020},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: dNop020, Digest: dNop020, Revision: rCCNop020, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-digest", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnDig, Version: "v0.1.0", Digest: dDependsOnDig, Revision: rDependsOnDig,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-digest", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnDig, Version: "v0.1.0", Digest: dDependsOnDig, Revision: rDependsOnDig, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: dNop020, SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintUnchecked},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: dNop020, Digest: dNop020, Revision: rCCNop020},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: dNop020, Digest: dNop020, Revision: rCCNop020, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "depends-on-provider-nop", To: dependsOnNop + ":v0.2.1", Schema: v1alpha1.SchemaUnchanged},
@@ -748,26 +776,26 @@ func TestCompute(t *testing.T) {
 				},
 				Installed: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-digest", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnDig, Version: "v0.1.0", Digest: dDependsOnDig, Revision: rDependsOnDig,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-digest", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnDig, Version: "v0.1.0", Digest: dDependsOnDig, Revision: rDependsOnDig, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: dNop020, SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: dNop020, Digest: dNop020, Revision: rCCNop020},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: dNop020, Digest: dNop020, Revision: rCCNop020, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-digest", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnDig, Version: "v0.1.0", Digest: dDependsOnDig, Revision: rDependsOnDig,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-digest", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnDig, Version: "v0.1.0", Digest: dDependsOnDig, Revision: rDependsOnDig, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: dNop020, SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: dNop020, Digest: dNop020, Revision: rCCNop020},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: dNop020, Digest: dNop020, Revision: rCCNop020, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Held: map[Key]string{
-					{Kind: KindConfiguration, Name: "pins-other-digest"}: "cannot resolve dependency " + nop + ": dependents pin it to different digests: " + dNop020 + ", " + dNop021,
+				Held: map[Key]Hold{
+					{Kind: KindConfiguration, Name: "pins-other-digest"}: {Reason: HoldConflict, Message: "cannot resolve dependency " + nop + ": dependents pin it to different digests: " + dNop020 + ", " + dNop021},
 				},
 			}},
 		},
@@ -777,11 +805,10 @@ func TestCompute(t *testing.T) {
 				Packages: []Package{
 					{Kind: KindProvider, Name: "provider-family-aws", Ref: familyAWS + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
-				Crossplane: crossplane("v1.11.0"),
-			}},
+			}, xp: crossplane("v1.11.0")},
 			want: want{plan: Plan{
-				Held: map[Key]string{
-					{Kind: KindProvider, Name: "provider-family-aws"}: "Provider provider-family-aws needs Crossplane >=v1.12.1-0",
+				Held: map[Key]Hold{
+					{Kind: KindProvider, Name: "provider-family-aws"}: {Reason: HoldConflict, Message: "Provider provider-family-aws needs Crossplane >=v1.12.1-0"},
 				},
 			}},
 		},
@@ -789,13 +816,12 @@ func TestCompute(t *testing.T) {
 			reason: "A package that ignores Crossplane version constraints installs whatever Crossplane's version.",
 			args: args{in: Input{
 				Packages: []Package{
-					{Kind: KindProvider, Name: "provider-family-aws", Ref: familyAWS + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: Settings{PullPolicy: "IfNotPresent", RuntimeConfig: "default", IgnoreCrossplaneConstraints: true}},
+					{Kind: KindProvider, Name: "provider-family-aws", Ref: familyAWS + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "default", IgnoreCrossplaneConstraints: true}},
 				},
-				Crossplane: crossplane("v1.11.0"),
-			}},
+			}, xp: crossplane("v1.11.0")},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamilyIgnore290},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamilyIgnore290, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "default", IgnoreCrossplaneConstraints: true}, APIs: familyAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindProvider, Name: "provider-family-aws", To: familyAWS + ":v2.9.0", Schema: v1alpha1.SchemaUnchanged},
@@ -806,13 +832,13 @@ func TestCompute(t *testing.T) {
 			reason: "A root that skips dependency resolution records its dependencies, but the package manager neither installs nor checks them.",
 			args: args{in: Input{
 				Packages: []Package{
-					{Kind: KindConfiguration, Name: "depends-on-provider-nop", Ref: dependsOnNop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByUser, Settings: Settings{PullPolicy: "IfNotPresent", SkipDependencyResolution: true}},
+					{Kind: KindConfiguration, Name: "depends-on-provider-nop", Ref: dependsOnNop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByUser, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", SkipDependencyResolution: true}},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNopSkip021,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNopSkip021, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", SkipDependencyResolution: true},
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1"},
 						},
@@ -831,8 +857,8 @@ func TestCompute(t *testing.T) {
 				},
 			}},
 			want: want{plan: Plan{
-				Held: map[Key]string{
-					{Kind: KindConfiguration, Name: "cycle-a"}: "packages depend on each other in a cycle: Configuration acme-cycle-b -> Configuration cycle-a -> Configuration acme-cycle-b",
+				Held: map[Key]Hold{
+					{Kind: KindConfiguration, Name: "cycle-a"}: {Reason: HoldConflict, Message: "packages depend on each other in a cycle: Configuration acme-cycle-b -> Configuration cycle-a -> Configuration acme-cycle-b"},
 				},
 			}},
 		},
@@ -843,15 +869,15 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults, Manual: true},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Approval: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				ApprovalChanges: []v1alpha1.PackageChange{
 					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged, NeedsApproval: "ManualActivationPolicy"},
@@ -866,21 +892,20 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Validator: removesField(dNop040),
-			}},
+			}, v: removesField(dNop040)},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindFunction, Name: "function-dummy", To: dummy + ":v0.4.1", Schema: v1alpha1.SchemaUnchanged},
 				},
 				Approval: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040},
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				ApprovalChanges: []v1alpha1.PackageChange{
 					{
@@ -897,13 +922,12 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults, ApproveBreakingChanges: "v0.4.0"},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Validator: removesField(dNop040),
-			}},
+			}, v: removesField(dNop040)},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{
@@ -920,16 +944,15 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Validator: rejects(dNop040, "spec.scope: Invalid value: \"Namespaced\": field is immutable"),
-			}},
+			}, v: rejects(dNop040, "spec.scope: Invalid value: \"Namespaced\": field is immutable")},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Held: map[Key]string{
-					{Kind: KindProvider, Name: "provider-nop"}: "spec.scope: Invalid value: \"Namespaced\": field is immutable",
+				Held: map[Key]Hold{
+					{Kind: KindProvider, Name: "provider-nop"}: {Reason: HoldConflict, Message: "spec.scope: Invalid value: \"Namespaced\": field is immutable"},
 				},
 			}},
 		},
@@ -940,31 +963,30 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Holds: map[Key]string{{Kind: KindProvider, Name: "provider-nop"}: "LockRevision lock-1 failed"},
+				Holds: map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: {Reason: HoldActivationFailed, Message: "LockRevision lock-1 failed"}},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Held: map[Key]string{{Kind: KindProvider, Name: "provider-nop"}: "LockRevision lock-1 failed"},
+				Held: map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: {Reason: HoldActivationFailed, Message: "LockRevision lock-1 failed"}},
 			}},
 		},
 		"AlwaysPullFollowsTag": {
 			reason: "A root with pull policy Always follows its tag to a new digest.",
 			args: args{in: Input{
 				Packages: []Package{
-					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":stable", InstalledBy: v1alpha1.InstalledByUser, Settings: Settings{PullPolicy: "Always", RuntimeConfig: "default"}, Refresh: true},
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":stable", InstalledBy: v1alpha1.InstalledByUser, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "Always", RuntimeConfigName: "default"}, Refresh: true},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop031, Revision: rNopAlways031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop031, Revision: rNopAlways031, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "Always", RuntimeConfigName: "default"}, APIs: nopAPIs},
 				},
-				Registry: tagged(registry(), nop+":stable", nop+":v0.4.0"),
-			}},
+			}, reg: tagged(registry(), nop+":stable", nop+":v0.4.0")},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop040, Revision: rNopAlways040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop040, Revision: rNopAlways040, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "Always", RuntimeConfigName: "default"}, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindProvider, Name: "provider-nop", From: nop + ":stable", To: nop + ":stable", Schema: v1alpha1.SchemaUnchanged},
@@ -978,12 +1000,12 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":stable", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 		},
@@ -994,12 +1016,12 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults, Frozen: true},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 		},
@@ -1011,17 +1033,17 @@ func TestCompute(t *testing.T) {
 				},
 				Installed: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "depends-on-provider-nop", From: dependsOnNop + ":v0.2.1"},
@@ -1032,16 +1054,15 @@ func TestCompute(t *testing.T) {
 			reason: "Changing settings a revision copies, like the runtime config, changes the package's revision.",
 			args: args{in: Input{
 				Packages: []Package{
-					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: Settings{PullPolicy: "IfNotPresent", RuntimeConfig: "custom"}},
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "custom"}},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Registry: without(registry(), nop+":v0.4.0"),
-			}},
+			}, reg: without(registry(), nop+":v0.4.0")},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNopCustom040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNopCustom040, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "custom"}, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.4.0", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged},
@@ -1054,11 +1075,10 @@ func TestCompute(t *testing.T) {
 				Packages: []Package{
 					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0@" + dNop040, InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
-				Registry: without(registry(), nop+":v0.4.0"),
-			}},
+			}, reg: without(registry(), nop+":v0.4.0")},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindProvider, Name: "provider-nop", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged},
@@ -1076,18 +1096,18 @@ func TestCompute(t *testing.T) {
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "zcapped", InstalledBy: v1alpha1.InstalledByUser, Source: capped, Version: "v1.0.0", Digest: dCapped, Revision: rCapped,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "zcapped", InstalledBy: v1alpha1.InstalledByUser, Source: capped, Version: "v1.0.0", Digest: dCapped, Revision: rCapped, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: "<v0.4.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "platform", To: platform + ":v1.0.0", Schema: v1alpha1.SchemaUnchanged},
@@ -1106,26 +1126,26 @@ func TestCompute(t *testing.T) {
 				},
 				Installed: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rCCNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rCCNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rCCNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rCCNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Held: map[Key]string{
-					{Kind: KindConfiguration, Name: "depends-on-digest"}: "cannot resolve dependency " + nop + ": a dependent pins it to " + dNop020 + ", but it's installed at v0.4.0, and the package manager doesn't move an installed dependency to a digest",
+				Held: map[Key]Hold{
+					{Kind: KindConfiguration, Name: "depends-on-digest"}: {Reason: HoldConflict, Message: "cannot resolve dependency " + nop + ": a dependent pins it to " + dNop020 + ", but it's installed at v0.4.0, and the package manager doesn't move an installed dependency to a digest"},
 				},
 			}},
 		},
@@ -1137,18 +1157,18 @@ func TestCompute(t *testing.T) {
 					{Kind: KindConfiguration, Name: "depends-on-digest", Ref: dependsOnDig + ":v0.1.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.0", Digest: dNop020, Revision: rCCNop020},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.0", Digest: dNop020, Revision: rCCNop020, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-digest", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnDig, Version: "v0.1.0", Digest: dDependsOnDig, Revision: rDependsOnDig,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-digest", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnDig, Version: "v0.1.0", Digest: dDependsOnDig, Revision: rDependsOnDig, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: dNop020, SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.0", Digest: dNop020, Revision: rCCNop020},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.0", Digest: dNop020, Revision: rCCNop020, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "depends-on-digest", To: dependsOnDig + ":v0.1.0", Schema: v1alpha1.SchemaUnchanged},
@@ -1163,23 +1183,19 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamilyIgnore290},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamilyIgnore290, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "default", IgnoreCrossplaneConstraints: true}, APIs: familyAPIs},
 				},
-				InstalledSettings: map[Key]Settings{
-					{Kind: KindProvider, Name: "provider-family-aws"}: {PullPolicy: "IfNotPresent", RuntimeConfig: "default", IgnoreCrossplaneConstraints: true},
-				},
-				Crossplane: crossplane("v1.11.0"),
-			}},
+			}, xp: crossplane("v1.11.0")},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamilyIgnore290},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamilyIgnore290, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "default", IgnoreCrossplaneConstraints: true}, APIs: familyAPIs},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindProvider, Name: "provider-nop", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged},
 				},
-				Held: map[Key]string{
-					{Kind: KindProvider, Name: "provider-family-aws"}: "Provider provider-family-aws needs Crossplane >=v1.12.1-0",
+				Held: map[Key]Hold{
+					{Kind: KindProvider, Name: "provider-family-aws"}: {Reason: HoldConflict, Message: "Provider provider-family-aws needs Crossplane >=v1.12.1-0"},
 				},
 			}},
 		},
@@ -1193,25 +1209,24 @@ func TestCompute(t *testing.T) {
 				},
 				Installed: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: rCCNop030},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: rCCNop030, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Validator: removesField(dNop031),
-			}},
+			}, v: removesField(dNop031)},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.1.0", Digest: dPlatform110, Revision: rPlatform110,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.1.0", Digest: dPlatform110, Revision: rPlatform110, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindFunction, Name: "zfunction", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rZFunction041},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031},
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "zfunction", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rZFunction041, Settings: runtimeDefaults},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "platform", From: platform + ":v1.0.0", To: platform + ":v1.1.0", Schema: v1alpha1.SchemaUnchanged},
@@ -1232,26 +1247,25 @@ func TestCompute(t *testing.T) {
 					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: rCCFamilyUp290},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: rCCFamilyUp290, Settings: runtimeDefaults, APIs: familyAPIs},
 					{
-						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: account, Version: "v2.9.0", Digest: dAccount290, Revision: rAccount290,
+						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: account, Version: "v2.9.0", Digest: dAccount290, Revision: rAccount290, Settings: runtimeDefaults, APIs: accountAPIs,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: familyAWS, Type: new(KindProvider), Constraints: ">= 0.0.0", SatisfiedBy: "crossplane-contrib-provider-family-aws", MatchedBy: v1alpha1.MatchedByAPI, ConstraintCheck: v1alpha1.ConstraintUnchecked},
 						},
 					},
 				},
-				Registry: failing(registry(), familyAWS),
-			}},
+			}, reg: failing(registry(), familyAWS)},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: rCCFamilyUp290},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: rCCFamilyUp290, Settings: runtimeDefaults, APIs: familyAPIs},
 					{
-						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: account, Version: "v2.9.0", Digest: dAccount290, Revision: rAccount290,
+						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: account, Version: "v2.9.0", Digest: dAccount290, Revision: rAccount290, Settings: runtimeDefaults, APIs: accountAPIs,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: familyAWS, Type: new(KindProvider), Constraints: ">= 0.0.0", SatisfiedBy: "crossplane-contrib-provider-family-aws", MatchedBy: v1alpha1.MatchedByAPI, ConstraintCheck: v1alpha1.ConstraintUnchecked},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindProvider, Name: "provider-nop", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged},
@@ -1265,45 +1279,44 @@ func TestCompute(t *testing.T) {
 					{Kind: KindConfiguration, Name: "config-1", Ref: needsDep + ":v1.0.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
 					{Kind: KindConfiguration, Name: "depends-on-provider-nop", Ref: dependsOnNop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
 				},
-				Registry: &onceRegistry{inner: registry(), seen: map[string]bool{}},
-			}},
+			}, reg: &onceRegistry{inner: registry(), seen: map[string]bool{}}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "depends-on-provider-nop", To: dependsOnNop + ":v0.2.1", Schema: v1alpha1.SchemaUnchanged},
 					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", To: nop + ":v0.2.1", Schema: v1alpha1.SchemaUnchanged},
 				},
-				Held: map[Key]string{
-					{Kind: KindConfiguration, Name: "config-1"}: "cannot resolve dependency " + unpullable + " (v1.0.0): cannot list versions of " + unpullable + ": " + unpullable + ": 403 Forbidden",
+				Held: map[Key]Hold{
+					{Kind: KindConfiguration, Name: "config-1"}: {Reason: HoldUnpacking, Message: "cannot resolve dependency " + unpullable + " (v1.0.0): cannot list versions of " + unpullable + ": " + unpullable + ": 403 Forbidden"},
 				},
 			}},
 		},
-		"InstalledPackagesDontPlan": {
-			reason: "When the installed packages don't plan, here because Crossplane no longer satisfies one, every change is held back.",
+		"InstalledPackagesArentCheckedAgain": {
+			reason: "Planning doesn't fetch or check an installed package that isn't changing, so one the registry no longer serves, and whose Crossplane constraint Crossplane no longer satisfies, doesn't hold back other changes.",
 			args: args{in: Input{
 				Packages: []Package{
 					{Kind: KindProvider, Name: "provider-family-aws", Ref: familyAWS + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamily290},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamily290, Settings: runtimeDefaults, APIs: familyAPIs},
 				},
-				Crossplane: crossplane("v1.11.0"),
-			}},
+			}, reg: failing(registry(), familyAWS), xp: crossplane("v1.11.0")},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamily290},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamily290, Settings: runtimeDefaults, APIs: familyAPIs},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
-				Held: map[Key]string{
-					{Kind: KindProvider, Name: "provider-nop"}: "Provider provider-family-aws needs Crossplane >=v1.12.1-0",
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindProvider, Name: "provider-nop", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged},
 				},
 			}},
 		},
@@ -1315,8 +1328,8 @@ func TestCompute(t *testing.T) {
 				},
 			}},
 			want: want{plan: Plan{
-				Held: map[Key]string{
-					{Kind: KindProvider, Name: "provider-platform"}: "Provider provider-platform installs " + platform + ":v2.0.0, which is a Configuration package",
+				Held: map[Key]Hold{
+					{Kind: KindProvider, Name: "provider-platform"}: {Reason: HoldConflict, Message: "Provider provider-platform installs " + platform + ":v2.0.0, which is a Configuration package"},
 				},
 			}},
 		},
@@ -1328,8 +1341,8 @@ func TestCompute(t *testing.T) {
 				},
 			}},
 			want: want{plan: Plan{
-				Held: map[Key]string{
-					{Kind: KindConfiguration, Name: "future"}: "cannot resolve dependency " + nop + " (>=v9.0.0): no version satisfies >=v9.0.0",
+				Held: map[Key]Hold{
+					{Kind: KindConfiguration, Name: "future"}: {Reason: HoldConflict, Message: "cannot resolve dependency " + nop + " (>=v9.0.0): no version satisfies >=v9.0.0"},
 				},
 			}},
 		},
@@ -1341,21 +1354,515 @@ func TestCompute(t *testing.T) {
 					{Kind: KindConfiguration, Name: "platform", Ref: platform + ":v1.0.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
 				},
 				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nopMirror, Version: "v0.4.0", Digest: dNop040, Revision: rNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nopMirror, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 			}},
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{
-						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100,
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
 						Dependencies: []v1alpha1.LockedDependency{
 							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
 						},
 					},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nopMirror, Version: "v0.4.0", Digest: dNop040, Revision: rNop040},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nopMirror, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindConfiguration, Name: "platform", To: platform + ":v1.0.0", Schema: v1alpha1.SchemaUnchanged},
+				},
+			}},
+		},
+		"AdoptedDuplicatesDontBlockChanges": {
+			reason: "Two installed packages that define the same APIs, which adoption may have locked, were checked when they were installed. Planning doesn't check them again, so they don't hold back an unrelated change.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindFunction, Name: "function-dummy", Ref: dummy + ":v0.4.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+					{Kind: KindProvider, Name: "provider-family-aws", Ref: familyAWS + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+					{Kind: KindProvider, Name: "upbound-provider-family-aws", Ref: upFamilyAWS + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.0", Digest: dDummy040, Revision: "function-dummy-adopted", Settings: runtimeDefaults},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamily290, Settings: runtimeDefaults, APIs: familyAPIs},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "upbound-provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: "upbound-provider-family-aws-adopted", Settings: runtimeDefaults, APIs: familyAPIs},
+				},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rFamily290, Settings: runtimeDefaults, APIs: familyAPIs},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "upbound-provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: "upbound-provider-family-aws-adopted", Settings: runtimeDefaults, APIs: familyAPIs},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindFunction, Name: "function-dummy", From: dummy + ":v0.4.0", To: dummy + ":v0.4.1", Schema: v1alpha1.SchemaUnchanged},
+				},
+			}},
+		},
+		"LeftoverPackageIsIgnored": {
+			reason: "A package the package manager created for a LockRevision that never activated isn't installed, so planning doesn't plan it, even when the registry can't serve it.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindFunction, Name: "function-dummy", Ref: dummy + ":v0.4.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", Ref: nop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.0", Digest: dDummy040, Revision: "function-dummy-040", Settings: runtimeDefaults},
+				},
+			}, reg: failing(registry(), nop)},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindFunction, Name: "function-dummy", From: dummy + ":v0.4.0", To: dummy + ":v0.4.1", Schema: v1alpha1.SchemaUnchanged},
+				},
+			}},
+		},
+		"DependencyTakesOverLeftoverPackage": {
+			reason: "A dependency installed from the repository of a package the package manager created for a LockRevision that never activated takes that package over, rather than taking a hashed name.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindConfiguration, Name: "depends-on-provider-nop", Ref: dependsOnNop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", Ref: nop + ":v0.3.0", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: runtimeDefaults},
+				},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindConfiguration, Name: "depends-on-provider-nop", To: dependsOnNop + ":v0.2.1", Schema: v1alpha1.SchemaUnchanged},
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", To: nop + ":v0.2.1", Schema: v1alpha1.SchemaUnchanged},
+				},
+			}},
+		},
+		"TakenOverPackageKeepsItsSettings": {
+			reason: "A dependency that takes over a package the package manager created keeps the package's settings, so a family provider set to ignore Crossplane's version installs.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-aws-account", Ref: account + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: ignoreConstraints},
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", Ref: familyAWS + ":v2.9.0", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: ignoreConstraints},
+				},
+			}, xp: crossplane("v1.11.0")},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByPackageManager, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rCCFamilyIgnore, Settings: ignoreConstraints, APIs: familyAPIs},
+					{
+						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: account, Version: "v2.9.0", Digest: dAccount290, Revision: rAccountIgnore290, Settings: ignoreConstraints, APIs: accountAPIs,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: familyAWS, Type: new(KindProvider), Constraints: ">= 0.0.0", SatisfiedBy: "crossplane-contrib-provider-family-aws", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", To: familyAWS + ":v2.9.0", Schema: v1alpha1.SchemaUnchanged},
+					{Kind: KindProvider, Name: "provider-aws-account", To: account + ":v2.9.0", Schema: v1alpha1.SchemaUnchanged},
+				},
+			}},
+		},
+		"InstalledDependencySettingsChange": {
+			reason: "Editing the settings of a package the package manager installed, like its runtime config, changes its revision, like a root's. It keeps its version.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindConfiguration, Name: "depends-on-provider-nop", Ref: dependsOnNop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", Ref: nop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "custom"}},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: rDepNop021, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNopCustom021, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "custom"}, APIs: nopAPIs},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", From: nop + ":v0.2.1", To: nop + ":v0.2.1", Schema: v1alpha1.SchemaUnchanged},
+				},
+			}},
+		},
+		"HeldInstalledDependencySettingsChange": {
+			reason: "A held back edit to the settings of a package the package manager installed keeps its installed settings.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", Ref: nop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "custom"}},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Holds: map[Key]Hold{{Kind: KindProvider, Name: "crossplane-contrib-provider-nop"}: {Reason: HoldActivationFailed, Message: "LockRevision lock-2 failed"}},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: rCCNop021, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Held: map[Key]Hold{{Kind: KindProvider, Name: "crossplane-contrib-provider-nop"}: {Reason: HoldActivationFailed, Message: "LockRevision lock-2 failed"}},
+			}},
+		},
+		"RollbackRestoresDependencies": {
+			reason: "Returning a root to how an earlier LockRevision installed it returns to that LockRevision's packages, dependencies included, without resolving any tag. It's the only way a dependency moves to an older version.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindConfiguration, Name: "platform", Ref: platform + ":v1.0.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", Ref: nop + ":v0.3.1", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.1.0", Digest: dPlatform110, Revision: rPlatform110, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Earlier: [][]v1alpha1.LockedPackage{{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: rCCNop030, Settings: runtimeDefaults, APIs: nopAPIs},
+				}},
+			}, reg: without(without(registry(), platform+":v1.0.0"), nop+":v0.3.0")},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: rCCNop030, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindConfiguration, Name: "platform", From: platform + ":v1.1.0", To: platform + ":v1.0.0", Schema: v1alpha1.SchemaUnchanged},
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.3.0", Schema: v1alpha1.SchemaUnchanged},
+				},
+			}},
+		},
+		"RollbackOfManualRootNeedsApproval": {
+			reason: "Returning a root whose activation policy is Manual to an earlier LockRevision needs approval, like any other change to it.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.3.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults, Manual: true},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Earlier: [][]v1alpha1.LockedPackage{{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				}},
+			}, reg: without(registry(), nop+":v0.3.1")},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Approval: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				ApprovalChanges: []v1alpha1.PackageChange{
+					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.4.0", To: nop + ":v0.3.1", Schema: v1alpha1.SchemaUnchanged, NeedsApproval: v1alpha1.ApprovalManualActivationPolicy},
+				},
+			}},
+		},
+		"RollbackPastBreakingChangeNeedsApproval": {
+			reason: "Returning to an earlier LockRevision whose schemas lack a field the installed ones have is a breaking change. Approving the change to the newer version doesn't approve returning from it.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.3.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults, ApproveBreakingChanges: "v0.4.0"},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Earlier: [][]v1alpha1.LockedPackage{{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				}},
+			}, v: removesField(dNop031)},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Approval: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				ApprovalChanges: []v1alpha1.PackageChange{
+					{
+						Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.4.0", To: nop + ":v0.3.1", Schema: v1alpha1.SchemaBreaking, NeedsApproval: v1alpha1.ApprovalBreakingSchemaChange,
+						SchemaChanges: []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaFieldRemoved, API: "nopresources.nop.crossplane.io", Version: "v1alpha1", Field: "spec.forProvider.old"}},
+					},
+				},
+			}},
+		},
+		"DeletingRootIsntRollback": {
+			reason: "Deleting a root doesn't return to the LockRevision from before someone created it. Its dependencies stay at the versions it needed.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindConfiguration, Name: "platform", Ref: platform + ":v1.0.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", Ref: nop + ":v0.3.1", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.3.1", Digest: dDepNop031, Revision: rDepNop031, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: nop, APIVersion: new("pkg.crossplane.io/v1"), Kind: new(KindProvider), Constraints: "=v0.3.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Earlier: [][]v1alpha1.LockedPackage{{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: rCCNop030, Settings: runtimeDefaults, APIs: nopAPIs},
+				}},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindConfiguration, Name: "depends-on-provider-nop", From: dependsOnNop + ":v0.3.1"},
+				},
+			}},
+		},
+		"DependencyVersionsDontSettle": {
+			reason: "Two dependencies whose versions each need a version of the other that the other's version doesn't allow would move each other forever. Planning gives up, and holds back the root that needs them.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindConfiguration, Name: "osc-root", Ref: oscRoot + ":v1.0.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
+				},
+			}},
+			want: want{plan: Plan{
+				Held: map[Key]Hold{
+					{Kind: KindConfiguration, Name: "osc-root"}: {Reason: HoldConflict, Message: "dependency " + oscY + " can't settle on a version: its dependents' constraints move it back to v2.0.0"},
+				},
+			}},
+		},
+		"ReplacementIsComparedWithWhatItReplaces": {
+			reason: "A package that replaces another changes the schemas of the APIs the other defined. A breaking change to them needs approval.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-aws-account", Ref: account + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+					{Kind: KindProvider, Name: "upbound-provider-family-aws", Ref: upFamilyAWS + ":v2.9.0", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: upAccount, Version: "v2.9.0", Digest: dUpAccount290, Revision: rUpAccount290, Settings: runtimeDefaults, APIs: accountAPIs,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: upFamilyAWS, Type: new(KindProvider), Constraints: ">= 0.0.0", SatisfiedBy: "upbound-provider-family-aws", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "upbound-provider-family-aws", InstalledBy: v1alpha1.InstalledByPackageManager, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: "upbound-provider-family-aws-290", Settings: runtimeDefaults, APIs: familyAPIs},
+				},
+			}, v: removesFieldFrom(dUpFamily290, dFamily290)},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: upAccount, Version: "v2.9.0", Digest: dUpAccount290, Revision: rUpAccount290, Settings: runtimeDefaults, APIs: accountAPIs,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: upFamilyAWS, Type: new(KindProvider), Constraints: ">= 0.0.0", SatisfiedBy: "upbound-provider-family-aws", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "upbound-provider-family-aws", InstalledBy: v1alpha1.InstalledByPackageManager, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: "upbound-provider-family-aws-290", Settings: runtimeDefaults, APIs: familyAPIs},
+				},
+				Approval: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByPackageManager, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rCCFamily290, Settings: runtimeDefaults, APIs: familyAPIs},
+					{
+						APIVersion: APIVersion, Kind: KindProvider, Name: "provider-aws-account", InstalledBy: v1alpha1.InstalledByUser, Source: account, Version: "v2.9.0", Digest: dAccount290, Revision: rAccount290, Settings: runtimeDefaults, APIs: accountAPIs,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: familyAWS, Type: new(KindProvider), Constraints: ">= 0.0.0", SatisfiedBy: "crossplane-contrib-provider-family-aws", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+				},
+				ApprovalChanges: []v1alpha1.PackageChange{
+					{
+						Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", To: familyAWS + ":v2.9.0", Replaces: "upbound-provider-family-aws", Schema: v1alpha1.SchemaBreaking, NeedsApproval: v1alpha1.ApprovalBreakingSchemaChange,
+						SchemaChanges: []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaFieldRemoved, API: "providerconfigs.aws.upbound.io", Version: "v1beta1", Field: "spec.old"}},
+					},
+					{Kind: KindProvider, Name: "provider-aws-account", From: upAccount + ":v2.9.0", To: account + ":v2.9.0", Schema: v1alpha1.SchemaUnchanged},
+					{Kind: KindProvider, Name: "upbound-provider-family-aws", From: upFamilyAWS + ":v2.9.0", ReplacedBy: "crossplane-contrib-provider-family-aws"},
+				},
+			}},
+		},
+		"ManySchemaChangesAreListedBreakingFirst": {
+			reason: "A LockRevision records its plan in one object, which the API server limits in size. A change lists its breaking schema changes first, and only so many, and counts the rest.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults, ApproveBreakingChanges: "v0.4.0"},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+			}, v: changesSchemas(dNop040,
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f01"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f02"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f03"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f04"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f05"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f06"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f07"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f08"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f09"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f10"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f11"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f12"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f13"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f14"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f15"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f16"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f17"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldRemoved, API: "a", Field: "r1"},
+				v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldRemoved, API: "a", Field: "r2"},
+			)},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{
+						Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaBreaking,
+						SchemaChanges: []v1alpha1.SchemaChange{
+							{Type: v1alpha1.SchemaFieldRemoved, API: "a", Field: "r1"},
+							{Type: v1alpha1.SchemaFieldRemoved, API: "a", Field: "r2"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f01"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f02"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f03"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f04"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f05"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f06"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f07"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f08"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f09"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f10"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f11"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f12"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f13"},
+							{Type: v1alpha1.SchemaFieldAdded, API: "a", Field: "f14"},
+						},
+						OmittedSchemaChanges: 3,
+					},
+				},
+			}},
+		},
+		"EachChangeIsValidatedOnce": {
+			reason: "Planning validates each change once, however many sets of changes it tries. Validation dry-runs every object a package installs, which is slow for a large provider.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindFunction, Name: "function-dummy", Ref: dummy + ":v0.4.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+					{Kind: KindConfiguration, Name: "platform", Ref: platform + ":v1.0.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
+				},
+			}, v: once(rejects(dDummy041, "function-dummy is invalid"))},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rCCNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindConfiguration, Name: "platform", To: platform + ":v1.0.0", Schema: v1alpha1.SchemaUnchanged},
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged},
+				},
+				Held: map[Key]Hold{
+					{Kind: KindFunction, Name: "function-dummy"}: {Reason: HoldConflict, Message: "function-dummy is invalid"},
+				},
+			}},
+		},
+		"AwaitingApprovalIsntPlannedAgain": {
+			reason: "While a LockRevision awaiting approval makes every change, planning returns it as it is, without fetching anything.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults, Manual: true},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				AwaitingApproval: &v1alpha1.LockRevisionSpec{
+					Packages: []v1alpha1.LockedPackage{
+						{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+					},
+					Changes: []v1alpha1.PackageChange{
+						{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged, NeedsApproval: v1alpha1.ApprovalManualActivationPolicy},
+					},
+				},
+			}, reg: failing(registry(), nop)},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Approval: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				ApprovalChanges: []v1alpha1.PackageChange{
+					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged, NeedsApproval: v1alpha1.ApprovalManualActivationPolicy},
+				},
+			}},
+		},
+		"AwaitingApprovalIsPlannedAgainWhenRootChanges": {
+			reason: "A change a LockRevision awaiting approval doesn't make is planned, and the LockRevision awaiting approval is planned again on top of it.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindFunction, Name: "function-dummy", Ref: dummy + ":v0.4.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults, Manual: true},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				AwaitingApproval: &v1alpha1.LockRevisionSpec{
+					Packages: []v1alpha1.LockedPackage{
+						{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+					},
+				},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindFunction, Name: "function-dummy", To: dummy + ":v0.4.1", Schema: v1alpha1.SchemaUnchanged},
+				},
+				Approval: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				ApprovalChanges: []v1alpha1.PackageChange{
+					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged, NeedsApproval: v1alpha1.ApprovalManualActivationPolicy},
 				},
 			}},
 		},
@@ -1363,19 +1870,19 @@ func TestCompute(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			in := tc.args.in
-			if in.Registry == nil {
-				in.Registry = registry()
+			reg, xp, v := tc.args.reg, tc.args.xp, tc.args.v
+			if reg == nil {
+				reg = registry()
 			}
-			if in.Crossplane == nil {
-				in.Crossplane = crossplane("v2.5.0")
+			if xp == nil {
+				xp = crossplane("v2.5.0")
 			}
-			if in.Validator == nil {
-				in.Validator = valid
+			if v == nil {
+				v = valid
 			}
-			got := Compute(in)
+			got := NewPlanner(reg, xp, v).Plan(t.Context(), tc.args.in)
 			if diff := cmp.Diff(tc.want.plan, got, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("\n%s\nCompute(...): -want, +got:\n%s", tc.reason, diff)
+				t.Errorf("\n%s\nPlan(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}
@@ -1393,20 +1900,20 @@ type onceRegistry struct {
 	seen  map[string]bool
 }
 
-func (r *onceRegistry) Get(ref string) (Contents, error) {
+func (r *onceRegistry) Get(ctx context.Context, ref string, _ ...string) (Contents, error) {
 	if r.seen["get "+ref] {
 		return Contents{}, errors.Errorf("%s: fetched twice", ref)
 	}
 	r.seen["get "+ref] = true
-	return r.inner.Get(ref)
+	return r.inner.Get(ctx, ref)
 }
 
-func (r *onceRegistry) Versions(source string) ([]string, error) {
+func (r *onceRegistry) Versions(ctx context.Context, source string, _ ...string) ([]string, error) {
 	if r.seen["list "+source] {
 		return nil, errors.Errorf("%s: listed twice", source)
 	}
 	r.seen["list "+source] = true
-	return r.inner.Versions(source)
+	return r.inner.Versions(ctx, source)
 }
 
 // without returns a registry that doesn't serve the supplied reference.
@@ -1422,30 +1929,58 @@ func tagged(r fakeRegistry, tag, to string) fakeRegistry {
 	return r
 }
 
-// removesField returns a validator that reports a removed field for
-// provider-nop when a candidate installs it at the supplied digest.
+// removesField returns a validator that reports a removed field for a
+// change to the supplied digest.
 func removesField(digest string) ValidatorFn {
-	return func(_, candidate []v1alpha1.LockedPackage) (Validation, error) {
-		for _, p := range candidate {
-			if p.Digest == digest {
-				return Validation{SchemaChanges: map[Key][]v1alpha1.SchemaChange{
-					KeyOf(p): {{Type: v1alpha1.SchemaFieldRemoved, API: "nopresources.nop.crossplane.io", Version: "v1alpha1", Field: "spec.forProvider.old"}},
-				}}, nil
-			}
+	return func(_ context.Context, _ Key, _, to *Contents) ([]v1alpha1.SchemaChange, error) {
+		if to.Digest != digest {
+			return nil, nil
 		}
-		return Validation{}, nil
+		return []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaFieldRemoved, API: "nopresources.nop.crossplane.io", Version: "v1alpha1", Field: "spec.forProvider.old"}}, nil
 	}
 }
 
-// rejects returns a validator that rejects any candidate that installs the
-// supplied digest.
+// rejects returns a validator that rejects a change to the supplied digest.
 func rejects(digest, msg string) ValidatorFn {
-	return func(_, candidate []v1alpha1.LockedPackage) (Validation, error) {
-		for _, p := range candidate {
-			if p.Digest == digest {
-				return Validation{}, errors.New(msg)
-			}
+	return func(_ context.Context, _ Key, _, to *Contents) ([]v1alpha1.SchemaChange, error) {
+		if to.Digest == digest {
+			return nil, errors.New(msg)
 		}
-		return Validation{}, nil
+		return nil, nil
+	}
+}
+
+// once returns a validator that fails if it validates the same change twice.
+func once(v ValidatorFn) ValidatorFn {
+	seen := map[string]bool{}
+	return func(ctx context.Context, k Key, from, to *Contents) ([]v1alpha1.SchemaChange, error) {
+		id := k.String() + "@" + to.Digest
+		if seen[id] {
+			return nil, errors.Errorf("validated %s twice", id)
+		}
+		seen[id] = true
+		return v(ctx, k, from, to)
+	}
+}
+
+// changesSchemas returns a validator that reports the supplied schema changes
+// for a change to the supplied digest.
+func changesSchemas(digest string, sc ...v1alpha1.SchemaChange) ValidatorFn {
+	return func(_ context.Context, _ Key, _, to *Contents) ([]v1alpha1.SchemaChange, error) {
+		if to.Digest != digest {
+			return nil, nil
+		}
+		return sc, nil
+	}
+}
+
+// removesFieldFrom returns a validator that reports a removed field for a
+// change from one digest to another.
+func removesFieldFrom(from, to string) ValidatorFn {
+	return func(_ context.Context, _ Key, f, t *Contents) ([]v1alpha1.SchemaChange, error) {
+		if f == nil || f.Digest != from || t.Digest != to {
+			return nil, nil
+		}
+		return []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaFieldRemoved, API: "providerconfigs.aws.upbound.io", Version: "v1beta1", Field: "spec.old"}}, nil
 	}
 }

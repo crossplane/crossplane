@@ -49,7 +49,6 @@ import (
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
-	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
 
@@ -240,7 +239,7 @@ func withFailures(fs ...v1alpha1.PackageFailure) lrModifier {
 }
 
 func withChanges(cs ...v1alpha1.PackageChange) lrModifier {
-	return func(lr *v1alpha1.LockRevision) { lr.Status.Changes = cs }
+	return func(lr *v1alpha1.LockRevision) { lr.Spec.Changes = cs }
 }
 
 // fromB is the hand-off of a package that replaces provider-b.
@@ -254,8 +253,12 @@ func withFinalizers(fs ...string) lrModifier {
 	return func(lr *v1alpha1.LockRevision) { lr.SetFinalizers(fs) }
 }
 
-func withAnnotations(a map[string]string) lrModifier {
-	return func(lr *v1alpha1.LockRevision) { lr.SetAnnotations(a) }
+func withOrigin(o v1alpha1.LockRevisionOrigin) lrModifier {
+	return func(lr *v1alpha1.LockRevision) { lr.Spec.Origin = o }
+}
+
+func withBase(name string) lrModifier {
+	return func(lr *v1alpha1.LockRevision) { lr.Spec.Base = name }
 }
 
 // withDeletion marks a LockRevision deleted a minute ago.
@@ -622,20 +625,6 @@ func TestReconcile(t *testing.T) {
 		},
 
 		// Starting.
-		"PlanNotRecorded": {
-			reason: "We shouldn't start a LockRevision until the package manager records its plan, because the plan includes the changes activation makes.",
-			args: args{
-				lr: "lock-1",
-				objects: []client.Object{
-					lockRevision("lock-1", 1),
-				},
-			},
-			want: want{
-				world: world{LockRevisions: map[string]*v1alpha1.LockRevision{
-					"lock-1": lockRevision("lock-1", 1),
-				}},
-			},
-		},
 		"AwaitingApproval": {
 			reason: "A LockRevision whose desired state isn't Active awaits approval.",
 			args: args{
@@ -745,7 +734,7 @@ func TestReconcile(t *testing.T) {
 				lr: "lock-2",
 				objects: []client.Object{
 					lockRevision("lock-1", 1, withActive(v1alpha1.Committed(), t0), withPhase(v1alpha1.PhaseDone)),
-					lockRevision("lock-2", 2, withActive(v1alpha1.Pending(), t0), withFailures(v1alpha1.PackageFailure{Kind: plan.KindProvider, Name: "provider-a", Message: "crashloop"})),
+					lockRevision("lock-2", 2, withBase("lock-1"), withActive(v1alpha1.Pending(), t0), withFailures(v1alpha1.PackageFailure{Kind: plan.KindProvider, Name: "provider-a", Message: "crashloop"})),
 				},
 			},
 			want: want{
@@ -753,7 +742,7 @@ func TestReconcile(t *testing.T) {
 				world: world{
 					LockRevisions: map[string]*v1alpha1.LockRevision{
 						"lock-1": lockRevision("lock-1", 1, withActive(v1alpha1.Committed(), t0), withPhase(v1alpha1.PhaseDone)),
-						"lock-2": lockRevision("lock-2", 2, withFinalizers(fin), withActive(v1alpha1.Activating(), t0), withPhase(v1alpha1.PhaseExpand), withPrevious("lock-1")),
+						"lock-2": lockRevision("lock-2", 2, withBase("lock-1"), withFinalizers(fin), withActive(v1alpha1.Activating(), t0), withPhase(v1alpha1.PhaseExpand), withPrevious("lock-1")),
 					},
 					Events: []event.Event{event.Normal("Activate", "Started activating")},
 				},
@@ -765,7 +754,7 @@ func TestReconcile(t *testing.T) {
 				lr: "lock-2",
 				objects: []client.Object{
 					lockRevision("lock-1", 1, withPackages(providerB1), withActive(v1alpha1.Committed(), t0), withPhase(v1alpha1.PhaseDone)),
-					lockRevision("lock-2", 2, withPackages(providerA2), withActive(v1alpha1.Pending(), t0), withChanges(v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-a", Replaces: "provider-b"})),
+					lockRevision("lock-2", 2, withBase("lock-1"), withPackages(providerA2), withActive(v1alpha1.Pending(), t0), withChanges(v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-a", Replaces: "provider-b"})),
 					provider("provider-a"),
 					provider("provider-b"),
 					providerRevision("provider-b-1", v1.PackageRevisionActive),
@@ -777,7 +766,7 @@ func TestReconcile(t *testing.T) {
 				world: world{
 					LockRevisions: map[string]*v1alpha1.LockRevision{
 						"lock-1": lockRevision("lock-1", 1, withPackages(providerB1), withActive(v1alpha1.Committed(), t0), withPhase(v1alpha1.PhaseDone)),
-						"lock-2": lockRevision("lock-2", 2, withPackages(providerA2), withFinalizers(fin), withActive(v1alpha1.Activating(), t0), withPhase(v1alpha1.PhaseExpand), withPrevious("lock-1"),
+						"lock-2": lockRevision("lock-2", 2, withBase("lock-1"), withPackages(providerA2), withFinalizers(fin), withActive(v1alpha1.Activating(), t0), withPhase(v1alpha1.PhaseExpand), withPrevious("lock-1"),
 							withChanges(v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-a", Replaces: "provider-b"}), withHandOffs(fromB)),
 					},
 					DesiredStates: map[string]v1.PackageRevisionDesiredState{"provider-b-1": v1.PackageRevisionActive, "provider-a-2": v1.PackageRevisionInactive},
@@ -2138,7 +2127,7 @@ func TestReversible(t *testing.T) {
 		"Adopted": {
 			reason: "An adopted LockRevision's revisions ran before it activated, so there's nothing to restore.",
 			a: &activation{
-				lr:      lockRevision("lock-2", 2, withPhase(v1alpha1.PhaseExpand), withAnnotations(map[string]string{history.AnnotationAdopted: "true"})),
+				lr:      lockRevision("lock-2", 2, withPhase(v1alpha1.PhaseExpand), withOrigin(v1alpha1.LockRevisionAdopted)),
 				changes: []*change{{fromPkg: pkg(v1Only()), toPkg: pkg(v1AndV2())}},
 			},
 		},

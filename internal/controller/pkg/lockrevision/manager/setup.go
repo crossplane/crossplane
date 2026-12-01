@@ -24,7 +24,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 
@@ -34,26 +36,53 @@ import (
 )
 
 // Setup adds the controller that plans the control plane's packages. It
-// reconciles the whole control plane as one request, whatever changed.
-func Setup(mgr ctrl.Manager, r *Reconciler, o controller.Options) error {
-	one := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: "packages"}}}
-	})
+// reconciles the whole control plane as one request, whatever changed. It
+// starts once the supplied function returns, for example once adoption has
+// locked the packages the control plane already runs, so it never plans from
+// a control plane it doesn't know.
+func Setup(mgr ctrl.Manager, r *Reconciler, before func(ctx context.Context) error, o controller.Options) error {
+	name := "lockrevision/manager"
 
 	// One reconcile at a time. The reconciler plans the whole control
 	// plane, so concurrent reconciles would race each other.
 	o.MaxConcurrentReconciles = 1
+	o.Reconciler = errors.WithSilentRequeueOnConflict(r)
+	o.DefaultFromConfig(mgr.GetControllerOptions())
+	c, err := controller.NewUnmanaged(name, o)
+	if err != nil {
+		return errors.Wrap(err, "cannot create controller")
+	}
 
-	return ctrl.NewControllerManagedBy(mgr).
-		Named("lockrevision/manager").
-		Watches(&v1.Provider{}, one).
-		Watches(&v1.Configuration{}, one).
-		Watches(&v1.Function{}, one).
-		Watches(&v1.ProviderRevision{}, one).
-		Watches(&v1.ConfigurationRevision{}, one).
-		Watches(&v1.FunctionRevision{}, one).
-		Watches(&v1alpha1.LockRevision{}, one).
-		Watches(&v1beta1.ImageConfig{}, one).
-		WithOptions(o).
-		Complete(errors.WithSilentRequeueOnConflict(r))
+	for _, s := range []source.Source{
+		watch(mgr, &v1.Provider{}),
+		watch(mgr, &v1.Configuration{}),
+		watch(mgr, &v1.Function{}),
+		watch(mgr, &v1.ProviderRevision{}),
+		watch(mgr, &v1.ConfigurationRevision{}),
+		watch(mgr, &v1.FunctionRevision{}),
+		watch(mgr, &v1alpha1.LockRevision{}),
+		watch(mgr, &v1beta1.ImageConfig{}),
+	} {
+		if err := c.Watch(s); err != nil {
+			return errors.Wrap(err, "cannot watch packages")
+		}
+	}
+
+	return mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		if err := before(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil //nolint:nilerr // We're stopping, which is why it failed.
+			}
+			return err
+		}
+		return c.Start(ctx)
+	}))
+}
+
+// watch returns a source that enqueues the one request the package manager
+// reconciles whenever an object of the supplied kind changes.
+func watch[T client.Object](mgr ctrl.Manager, o T) source.Source {
+	return source.Kind(mgr.GetCache(), o, handler.TypedEnqueueRequestsFromMapFunc(func(context.Context, T) []reconcile.Request {
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: "packages"}}}
+	}))
 }

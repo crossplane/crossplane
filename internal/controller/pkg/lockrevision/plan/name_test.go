@@ -21,11 +21,17 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 )
 
 func TestRevisionName(t *testing.T) {
+	type revision struct {
+		pkg      string
+		settings v1alpha1.PackageSettings
+	}
 	type args struct {
-		a, b Settings
+		a, b revision
 	}
 	type want struct {
 		same bool
@@ -38,37 +44,45 @@ func TestRevisionName(t *testing.T) {
 	}{
 		"SameSettings": {
 			reason: "A package at the same digest with the same settings has the same revision.",
-			args:   args{a: runtimeDefaults, b: runtimeDefaults},
+			args:   args{a: revision{"provider-nop", runtimeDefaults}, b: revision{"provider-nop", runtimeDefaults}},
 			want:   want{same: true},
 		},
 		"PullSecretOrder": {
 			reason: "The order of pull secrets doesn't matter.",
 			args: args{
-				a: Settings{PullSecrets: []string{"a", "b"}},
-				b: Settings{PullSecrets: []string{"b", "a"}},
+				a: revision{"provider-nop", v1alpha1.PackageSettings{PackagePullSecrets: []string{"a", "b"}}},
+				b: revision{"provider-nop", v1alpha1.PackageSettings{PackagePullSecrets: []string{"b", "a"}}},
 			},
 			want: want{same: true},
 		},
 		"RuntimeConfig": {
 			reason: "A different runtime config is a different revision.",
-			args:   args{a: runtimeDefaults, b: Settings{PullPolicy: "IfNotPresent", RuntimeConfig: "custom"}},
+			args:   args{a: revision{"provider-nop", runtimeDefaults}, b: revision{"provider-nop", v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "custom"}}},
 			want:   want{same: false},
 		},
 		"CommonLabels": {
 			reason: "Different common labels are a different revision.",
-			args:   args{a: runtimeDefaults, b: Settings{PullPolicy: "IfNotPresent", RuntimeConfig: "default", CommonLabels: map[string]string{"a": "b"}}},
+			args:   args{a: revision{"provider-nop", runtimeDefaults}, b: revision{"provider-nop", v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "default", CommonLabels: map[string]string{"a": "b"}}}},
 			want:   want{same: false},
 		},
 		"PullPolicy": {
 			reason: "A different pull policy is a different revision.",
-			args:   args{a: runtimeDefaults, b: Settings{PullPolicy: "Always", RuntimeConfig: "default"}},
+			args:   args{a: revision{"provider-nop", runtimeDefaults}, b: revision{"provider-nop", v1alpha1.PackageSettings{PackagePullPolicy: "Always", RuntimeConfigName: "default"}}},
 			want:   want{same: false},
+		},
+		"LongNamesSharingAPrefix": {
+			reason: "Revision names truncate the package name. Two packages whose long names share the truncated prefix don't share a revision.",
+			args: args{
+				a: revision{"function-with-a-name-long-enough-to-be-truncated-by-friendly-id-a", runtimeDefaults},
+				b: revision{"function-with-a-name-long-enough-to-be-truncated-by-friendly-id-b", runtimeDefaults},
+			},
+			want: want{same: false},
 		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			same := RevisionName("provider-nop", dNop040, tc.args.a) == RevisionName("provider-nop", dNop040, tc.args.b)
+			same := RevisionName(tc.args.a.pkg, dNop040, tc.args.a.settings) == RevisionName(tc.args.b.pkg, dNop040, tc.args.b.settings)
 			if diff := cmp.Diff(tc.want.same, same); diff != "" {
 				t.Errorf("\n%s\nRevisionName(...) equal: -want, +got:\n%s", tc.reason, diff)
 			}

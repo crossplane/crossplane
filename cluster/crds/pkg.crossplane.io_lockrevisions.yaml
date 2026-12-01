@@ -56,9 +56,137 @@ spec:
           metadata:
             type: object
           spec:
-            description: LockRevisionSpec specifies the packages a control plane should
-              run.
+            description: |-
+              LockRevisionSpec specifies the packages a control plane should run, and
+              how they change the packages it ran before. The package manager writes it
+              when it creates the LockRevision. Only desiredState changes afterwards.
             properties:
+              base:
+                description: |-
+                  Base is the name of the LockRevision whose packages this one's changes
+                  are relative to: the one that was active when it was planned, or the
+                  one that activates before it. A LockRevision only activates on top of
+                  its base, so it never activates on top of one that failed. It's empty
+                  if no LockRevision was active.
+                maxLength: 253
+                type: string
+                x-kubernetes-validations:
+                - message: base is immutable
+                  rule: self == oldSelf
+              changes:
+                description: |-
+                  Changes this LockRevision makes relative to its base. They're the
+                  plan a user approves.
+                items:
+                  description: A PackageChange is a change a LockRevision makes relative
+                    to its base.
+                  properties:
+                    from:
+                      description: |-
+                        From is the package reference the package changes from. It's empty
+                        for a new package.
+                      maxLength: 1024
+                      type: string
+                    kind:
+                      description: Kind of the package.
+                      enum:
+                      - Provider
+                      - Configuration
+                      - Function
+                      type: string
+                    name:
+                      description: Name of the package.
+                      maxLength: 253
+                      type: string
+                    needsApproval:
+                      description: NeedsApproval is why the change needs approval,
+                        if it does.
+                      enum:
+                      - ManualActivationPolicy
+                      - BreakingSchemaChange
+                      type: string
+                    omittedSchemaChanges:
+                      description: OmittedSchemaChanges is how many schema changes
+                        schemaChanges omits.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    replacedBy:
+                      description: ReplacedBy is the name of the package that replaces
+                        this one.
+                      maxLength: 253
+                      type: string
+                    replaces:
+                      description: Replaces is the name of the package this package
+                        replaces.
+                      maxLength: 253
+                      type: string
+                    schema:
+                      description: Schema summarises the change's schema changes.
+                      enum:
+                      - Unchanged
+                      - Compatible
+                      - Breaking
+                      type: string
+                    schemaChanges:
+                      description: |-
+                        SchemaChanges are the changes to the schemas of the APIs the package
+                        defines, breaking changes first. A large upgrade can change thousands
+                        of fields, so it lists at most 16, and counts the rest in
+                        omittedSchemaChanges.
+                      items:
+                        description: A SchemaChange is a change to the schema of an
+                          API a package defines.
+                        properties:
+                          api:
+                            description: API that changes, as the name of its CRD.
+                            maxLength: 253
+                            type: string
+                          field:
+                            description: Field that changes, as a path like spec.forProvider.region.
+                            maxLength: 1024
+                            type: string
+                          type:
+                            description: Type of change.
+                            enum:
+                            - FieldAdded
+                            - FieldRemoved
+                            - FieldTypeChanged
+                            - ValidationChanged
+                            - VersionAdded
+                            - VersionRemoved
+                            - StorageVersionChanged
+                            - APIAdded
+                            - APIRemoved
+                            type: string
+                          version:
+                            description: Version of the API that changes, if the change
+                              is to one version.
+                            maxLength: 63
+                            type: string
+                        required:
+                        - api
+                        - type
+                        type: object
+                      maxItems: 16
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    to:
+                      description: |-
+                        To is the package reference the package changes to. It's empty for a
+                        package the LockRevision removes.
+                      maxLength: 1024
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  type: object
+                maxItems: 1024
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: changes is immutable
+                  rule: self == oldSelf
               desiredState:
                 description: |-
                   DesiredState of the LockRevision. A LockRevision that needs approval is
@@ -67,6 +195,17 @@ spec:
                 - Active
                 - Inactive
                 type: string
+              origin:
+                default: Planned
+                description: Origin is how the package manager came to create the
+                  LockRevision.
+                enum:
+                - Planned
+                - Adopted
+                type: string
+                x-kubernetes-validations:
+                - message: origin is immutable
+                  rule: self == oldSelf
               packages:
                 description: |-
                   Packages the control plane should run: every root package, and every
@@ -79,6 +218,17 @@ spec:
                       description: APIVersion of the package.
                       maxLength: 128
                       type: string
+                    apis:
+                      description: |-
+                        APIs the package defines: the names of the CRDs its CRDs, MRDs, and
+                        XRDs define. Planning reads them to match dependencies by API, and
+                        to find conflicts, without fetching the package again.
+                      items:
+                        maxLength: 253
+                        type: string
+                      maxItems: 4096
+                      type: array
+                      x-kubernetes-list-type: atomic
                     dependencies:
                       description: Dependencies of the package, and the packages that
                         satisfy them.
@@ -173,6 +323,60 @@ spec:
                         at its digest, with its settings.
                       maxLength: 253
                       type: string
+                    settings:
+                      description: Settings the package's revision copies.
+                      properties:
+                        commonAnnotations:
+                          additionalProperties:
+                            type: string
+                          description: CommonAnnotations added to the objects the
+                            package installs.
+                          maxProperties: 256
+                          type: object
+                        commonLabels:
+                          additionalProperties:
+                            type: string
+                          description: CommonLabels added to the objects the package
+                            installs.
+                          maxProperties: 256
+                          type: object
+                        ignoreCrossplaneConstraints:
+                          description: |-
+                            IgnoreCrossplaneConstraints is true if the package installs whatever
+                            Crossplane version its metadata says it needs.
+                          type: boolean
+                        packagePullPolicy:
+                          description: PackagePullPolicy is when the package is pulled.
+                          enum:
+                          - Always
+                          - IfNotPresent
+                          - Never
+                          type: string
+                        packagePullSecrets:
+                          description: |-
+                            PackagePullSecrets are the names of the Secrets, in Crossplane's
+                            namespace, the package is pulled with.
+                          items:
+                            maxLength: 253
+                            type: string
+                          maxItems: 64
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        runtimeConfigName:
+                          description: |-
+                            RuntimeConfigName is the name of the DeploymentRuntimeConfig the
+                            package's runtime uses. It's empty for a Configuration, which has no
+                            runtime.
+                          maxLength: 253
+                          type: string
+                        skipDependencyResolution:
+                          description: |-
+                            SkipDependencyResolution is true if the package manager neither
+                            installs nor checks the package's dependencies.
+                          type: boolean
+                      required:
+                      - packagePullPolicy
+                      type: object
                     source:
                       description: Source is the OCI repository of the package, without
                         a tag or digest.
@@ -190,6 +394,7 @@ spec:
                   - kind
                   - name
                   - revision
+                  - settings
                   - source
                   - version
                   type: object
@@ -205,121 +410,27 @@ spec:
               revision:
                 description: |-
                   Revision number. The LockRevision with the highest revision is the
-                  newest. Reusing a LockRevision gives it a new revision number.
+                  newest.
                 format: int64
                 minimum: 1
                 type: integer
+                x-kubernetes-validations:
+                - message: revision is immutable
+                  rule: self == oldSelf
             required:
             - desiredState
             - revision
             type: object
+            x-kubernetes-validations:
+            - message: base is immutable
+              rule: has(self.base) == has(oldSelf.base)
+            - message: packages is immutable
+              rule: has(self.packages) == has(oldSelf.packages)
+            - message: changes is immutable
+              rule: has(self.changes) == has(oldSelf.changes)
           status:
             description: LockRevisionStatus is the observed state of a LockRevision.
             properties:
-              changes:
-                description: |-
-                  Changes this LockRevision makes relative to the LockRevision that was
-                  active when it was planned.
-                items:
-                  description: |-
-                    A PackageChange is a change a LockRevision makes relative to the
-                    LockRevision that was active when it was planned.
-                  properties:
-                    from:
-                      description: |-
-                        From is the package reference the package changes from. It's empty
-                        for a new package.
-                      maxLength: 1024
-                      type: string
-                    kind:
-                      description: Kind of the package.
-                      enum:
-                      - Provider
-                      - Configuration
-                      - Function
-                      type: string
-                    name:
-                      description: Name of the package.
-                      maxLength: 253
-                      type: string
-                    needsApproval:
-                      description: NeedsApproval is why the change needs approval,
-                        if it does.
-                      enum:
-                      - ManualActivationPolicy
-                      - BreakingSchemaChange
-                      type: string
-                    replacedBy:
-                      description: ReplacedBy is the name of the package that replaces
-                        this one.
-                      maxLength: 253
-                      type: string
-                    replaces:
-                      description: Replaces is the name of the package this package
-                        replaces.
-                      maxLength: 253
-                      type: string
-                    schema:
-                      description: Schema summarises the change's schema changes.
-                      enum:
-                      - Unchanged
-                      - Compatible
-                      - Breaking
-                      type: string
-                    schemaChanges:
-                      description: |-
-                        SchemaChanges are the changes to the schemas of the APIs the package
-                        defines.
-                      items:
-                        description: A SchemaChange is a change to the schema of an
-                          API a package defines.
-                        properties:
-                          api:
-                            description: API that changes, as the name of its CRD.
-                            maxLength: 253
-                            type: string
-                          field:
-                            description: Field that changes, as a path like spec.forProvider.region.
-                            maxLength: 1024
-                            type: string
-                          type:
-                            description: Type of change.
-                            enum:
-                            - FieldAdded
-                            - FieldRemoved
-                            - FieldTypeChanged
-                            - ValidationChanged
-                            - VersionAdded
-                            - VersionRemoved
-                            - StorageVersionChanged
-                            - APIAdded
-                            - APIRemoved
-                            type: string
-                          version:
-                            description: Version of the API that changes, if the change
-                              is to one version.
-                            maxLength: 63
-                            type: string
-                        required:
-                        - api
-                        - type
-                        type: object
-                      maxItems: 512
-                      type: array
-                      x-kubernetes-list-type: atomic
-                    to:
-                      description: |-
-                        To is the package reference the package changes to. It's empty for a
-                        package the LockRevision removes.
-                      maxLength: 1024
-                      type: string
-                  required:
-                  - kind
-                  - name
-                  type: object
-                maxItems: 1024
-                type: array
-                x-kubernetes-list-type: atomic
               conditions:
                 description: Conditions of the resource.
                 items:

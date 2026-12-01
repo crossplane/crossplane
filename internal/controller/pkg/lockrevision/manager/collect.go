@@ -18,102 +18,70 @@ package manager
 
 import (
 	"cmp"
-	"context"
 	"slices"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
 )
 
-// collect deletes LockRevisions and PackageRevisions nothing needs.
+// Retained is how many LockRevisions the package manager keeps, not counting
+// the active one, one that's activating or hasn't started, or a failed one
+// that holds back a change.
+const Retained = 10
+
+// Garbage returns the LockRevisions and package revisions nothing needs.
 //
-// The package manager keeps the ten most recent LockRevisions, plus any that
-// failed and still hold a root back. It never deletes a PackageRevision a
-// retained LockRevision references. Beyond those, each package keeps as many
-// inactive revisions as its revisionHistoryLimit says.
-func (r *Reconciler) collect(ctx context.Context, s *snapshot) error {
-	kept, err := r.collectLockRevisions(ctx, s)
-	if err != nil {
-		return err
+// The package manager keeps the active LockRevision, any that's activating or
+// hasn't started, any that failed and holds back a change, and the ten newest
+// others. It never deletes a package revision a LockRevision it keeps locks,
+// or an active one. Beyond those, each package keeps as many inactive
+// revisions as its revisionHistoryLimit says.
+func Garbage(cp *ControlPlane, holding map[string]bool) ([]v1alpha1.LockRevision, []v1.PackageRevision) {
+	var unneeded []v1alpha1.LockRevision
+	locked := map[string]bool{}
+	kept := 0
+	needed := map[string]bool{}
+	for _, lr := range Needed(cp.LockRevisions) {
+		needed[lr.GetName()] = true
 	}
-
-	referenced := map[string]bool{}
-	for _, lr := range s.lrs {
-		if !kept[lr.GetName()] {
-			continue
-		}
-		for _, p := range lr.Spec.Packages {
-			referenced[p.Kind+"/"+p.Revision] = true
-		}
-	}
-
-	for _, p := range s.packages {
-		if err := r.collectRevisions(ctx, s, p, referenced); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// collectLockRevisions deletes the LockRevisions nothing needs, and returns
-// the names of those it keeps.
-func (r *Reconciler) collectLockRevisions(ctx context.Context, s *snapshot) (map[string]bool, error) {
-	active := history.Active(s.lrs)
-	kept := map[string]bool{}
-	n := 0
-	for _, lr := range history.Newest(s.lrs) {
-		keep := active != nil && lr.GetName() == active.GetName() ||
-			history.IsActivating(&lr) || !history.IsStarted(&lr) ||
-			history.IsFailed(&lr) && len(failedRoots(&lr)) > 0
-		if !keep && n < retained {
-			n++
+	for _, lr := range history.Newest(cp.LockRevisions) {
+		keep := needed[lr.GetName()] || holding[lr.GetName()]
+		if !keep && kept < Retained {
+			kept++
 			keep = true
 		}
-		if keep {
-			kept[lr.GetName()] = true
+		if !keep {
+			unneeded = append(unneeded, lr)
 			continue
 		}
-		if err := r.client.Delete(ctx, &lr); client.IgnoreNotFound(err) != nil {
-			return nil, errors.Wrapf(err, "cannot delete LockRevision %s", lr.GetName())
+		for _, l := range lr.Spec.Packages {
+			locked[l.Kind+"/"+l.Revision] = true
 		}
 	}
-	return kept, nil
-}
 
-// collectRevisions deletes a package's inactive revisions beyond its
-// revisionHistoryLimit, except those a retained LockRevision references.
-func (r *Reconciler) collectRevisions(ctx context.Context, s *snapshot, p v1.Package, referenced map[string]bool) error {
-	limit := ptr.Deref(p.GetPackageSpec().RevisionHistoryLimit, 1)
-	if limit == 0 {
-		// Zero keeps every revision.
-		return nil
-	}
-	var candidates []v1.PackageRevision
-	for _, rev := range s.revisions {
-		if revisionKind(rev) != kindOf(p) || !metav1.IsControlledBy(rev, p) {
+	var revs []v1.PackageRevision
+	for _, p := range cp.Packages {
+		limit := ptr.Deref(p.GetPackageSpec().RevisionHistoryLimit, 1)
+		if limit == 0 {
+			// Zero keeps every revision.
 			continue
 		}
-		if referenced[kindOf(p)+"/"+rev.GetName()] || rev.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
-			continue
+		var inactive []v1.PackageRevision
+		for _, rev := range cp.RevisionsOf(p) {
+			if locked[KindOf(p)+"/"+rev.GetName()] || rev.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
+				continue
+			}
+			inactive = append(inactive, rev)
 		}
-		candidates = append(candidates, rev)
-	}
-	slices.SortFunc(candidates, func(a, b v1.PackageRevision) int {
-		return cmp.Compare(b.GetPackageRevisionSpec().Revision, a.GetPackageRevisionSpec().Revision)
-	})
-	for i, rev := range candidates {
-		if int64(i) < limit {
-			continue
-		}
-		if err := r.client.Delete(ctx, rev); client.IgnoreNotFound(err) != nil {
-			return errors.Wrapf(err, "cannot delete revision %s", rev.GetName())
+		slices.SortFunc(inactive, func(a, b v1.PackageRevision) int {
+			return cmp.Compare(b.GetPackageRevisionSpec().Revision, a.GetPackageRevisionSpec().Revision)
+		})
+		if int64(len(inactive)) > limit {
+			revs = append(revs, inactive[limit:]...)
 		}
 	}
-	return nil
+	return unneeded, revs
 }

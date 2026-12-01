@@ -1,0 +1,357 @@
+/*
+Copyright 2026 The Crossplane Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package manager
+
+import (
+	"testing"
+	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
+	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
+)
+
+func TestFailedHolds(t *testing.T) {
+	type args struct {
+		lockRevisions []v1alpha1.LockRevision
+		pkgs          []v1.Package
+	}
+	type want struct {
+		holds   map[plan.Key]plan.Hold
+		holding map[string]bool
+	}
+
+	pkgNop := func(ref string, mods ...pkgMod) v1.Package { return provider("provider-nop", ref, mods...) }
+	pkgPlatform := func(ref string) v1.Package { return configuration("platform", ref) }
+	pkgCCNop := func(ref string, mods ...pkgMod) v1.Package {
+		return provider(ccNop, ref, append([]pkgMod{installedByPM(ref)}, mods...)...)
+	}
+	nopFailed := v1alpha1.PackageFailure{Kind: plan.KindProvider, Name: "provider-nop", Message: "crashloop"}
+	ccNopFailed := v1alpha1.PackageFailure{Kind: plan.KindProvider, Name: ccNop, Message: "crashloop"}
+	lCCNopCustom030 := locked(plan.KindProvider, ccNop, v1alpha1.InstalledByPackageManager, nop, "v0.3.0", dNop030, "crossplane-contrib-provider-nop-custom", runtimeCustom)
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"FailedRootIsHeld": {
+			reason: "A root whose change failed to activate is held back, while its spec is what the failed LockRevision installs.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lNop040), failed("Provider provider-nop: crashloop"), withFailures(nopFailed)),
+				},
+				pkgs: []v1.Package{pkgNop(nop + ":v0.4.0")},
+			},
+			want: want{
+				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindProvider, Name: "provider-nop"}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider provider-nop: crashloop"}},
+				holding: map[string]bool{"lock-2": true},
+			},
+		},
+		"SpecChangedSinceFailure": {
+			reason: "A root whose spec changed since its change failed isn't held back, and the failed LockRevision holds nothing.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lNop040), failed("Provider provider-nop: crashloop"), withFailures(nopFailed)),
+				},
+				pkgs: []v1.Package{pkgNop(nop + ":v0.5.0")},
+			},
+		},
+		"ReturnedToInstalled": {
+			reason: "A root whose spec returned to what's installed isn't a change, so nothing holds it back.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lNop040), failed("Provider provider-nop: crashloop"), withFailures(nopFailed)),
+				},
+				pkgs: []v1.Package{pkgNop(nop + ":v0.3.0")},
+			},
+		},
+		"FailureOfDependencyHoldsDependent": {
+			reason: "A root whose dependency failed is held back. The dependency's version changed because the root's did, so the dependency isn't held back itself.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lPlatform100, lCCNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lPlatform110, lCCNop040), failed("Provider crossplane-contrib-provider-nop: crashloop"), withFailures(ccNopFailed)),
+				},
+				pkgs: []v1.Package{pkgPlatform(platform + ":v1.1.0"), pkgCCNop(nop + ":v0.3.0")},
+			},
+			want: want{
+				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindConfiguration, Name: "platform"}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider crossplane-contrib-provider-nop: crashloop"}},
+				holding: map[string]bool{"lock-2": true},
+			},
+		},
+		"FailureElsewhereDoesntHoldRoot": {
+			reason: "A root whose change didn't introduce the package that failed isn't held back.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lNop040, lDummy), failed("Function function-dummy: crashloop"), withFailures(v1alpha1.PackageFailure{Kind: plan.KindFunction, Name: "function-dummy", Message: "crashloop"})),
+				},
+				pkgs: []v1.Package{
+					pkgNop(nop + ":v0.4.0"),
+					function("function-dummy", dummy+":v0.4.0"),
+				},
+			},
+			want: want{
+				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindFunction, Name: "function-dummy"}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Function function-dummy: crashloop"}},
+				holding: map[string]bool{"lock-2": true},
+			},
+		},
+		"UnattributedFailureHoldsEveryChange": {
+			reason: "A failure that isn't any one package's, like the LockRevision being deleted, holds back every change it made.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lNop040, lDummy), failed("deleted"), withFailures(v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: "lock-2", Message: "the LockRevision was deleted"})),
+				},
+				pkgs: []v1.Package{
+					pkgNop(nop + ":v0.4.0"),
+					function("function-dummy", dummy+":v0.4.0"),
+				},
+			},
+			want: want{
+				holds: map[plan.Key]plan.Hold{
+					{Kind: plan.KindProvider, Name: "provider-nop"}:   {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: deleted"},
+					{Kind: plan.KindFunction, Name: "function-dummy"}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: deleted"},
+				},
+				holding: map[string]bool{"lock-2": true},
+			},
+		},
+		"EditedSettingsOfInstalledDependency": {
+			reason: "A failed edit to the settings of a package the package manager installed is held back like a root's change.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lPlatform100, lCCNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lPlatform100, lCCNopCustom030), failed("Provider crossplane-contrib-provider-nop: crashloop"), withFailures(ccNopFailed)),
+				},
+				pkgs: []v1.Package{pkgPlatform(platform + ":v1.0.0"), pkgCCNop(nop+":v0.3.0", withRuntimeConfig("custom"))},
+			},
+			want: want{
+				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindProvider, Name: ccNop}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider crossplane-contrib-provider-nop: crashloop"}},
+				holding: map[string]bool{"lock-2": true},
+			},
+		},
+		"LeftoverDependencyIsntHeld": {
+			reason: "A package the package manager created for a failed LockRevision isn't installed, so it isn't a change to hold back. The root that needed it is.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lDummy), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lDummy, lPlatform100, lCCNop030), failed("Provider crossplane-contrib-provider-nop: crashloop"), withFailures(ccNopFailed)),
+				},
+				pkgs: []v1.Package{pkgPlatform(platform + ":v1.0.0"), pkgCCNop(nop + ":v0.3.0")},
+			},
+			want: want{
+				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindConfiguration, Name: "platform"}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider crossplane-contrib-provider-nop: crashloop"}},
+				holding: map[string]bool{"lock-2": true},
+			},
+		},
+		"RecreatedPackageIsntHeld": {
+			reason: "A package created after the failed LockRevision is another package with the same name, for example one someone deleted while the LockRevision activated and created again. The failed LockRevision doesn't hold it back.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lNop040), failed("Provider provider-nop was deleted"), withFailures(v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: "lock-2", Message: "Provider provider-nop was deleted"}), createdLR(t0)),
+				},
+				pkgs: []v1.Package{pkgNop(nop+":v0.4.0", createdPkg(t0.Add(time.Minute)))},
+			},
+		},
+		"DeletedFailedLockRevision": {
+			reason: "Deleting a failed LockRevision lets planning try its changes again.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lNop040), failed("Provider provider-nop: crashloop"), withFailures(nopFailed), deletedLR()),
+				},
+				pkgs: []v1.Package{pkgNop(nop + ":v0.4.0")},
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			holds, holding := FailedHolds(tc.args.lockRevisions, tc.args.pkgs)
+			if diff := cmp.Diff(tc.want.holds, holds, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nFailedHolds(...): -want holds, +got holds:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.holding, holding, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nFailedHolds(...): -want holding, +got holding:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestBackoffTracker(t *testing.T) {
+	nop040 := plan.Package{Kind: plan.KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", Settings: runtimeDefaults}
+	nop050 := plan.Package{Kind: plan.KindProvider, Name: "provider-nop", Ref: nop + ":v0.5.0", Settings: runtimeDefaults}
+	nopCustom := plan.Package{Kind: plan.KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", Settings: runtimeCustom}
+	conflict := plan.Hold{Reason: plan.HoldConflict, Message: "conflict"}
+
+	// A step does something to the tracker at an offset from t0.
+	type step struct {
+		at     time.Duration
+		hold   *plan.Package
+		forget bool
+	}
+	type args struct {
+		steps []step
+		at    time.Duration
+		pkgs  []plan.Package
+	}
+	type want struct {
+		holds map[plan.Key]TrackedHold
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"NotDueUntilBackoff": {
+			reason: "A held change isn't due a retry until its first backoff expires.",
+			args: args{
+				steps: []step{{hold: &nop040}},
+				at:    4 * time.Second,
+				pkgs:  []plan.Package{nop040},
+			},
+			want: want{holds: map[plan.Key]TrackedHold{nop040.Key(): {Hold: conflict}}},
+		},
+		"DueOnceBackoffExpires": {
+			reason: "A held change is due a retry once its backoff expires, and is still held until planning makes it.",
+			args: args{
+				steps: []step{{hold: &nop040}},
+				at:    5 * time.Second,
+				pkgs:  []plan.Package{nop040},
+			},
+			want: want{holds: map[plan.Key]TrackedHold{nop040.Key(): {Hold: conflict, Due: true}}},
+		},
+		"BackoffDoubles": {
+			reason: "Each time planning holds a change back again, it waits twice as long to retry it.",
+			args: args{
+				steps: []step{{hold: &nop040}, {at: 5 * time.Second, hold: &nop040}},
+				at:    14 * time.Second,
+				pkgs:  []plan.Package{nop040},
+			},
+			want: want{holds: map[plan.Key]TrackedHold{nop040.Key(): {Hold: conflict}}},
+		},
+		"BackoffIsCapped": {
+			reason: "Backoff never exceeds its maximum.",
+			args: args{
+				steps: []step{{hold: &nop040}, {hold: &nop040}, {hold: &nop040}, {hold: &nop040}, {hold: &nop040}},
+				at:    20 * time.Second,
+				pkgs:  []plan.Package{nop040},
+			},
+			want: want{holds: map[plan.Key]TrackedHold{nop040.Key(): {Hold: conflict, Due: true}}},
+		},
+		"VersionChangeForgets": {
+			reason: "A held change is forgotten once its package's spec.package changes.",
+			args: args{
+				steps: []step{{hold: &nop040}},
+				pkgs:  []plan.Package{nop050},
+			},
+		},
+		"SettingsChangeForgets": {
+			reason: "A held change is forgotten once its package's settings change.",
+			args: args{
+				steps: []step{{hold: &nop040}},
+				pkgs:  []plan.Package{nopCustom},
+			},
+		},
+		"Forget": {
+			reason: "Planning forgets a change it made.",
+			args: args{
+				steps: []step{{hold: &nop040}, {hold: &nop040, forget: true}},
+				pkgs:  []plan.Package{nop040},
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			now := t0
+			tr := NewBackoffTracker(5*time.Second, 20*time.Second)
+			tr.now = func() time.Time { return now }
+			for _, s := range tc.args.steps {
+				now = t0.Add(s.at)
+				if s.forget {
+					tr.Forget(s.hold.Key())
+					continue
+				}
+				tr.Hold(*s.hold, conflict)
+			}
+			now = t0.Add(tc.args.at)
+			got := tr.Holds(tc.args.pkgs)
+			if diff := cmp.Diff(tc.want.holds, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nHolds(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestIntervalRefresher(t *testing.T) {
+	k := plan.Key{Kind: plan.KindProvider, Name: "provider-nop"}
+
+	type args struct {
+		refreshed []time.Duration
+		at        time.Duration
+	}
+	type want struct {
+		refresh bool
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"First": {
+			reason: "A tag nothing resolved yet is due to be resolved.",
+			want:   want{refresh: true},
+		},
+		"WithinInterval": {
+			reason: "A tag resolved less than an interval ago isn't due.",
+			args:   args{refreshed: []time.Duration{0}, at: 59 * time.Second},
+			want:   want{refresh: false},
+		},
+		"AfterInterval": {
+			reason: "A tag resolved an interval ago is due again.",
+			args:   args{refreshed: []time.Duration{0}, at: time.Minute},
+			want:   want{refresh: true},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			now := t0
+			r := NewIntervalRefresher(time.Minute)
+			r.now = func() time.Time { return now }
+			for _, at := range tc.args.refreshed {
+				now = t0.Add(at)
+				r.Refresh(k)
+			}
+			now = t0.Add(tc.args.at)
+			if diff := cmp.Diff(tc.want.refresh, r.Refresh(k)); diff != "" {
+				t.Errorf("\n%s\nRefresh(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}

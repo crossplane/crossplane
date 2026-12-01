@@ -17,274 +17,413 @@ limitations under the License.
 package manager
 
 import (
-	"context"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
 
-// withoutUID removes the UID the test package constructors set, for packages
-// the package manager creates.
-func withoutUID() pkgMod {
-	return func(p v1.Package) { p.SetUID("") }
-}
-
-func TestEnsurePackage(t *testing.T) {
-	type params struct {
-		client test.MockClient
-	}
+func TestSettingsOf(t *testing.T) {
 	type args struct {
-		existing v1.Package
-		k        plan.Key
-		ref      string
-		from     v1.Package
+		p v1.Package
 	}
 	type want struct {
-		err    error
-		writes []write
+		s v1alpha1.PackageSettings
 	}
 
-	ccNopKey := plan.Key{Kind: plan.KindProvider, Name: ccNop}
-	ref030, ref040 := nop+":v0.3.0", nop+":v0.4.0"
-	platformKey := plan.Key{Kind: plan.KindConfiguration, Name: "platform"}
-
-	cases := map[string]struct {
-		reason string
-		params params
-		args   args
-		want   want
-	}{
-		"Create": {
-			reason: "A package that doesn't exist is created, labelled as installed by the package manager, and annotated with its spec.package.",
-			args:   args{k: ccNopKey, ref: ref030},
-			want: want{writes: []write{
-				{Verb: "Create", Owner: FieldOwner, Object: provider(ccNop, ref030, installedByPM(ref030), withoutUID())},
-			}},
-		},
-		"CreateInherits": {
-			reason: "A configuration that replaces another inherits its settings.",
-			args: args{
-				k:   platformKey,
-				ref: platform + ":v1.0.0",
-				from: configuration("acme-platform", "xpkg.example.org/other/platform:v1.0.0", withPullSecrets("secret"), withRevisionHistoryLimit(3),
-					func(p v1.Package) { p.GetPackageSpec().CommonLabels = map[string]string{"team": "a"} }),
-			},
-			want: want{writes: []write{
-				{Verb: "Create", Owner: FieldOwner, Object: configuration("platform", platform+":v1.0.0", installedByPM(platform+":v1.0.0"), withoutUID(),
-					withPullSecrets("secret"), withRevisionHistoryLimit(3),
-					func(p v1.Package) { p.GetPackageSpec().CommonLabels = map[string]string{"team": "a"} })},
-			}},
-		},
-		"UpToDate": {
-			reason: "A package the package manager installed at the reference isn't changed.",
-			args:   args{existing: provider(ccNop, ref030, installedByPM(ref030)), k: ccNopKey, ref: ref030},
-		},
-		"Upgrade": {
-			reason: "A package the package manager installed at another reference is changed to the reference.",
-			args:   args{existing: provider(ccNop, ref030, installedByPM(ref030)), k: ccNopKey, ref: ref040},
-			want: want{writes: []write{
-				{Verb: "Patch", Owner: FieldOwner, Object: provider(ccNop, ref040, installedByPM(ref040))},
-			}},
-		},
-		"MissingAnnotation": {
-			reason: "A package the package manager installed without recording its spec.package records it.",
-			args: args{
-				existing: provider(ccNop, ref030, withPkgLabels(map[string]string{v1alpha1.LabelInstalledBy: string(v1alpha1.InstalledByPackageManager)})),
-				k:        ccNopKey,
-				ref:      ref030,
-			},
-			want: want{writes: []write{
-				{Verb: "Patch", Owner: FieldOwner, Object: provider(ccNop, ref030, installedByPM(ref030))},
-			}},
-		},
-		"UserInstalled": {
-			reason: "Planning never installs over a user's package.",
-			args:   args{existing: provider(ccNop, ref030), k: ccNopKey, ref: ref040},
-		},
-		"AdoptSourcelessFunction": {
-			reason: "A Function with no source, which a Composition created, is adopted.",
-			args:   args{existing: function("function-dummy", ""), k: plan.Key{Kind: plan.KindFunction, Name: "function-dummy"}, ref: dummy + ":v0.4.0"},
-			want: want{writes: []write{
-				{Verb: "Patch", Owner: FieldOwner, Object: function("function-dummy", dummy+":v0.4.0", installedByPM(dummy+":v0.4.0"))},
-			}},
-		},
-		"CreateError": {
-			reason: "We should return an error if we can't create a package.",
-			params: params{client: test.MockClient{MockCreate: test.NewMockCreateFn(errBoom)}},
-			args:   args{k: ccNopKey, ref: ref030},
-			want: want{
-				err: errors.Wrapf(errBoom, "cannot create Provider %s", ccNop),
-				writes: []write{
-					{Verb: "Create", Owner: FieldOwner, Object: provider(ccNop, ref030, installedByPM(ref030), withoutUID())},
-				},
-			},
-		},
-		"PatchError": {
-			reason: "We should return an error if we can't update a package.",
-			params: params{client: test.MockClient{MockPatch: test.NewMockPatchFn(errBoom)}},
-			args:   args{existing: provider(ccNop, ref030, installedByPM(ref030)), k: ccNopKey, ref: ref040},
-			want: want{
-				err: errors.Wrapf(errBoom, "cannot update Provider %s", ccNop),
-				writes: []write{
-					{Verb: "Patch", Owner: FieldOwner, Object: provider(ccNop, ref040, installedByPM(ref040))},
-				},
-			},
-		},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			c := &recorder{MockClient: tc.params.client}
-			r := newReconciler(c, nil)
-
-			err := r.ensurePackage(context.Background(), tc.args.existing, tc.args.k, tc.args.ref, tc.args.from)
-			if diff := cmp.Diff(tc.want.err, err, test.EquateErrors()); diff != "" {
-				t.Errorf("\n%s\nr.ensurePackage(...): -want error, +got error:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.want.writes, c.writes, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("\n%s\nr.ensurePackage(...): -want writes, +got writes:\n%s", tc.reason, diff)
-			}
-		})
-	}
-}
-
-func TestInherit(t *testing.T) {
-	type args struct {
-		to   v1.Package
-		from v1.Package
-	}
-	type want struct {
-		to v1.Package
-	}
-
-	settings := func(p v1.Package) {
-		withPullSecrets("secret")(p)
+	all := func(p v1.Package) {
+		withPullSecrets("b", "a")(p)
 		withPullPolicy(corev1.PullAlways)(p)
-		withRevisionHistoryLimit(3)(p)
 		p.GetPackageSpec().IgnoreCrossplaneConstraints = new(true)
 		p.GetPackageSpec().SkipDependencyResolution = new(true)
 		p.GetPackageSpec().CommonLabels = map[string]string{"team": "a"}
 		p.GetPackageSpec().CommonAnnotations = map[string]string{"note": "b"}
 	}
+	allSettings := v1alpha1.PackageSettings{
+		PackagePullSecrets: []string{"b", "a"}, PackagePullPolicy: corev1.PullAlways, IgnoreCrossplaneConstraints: true, SkipDependencyResolution: true,
+		CommonLabels: map[string]string{"team": "a"}, CommonAnnotations: map[string]string{"note": "b"},
+	}
+	withRuntime := func(s v1alpha1.PackageSettings, rc string) v1alpha1.PackageSettings {
+		s.RuntimeConfigName = rc
+		return s
+	}
 
 	cases := map[string]struct {
 		reason string
 		args   args
 		want   want
 	}{
+		"ProviderDefaults": {
+			reason: "A provider without settings has the defaults the API server would set, including the default runtime config.",
+			args:   args{p: provider("provider-nop", nop+":v0.4.0")},
+			want:   want{s: runtimeDefaults},
+		},
 		"Provider": {
-			reason: "A provider inherits every setting its revisions copy, its revision history limit, and its runtime config. Its spec.package is its own.",
-			args: args{
-				to:   provider(ccNop, nop+":v0.3.0"),
-				from: provider("upbound-provider-nop", "xpkg.upbound.io/upbound/provider-nop:v0.3.0", settings, withRuntimeConfig("custom")),
-			},
-			want: want{to: provider(ccNop, nop+":v0.3.0", settings, withRuntimeConfig("custom"))},
+			reason: "A provider's settings are copied from its spec.",
+			args:   args{p: provider("provider-nop", nop+":v0.4.0", all, withRuntimeConfig("custom"))},
+			want:   want{s: withRuntime(allSettings, "custom")},
+		},
+		"ProviderUnnamedRuntimeConfig": {
+			reason: "A runtime config reference without a name means the default runtime config.",
+			args:   args{p: provider("provider-nop", nop+":v0.4.0", withRuntimeConfig(""))},
+			want:   want{s: runtimeDefaults},
 		},
 		"Configuration": {
-			reason: "A configuration inherits every setting its revisions copy, and its revision history limit.",
-			args: args{
-				to:   configuration("platform", platform+":v1.0.0"),
-				from: configuration("other-platform", "xpkg.example.org/other/platform:v1.0.0", settings),
-			},
-			want: want{to: configuration("platform", platform+":v1.0.0", settings)},
+			reason: "A configuration has no runtime config.",
+			args:   args{p: configuration("platform", platform+":v1.0.0", all)},
+			want:   want{s: allSettings},
 		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			inherit(tc.args.to, tc.args.from)
-			if diff := cmp.Diff(tc.want.to, tc.args.to); diff != "" {
-				t.Errorf("\n%s\ninherit(...): -want, +got:\n%s", tc.reason, diff)
+			got := SettingsOf(tc.args.p)
+			if diff := cmp.Diff(tc.want.s, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nSettingsOf(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestPlannable(t *testing.T) {
+	type args struct {
+		pkgs []v1.Package
+	}
+	type want struct {
+		pkgs []plan.Package
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"Packages": {
+			reason: "Planning plans each package with a source, as its spec and metadata say.",
+			args: args{pkgs: []v1.Package{
+				provider("provider-nop", nop+":v0.4.0", manual(), paused(), func(p v1.Package) {
+					meta.AddAnnotations(p, map[string]string{v1alpha1.AnnotationApproveBreakingChanges: "v0.4.0"})
+				}),
+				provider(ccNop, nop+":v0.3.0", installedByPM(nop+":v0.3.0")),
+			}},
+			want: want{pkgs: []plan.Package{
+				{Kind: plan.KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults, Manual: true, ApproveBreakingChanges: "v0.4.0", Frozen: true},
+				{Kind: plan.KindProvider, Name: ccNop, Ref: nop + ":v0.3.0", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: runtimeDefaults},
+			}},
+		},
+		"Skipped": {
+			reason: "Planning doesn't plan a package someone is deleting, or a Function without a source.",
+			args: args{pkgs: []v1.Package{
+				provider("provider-nop", nop+":v0.4.0", deletedPkg()),
+				function("function-dummy", ""),
+			}},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := Plannable(tc.args.pkgs)
+			if diff := cmp.Diff(tc.want.pkgs, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nPlannable(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestMissingPackages(t *testing.T) {
+	type args struct {
+		cp *ControlPlane
+	}
+	type want struct {
+		pkgs []v1.Package
+		err  error
+	}
+
+	creds := lCCNop030
+	creds.Settings = v1alpha1.PackageSettings{PackagePullSecrets: []string{"creds"}, PackagePullPolicy: corev1.PullAlways, RuntimeConfigName: "custom", CommonLabels: map[string]string{"team": "a"}}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"Planned": {
+			reason: "A package the package manager installs for a LockRevision that hasn't started is created at the version and with the settings the LockRevision records.",
+			args: args{cp: &ControlPlane{
+				Packages: []v1.Package{configuration("platform", platform+":v1.0.0")},
+				LockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lPlatform100, creds), inactive()),
+				},
+			}},
+			want: want{pkgs: []v1.Package{
+				provider(ccNop, nop+":v0.3.0", installedByPM(nop+":v0.3.0"), withPullSecrets("creds"), withPullPolicy(corev1.PullAlways), withRuntimeConfig("custom"), func(p v1.Package) {
+					p.SetUID("")
+					p.GetPackageSpec().IgnoreCrossplaneConstraints = new(false)
+					p.GetPackageSpec().SkipDependencyResolution = new(false)
+					p.GetPackageSpec().CommonLabels = map[string]string{"team": "a"}
+				}),
+			}},
+		},
+		"RestoresActive": {
+			reason: "A package the active LockRevision installs that someone deleted is created again, while nothing activates.",
+			args: args{cp: &ControlPlane{
+				Packages:      []v1.Package{configuration("platform", platform+":v1.0.0")},
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lPlatform100, lCCNop030), committed())},
+			}},
+			want: want{pkgs: []v1.Package{
+				provider(ccNop, nop+":v0.3.0", installedByPM(nop+":v0.3.0"), withPullPolicy(corev1.PullIfNotPresent), withRuntimeConfig("default"), func(p v1.Package) {
+					p.SetUID("")
+					p.GetPackageSpec().IgnoreCrossplaneConstraints = new(false)
+					p.GetPackageSpec().SkipDependencyResolution = new(false)
+				}),
+			}},
+		},
+		"DoesntRestoreReplacedWhileActivating": {
+			reason: "A LockRevision that activates deletes a package the active one installs, when it replaces it. That package isn't created again.",
+			args: args{cp: &ControlPlane{
+				Packages: []v1.Package{configuration("platform", platform+":v1.0.0")},
+				LockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lPlatform100, lCCNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lPlatform100), activating()),
+				},
+			}},
+		},
+		"Exists": {
+			reason: "A package that exists isn't created.",
+			args: args{cp: &ControlPlane{
+				Packages:      []v1.Package{configuration("platform", platform+":v1.0.0"), provider(ccNop, nop+":v0.3.0")},
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lPlatform100, lCCNop030), committed())},
+			}},
+		},
+		"UserInstalled": {
+			reason: "The package manager never creates a package a user installed.",
+			args: args{cp: &ControlPlane{
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop040), committed())},
+			}},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := MissingPackages(tc.args.cp)
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\nMissingPackages(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.pkgs, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nMissingPackages(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestMissingRevisions(t *testing.T) {
+	type args struct {
+		cp *ControlPlane
+	}
+	type want struct {
+		revs []v1.PackageRevision
+		err  error
+	}
+
+	nop030 := provider("provider-nop", nop+":v0.3.0")
+	nop040 := provider("provider-nop", nop+":v0.4.0")
+	nop040Custom := provider("provider-nop", nop+":v0.4.0", withRuntimeConfig("custom"))
+	pinned := provider("provider-nop", nop+":v0.4.0@"+dNop040)
+
+	revision := func(owner v1.Package, l v1alpha1.LockedPackage, ref string, n int64, rc string) *v1.ProviderRevision {
+		r := providerRevision(owner, l.Revision, ref, n, withDigest(l.Digest))
+		r.Spec.PackagePullPolicy = new(corev1.PullIfNotPresent)
+		r.Spec.IgnoreCrossplaneConstraints = new(false)
+		r.Spec.SkipDependencyResolution = new(false)
+		r.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: rc}
+		return r
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"Planned": {
+			reason: "A revision a LockRevision that hasn't started locks is created inactive, numbered after its package's other revisions.",
+			args: args{cp: &ControlPlane{
+				Packages:      []v1.Package{nop040},
+				Revisions:     []v1.PackageRevision{providerRevision(nop040, rNop030, nop+":v0.3.0", 3, activeRev())},
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed()), lockRevision(2, withBase("lock-1"), withPackages(lNop040))},
+			}},
+			want: want{revs: []v1.PackageRevision{revision(nop040, lNop040, nop+":v0.4.0", 4, "default")}},
+		},
+		"SettingsFromLockRevision": {
+			reason: "A revision has the settings its LockRevision records, which its name hashes, though its package's spec has since changed them.",
+			args: args{cp: &ControlPlane{
+				Packages:      []v1.Package{nop040},
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNopCustom040), committed())},
+			}},
+			want: want{revs: []v1.PackageRevision{revision(nop040, lNopCustom040, nop+":v0.4.0", 1, "custom")}},
+		},
+		"KeepsPinnedDigest": {
+			reason: "A revision keeps the package reference its package's spec names, digest and all.",
+			args: args{cp: &ControlPlane{
+				Packages:      []v1.Package{pinned},
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop040), committed())},
+			}},
+			want: want{revs: []v1.PackageRevision{revision(pinned, lNop040, nop+":v0.4.0@"+dNop040, 1, "default")}},
+		},
+		"OtherVersion": {
+			reason: "A revision for a version its package's spec doesn't name has a reference without a digest.",
+			args: args{cp: &ControlPlane{
+				Packages:      []v1.Package{nop030},
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop040), committed())},
+			}},
+			want: want{revs: []v1.PackageRevision{revision(nop030, lNop040, nop+":v0.4.0", 1, "default")}},
+		},
+		"Exists": {
+			reason: "A revision that exists isn't created again.",
+			args: args{cp: &ControlPlane{
+				Packages:      []v1.Package{nop040Custom},
+				Revisions:     []v1.PackageRevision{providerRevision(nop040Custom, rNopCustom040, nop+":v0.4.0", 1)},
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNopCustom040), committed())},
+			}},
+		},
+		"NoPackage": {
+			reason: "A revision whose package doesn't exist yet isn't created.",
+			args: args{cp: &ControlPlane{
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop040), committed())},
+			}},
+		},
+		"Superseded": {
+			reason: "A LockRevision that's superseded needs no revisions.",
+			args: args{cp: &ControlPlane{
+				Packages:      []v1.Package{nop040},
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), superseded()), lockRevision(2, withPackages(lNop040), committed())},
+				Revisions:     []v1.PackageRevision{providerRevision(nop040, rNop040, nop+":v0.4.0", 1)},
+			}},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := MissingRevisions(tc.args.cp)
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\nMissingRevisions(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.revs, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nMissingRevisions(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestUpgrade(t *testing.T) {
+	type args struct {
+		cp *ControlPlane
+	}
+	type want struct {
+		pkgs []v1.Package
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"Committed": {
+			reason: "A package the package manager installed names the version the active LockRevision installs.",
+			args: args{cp: &ControlPlane{
+				Packages:      []v1.Package{provider(ccNop, nop+":v0.3.0", installedByPM(nop+":v0.3.0"))},
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lCCNop040), committed())},
+			}},
+			want: want{pkgs: []v1.Package{provider(ccNop, nop+":v0.4.0", installedByPM(nop+":v0.4.0"))}},
+		},
+		"NotUntilCommitted": {
+			reason: "A package the package manager installed keeps naming the version that runs while another awaits approval or activates.",
+			args: args{cp: &ControlPlane{
+				Packages: []v1.Package{provider(ccNop, nop+":v0.3.0", installedByPM(nop+":v0.3.0"))},
+				LockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lCCNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lCCNop040), activating()),
+				},
+			}},
+		},
+		"Edited": {
+			reason: "A package whose spec.package a user edited is theirs.",
+			args: args{cp: &ControlPlane{
+				Packages:      []v1.Package{provider(ccNop, nop+":v0.5.0", installedByPM(nop+":v0.3.0"))},
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lCCNop040), committed())},
+			}},
+		},
+		"UsersPackage": {
+			reason: "A package a user installed is theirs, even if a LockRevision says the package manager installed it.",
+			args: args{cp: &ControlPlane{
+				Packages:      []v1.Package{provider(ccNop, nop+":v0.3.0")},
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lCCNop040), committed())},
+			}},
+		},
+		"SourcelessFunction": {
+			reason: "A Function a Composition created, without a source, becomes the package manager's once a LockRevision that installs it as a dependency commits.",
+			args: args{cp: &ControlPlane{
+				Packages: []v1.Package{function("crossplane-contrib-function-dummy", "")},
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(
+					locked(plan.KindFunction, "crossplane-contrib-function-dummy", v1alpha1.InstalledByPackageManager, dummy, "v0.4.0", dDummy, rDummy, runtimeDefaults),
+				), committed())},
+			}},
+			want: want{pkgs: []v1.Package{function("crossplane-contrib-function-dummy", dummy+":v0.4.0", installedByPM(dummy+":v0.4.0"))}},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := Upgrade(tc.args.cp)
+			if diff := cmp.Diff(tc.want.pkgs, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nUpgrade(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}
 }
 
 func TestRelease(t *testing.T) {
-	type params struct {
-		client test.MockClient
-	}
 	type args struct {
-		s *snapshot
+		cp *ControlPlane
 	}
 	type want struct {
-		err    error
-		writes []write
-	}
-
-	ref030, ref040 := nop+":v0.3.0", nop+":v0.4.0"
-	released := func() v1.Package {
-		p := provider(ccNop, ref040)
-		p.SetLabels(map[string]string{})
-		p.SetAnnotations(map[string]string{})
-		return p
+		pkgs []v1.Package
 	}
 
 	cases := map[string]struct {
 		reason string
-		params params
 		args   args
 		want   want
 	}{
 		"Edited": {
-			reason: "A package the package manager installed, whose spec.package a user edited, becomes user-installed.",
-			args:   args{s: &snapshot{packages: []v1.Package{provider(ccNop, ref040, installedByPM(ref030))}}},
-			want: want{writes: []write{
-				{Verb: "Patch", Owner: FieldOwner, Object: released()},
-			}},
-		},
-		"EditedKeepsOtherMetadata": {
-			reason: "Releasing a package removes only the package manager's label and annotation.",
-			args: args{s: &snapshot{packages: []v1.Package{provider(ccNop, ref040, installedByPM(ref030),
-				withPkgLabels(map[string]string{"team": "a"}), withPkgAnnotations(map[string]string{"note": "b"}))}}},
-			want: want{writes: []write{
-				{Verb: "Patch", Owner: FieldOwner, Object: provider(ccNop, ref040, withPkgLabels(map[string]string{"team": "a"}), withPkgAnnotations(map[string]string{"note": "b"}))},
-			}},
+			reason: "A package the package manager installed whose spec.package a user edited becomes user-installed.",
+			args:   args{cp: &ControlPlane{Packages: []v1.Package{provider(ccNop, nop+":v0.5.0", installedByPM(nop+":v0.3.0"))}}},
+			want: want{pkgs: []v1.Package{provider(ccNop, nop+":v0.5.0", func(p v1.Package) {
+				p.SetLabels(map[string]string{})
+				p.SetAnnotations(map[string]string{})
+			})}},
 		},
 		"NotEdited": {
-			reason: "A package the package manager installed, at the spec.package it installed, stays installed by it.",
-			args:   args{s: &snapshot{packages: []v1.Package{provider(ccNop, ref030, installedByPM(ref030))}}},
-		},
-		"NoAnnotation": {
-			reason: "A package the package manager installed without recording its spec.package can't have been edited.",
-			args: args{s: &snapshot{packages: []v1.Package{provider(ccNop, ref040,
-				withPkgLabels(map[string]string{v1alpha1.LabelInstalledBy: string(v1alpha1.InstalledByPackageManager)}))}}},
+			reason: "A package the package manager installed stays its own while its spec.package is what it set.",
+			args:   args{cp: &ControlPlane{Packages: []v1.Package{provider(ccNop, nop+":v0.3.0", installedByPM(nop+":v0.3.0"))}}},
 		},
 		"UserInstalled": {
-			reason: "A user's package is already user-installed.",
-			args:   args{s: &snapshot{packages: []v1.Package{provider("provider-nop", ref040, withPkgAnnotations(map[string]string{AnnotationInstalledPackage: ref030}))}}},
-		},
-		"PatchError": {
-			reason: "We should return an error if we can't release a package.",
-			params: params{client: test.MockClient{MockPatch: test.NewMockPatchFn(errBoom)}},
-			args:   args{s: &snapshot{packages: []v1.Package{provider(ccNop, ref040, installedByPM(ref030))}}},
-			want: want{
-				err:    errors.Wrapf(errBoom, "cannot make Provider %s user-installed", ccNop),
-				writes: []write{{Verb: "Patch", Owner: FieldOwner, Object: released()}},
-			},
+			reason: "A package a user installed is already theirs.",
+			args:   args{cp: &ControlPlane{Packages: []v1.Package{provider("provider-nop", nop+":v0.3.0")}}},
 		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			c := &recorder{MockClient: tc.params.client}
-			r := newReconciler(c, nil)
-
-			err := r.release(context.Background(), tc.args.s)
-			if diff := cmp.Diff(tc.want.err, err, test.EquateErrors()); diff != "" {
-				t.Errorf("\n%s\nr.release(...): -want error, +got error:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.want.writes, c.writes, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("\n%s\nr.release(...): -want writes, +got writes:\n%s", tc.reason, diff)
+			got := Release(tc.args.cp)
+			if diff := cmp.Diff(tc.want.pkgs, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nRelease(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}

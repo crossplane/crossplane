@@ -30,9 +30,12 @@ import (
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/activation"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/adoption"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/deletion"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/manager"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/revision"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/runtime"
 )
@@ -58,10 +61,19 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 	f := content.NewFetcher(o.Client)
 	ro := o.ForControllerRuntime()
 
-	m := manager.NewReconciler(mgr.GetClient(), f, o.Versioner, o.Namespace, o.PollInterval,
-		o.Logger.WithValues("controller", "lockrevision/manager"),
-		event.NewAPIRecorder(mgr.GetEventRecorderFor("lockrevision/manager"), o.EventFilterFunctions...))
-	if err := manager.Setup(mgr, m, ro); err != nil {
+	reg := manager.NewRegistry(f)
+	pl := plan.NewPlanner(reg, o.Versioner, manager.NewValidator(mgr.GetClient(), apply.New(mgr.GetClient(), o.Namespace), o.Namespace))
+	ml := o.Logger.WithValues("controller", "lockrevision/manager")
+	mr := event.NewAPIRecorder(mgr.GetEventRecorderFor("lockrevision/manager"), o.EventFilterFunctions...)
+	m := manager.NewReconciler(mgr.GetClient(),
+		manager.WithPlanner(pl),
+		manager.WithHoldTracker(manager.NewBackoffTracker(5*time.Second, 5*time.Minute)),
+		manager.WithRefresher(manager.NewIntervalRefresher(o.PollInterval)),
+		manager.WithPollInterval(o.PollInterval),
+		manager.WithLogger(ml),
+		manager.WithRecorder(mr))
+	ad := adoption.NewAdopter(mgr.GetClient(), reg, pl, adoption.WithLogger(ml), adoption.WithRecorder(mr))
+	if err := manager.Setup(mgr, m, ad.Adopt, ro); err != nil {
 		return errors.Wrap(err, "cannot set up the package manager controller")
 	}
 

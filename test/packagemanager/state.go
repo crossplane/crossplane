@@ -695,7 +695,7 @@ func (h *Harness) kind(o runtime.Object) string {
 func explainLockRevision(lr pkgv1alpha1.LockRevision) []string {
 	c := lr.GetCondition(pkgv1alpha1.TypeActive)
 	out := []string{fmt.Sprintf("LockRevision/%s revision=%d desiredState=%s phase=%s %s=%s %s: %s", lr.GetName(), lr.Spec.Revision, lr.Spec.DesiredState, lr.Status.Phase, c.Type, c.Status, c.Reason, c.Message)}
-	for _, ch := range lr.Status.Changes {
+	for _, ch := range lr.Spec.Changes {
 		if ch.NeedsApproval == "" {
 			continue
 		}

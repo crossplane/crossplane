@@ -18,6 +18,7 @@ package plan
 
 import (
 	"cmp"
+	"context"
 	"maps"
 	"slices"
 	"strings"
@@ -37,8 +38,14 @@ type node struct {
 	installedBy v1alpha1.InstalledBy
 	source      string
 	version     string
-	settings    Settings
+	settings    v1alpha1.PackageSettings
 	contents    Contents
+
+	// fetched is true if the resolution fetched the package, because it's
+	// new or moves to another digest. Otherwise its contents are what the
+	// active LockRevision records, and the resolution doesn't check what
+	// it already checked when it installed the package.
+	fetched bool
 
 	// constraints on this package, by the package that declares them.
 	constraints map[Key]string
@@ -49,30 +56,28 @@ type node struct {
 	// replaced is the package this one replaces, if any.
 	replaced Key
 
-	// revision overrides the revision name derived from the package's
-	// digest and settings. A root that isn't changing keeps its installed
-	// revision.
+	// revision is the package's installed revision, which it keeps as long
+	// as its digest and settings don't change. A revision the package
+	// manager adopted doesn't have the name planning would derive.
 	revision string
 
 	// installed is the package as the active LockRevision installs it, if
 	// it does. A dependency never moves below its installed version.
 	installed *v1alpha1.LockedPackage
 
-	// existing packages are installed, or are roots. A dependency that
-	// isn't installed yet is removed if nothing depends on it.
+	// existing packages are installed, or are roots. A package that isn't
+	// is removed if nothing depends on it.
 	existing bool
-}
 
-// unchanged returns true if the package is at its installed digest.
-func (n *node) unchanged() bool {
-	return n.installed != nil && n.installed.Digest == n.contents.Digest
+	// versions the resolution moved the package to.
+	versions map[string]bool
 }
 
 func (n *node) user() bool { return n.installedBy == v1alpha1.InstalledByUser }
 
 // A resolution of a set of packages.
 type resolution struct {
-	in    Input
+	p     *planner
 	nodes map[Key]*node
 
 	// queue of packages whose dependencies need resolving.
@@ -108,6 +113,45 @@ func parseDependency(d pkgmetav1.Dependency) (dependency, error) {
 	return out, nil
 }
 
+// LockDependency returns a dependency as a LockRevision records it, before
+// anything satisfies it.
+func LockDependency(d pkgmetav1.Dependency) (v1alpha1.LockedDependency, error) {
+	dep, err := parseDependency(d)
+	if err != nil {
+		return v1alpha1.LockedDependency{}, err
+	}
+	return lockedDependency(dep), nil
+}
+
+func lockedDependency(dep dependency) v1alpha1.LockedDependency {
+	ld := v1alpha1.LockedDependency{Package: dep.source, Constraints: dep.constraints}
+	switch {
+	case dep.declared.APIVersion != nil && dep.declared.Kind != nil:
+		ld.APIVersion = dep.declared.APIVersion
+		ld.Kind = dep.declared.Kind
+	default:
+		ld.Type = new(dep.kind)
+	}
+	return ld
+}
+
+// declared returns a recorded dependency as the package's metadata declared
+// it.
+func declared(d v1alpha1.LockedDependency) pkgmetav1.Dependency {
+	out := pkgmetav1.Dependency{Version: d.Constraints}
+	switch ptr.Deref(d.Type, "") {
+	case KindProvider:
+		out.Provider = new(d.Package)
+	case KindConfiguration:
+		out.Configuration = new(d.Package)
+	case KindFunction:
+		out.Function = new(d.Package)
+	default:
+		out.APIVersion, out.Kind, out.Package = d.APIVersion, d.Kind, new(d.Package)
+	}
+	return out
+}
+
 // A result of resolving a set of packages.
 type result struct {
 	packages []v1alpha1.LockedPackage
@@ -117,60 +161,81 @@ type result struct {
 }
 
 // resolve the packages the control plane should run if it accepts the
-// supplied changed roots.
-func resolve(in Input, accepted []Key) (result, error) {
-	r := &resolution{in: in, nodes: map[Key]*node{}}
+// supplied changes.
+func resolve(ctx context.Context, p *planner, accepted map[Key]bool) (result, error) { //nolint:gocognit // Long, but flat.
+	r := &resolution{p: p, nodes: map[Key]*node{}}
 
-	installed := map[Key]v1alpha1.LockedPackage{}
-	for _, p := range in.Installed {
-		installed[KeyOf(p)] = p
-	}
-	accept := map[Key]bool{}
-	for _, k := range accepted {
-		accept[k] = true
+	pkgs := map[Key]Package{}
+	for _, pkg := range p.in.Packages {
+		pkgs[pkg.Key()] = pkg
 	}
 
-	pkgs := slices.Clone(in.Packages)
-	slices.SortFunc(pkgs, func(a, b Package) int { return compareKeys(a.Key(), b.Key()) })
+	// Installed packages start as the active LockRevision records them.
+	// Planning doesn't fetch or check them again, so one that's since
+	// become unfetchable, or whose Crossplane constraint no longer fits,
+	// only holds back changes that need it to change.
+	for _, l := range p.in.Installed {
+		pkg, exists := pkgs[KeyOf(l)]
+		if !exists && l.InstalledBy == v1alpha1.InstalledByUser {
+			// Someone deleted a root.
+			continue
+		}
+		n := recorded(l)
+		if exists {
+			n.installedBy = pkg.InstalledBy
+		}
+		// Someone deleted a package the package manager installed. It
+		// stays only if something depends on it.
+		n.existing = exists
+		r.nodes[n.key] = n
+		if exists && accepted[n.key] {
+			if err := r.change(ctx, n, pkg); err != nil {
+				return result{}, err
+			}
+		}
+	}
 
-	for _, p := range pkgs {
-		l, isInstalled := installed[p.Key()]
-		st, ok, err := start(p, l, isInstalled, accept[p.Key()])
+	// New roots start at their spec.
+	for _, k := range sortedKeys(pkgs) {
+		pkg := pkgs[k]
+		if _, ok := r.nodes[k]; ok || !accepted[k] || pkg.InstalledBy != v1alpha1.InstalledByUser {
+			continue
+		}
+		src, ver, err := ParseRef(pkg.Ref)
 		if err != nil {
 			return result{}, err
 		}
-		if !ok {
-			// A new or changed root we're not accepting.
+		ref := pkg.Ref
+		if d := PinnedDigest(pkg.Ref); d != "" {
+			ref = Ref(src, d)
+		}
+		c, err := r.get(ctx, k, ref, pkg.Settings.PackagePullSecrets)
+		if err != nil {
+			return result{}, err
+		}
+		n := &node{key: k, installedBy: pkg.InstalledBy, source: src, version: ver, settings: pkg.Settings, contents: c, fetched: true, constraints: map[Key]string{}, existing: true, versions: map[string]bool{ver: true}}
+		r.nodes[k] = n
+		r.queue = append(r.queue, k)
+	}
+
+	// Packages that aren't changing declare their constraints again, so a
+	// change can't move a dependency past them. One whose dependency is
+	// gone, for example because someone deleted a root it depends on, or
+	// that nothing resolved yet, resolves its dependencies again.
+	for _, n := range r.sortedNodes() {
+		if slices.Contains(r.queue, n.key) || n.settings.SkipDependencyResolution {
 			continue
 		}
-		c, err := in.Registry.Get(st.ref)
-		if err != nil {
-			return result{}, errors.Wrapf(err, "cannot fetch %s %s", p.Kind, p.Name)
+		for _, d := range n.deps {
+			t, ok := r.nodes[SatisfiedBy(d)]
+			if d.SatisfiedBy == "" || !ok {
+				r.queue = append(r.queue, n.key)
+				break
+			}
+			if d.MatchedBy == v1alpha1.MatchedByRepository {
+				t.constraints[n.key] = d.Constraints
+			}
 		}
-		if c.Kind != p.Kind {
-			return result{}, errors.Errorf("%s installs %s, which is a %s package", p.Key(), st.ref, c.Kind)
-		}
-		n := &node{
-			key:         p.Key(),
-			installedBy: p.InstalledBy,
-			settings:    p.Settings,
-			source:      st.source,
-			version:     st.version,
-			revision:    st.revision,
-			contents:    c,
-			constraints: map[Key]string{},
-			existing:    isInstalled || p.InstalledBy == v1alpha1.InstalledByUser,
-		}
-		if isInstalled {
-			n.installed = &l
-		}
-		// A root that isn't changing keeps its installed settings, which
-		// its spec may no longer match.
-		if s, ok := in.InstalledSettings[p.Key()]; ok && st.revision != "" {
-			n.settings = s
-		}
-		r.nodes[n.key] = n
-		r.queue = append(r.queue, n.key)
 	}
 
 	for len(r.queue) > 0 {
@@ -181,7 +246,7 @@ func resolve(in Input, accepted []Key) (result, error) {
 			// Replaced or orphaned.
 			continue
 		}
-		if err := r.expand(n); err != nil {
+		if err := r.expand(ctx, n); err != nil {
 			return result{}, err
 		}
 	}
@@ -195,6 +260,74 @@ func resolve(in Input, accepted []Key) (result, error) {
 	return r.result(), nil
 }
 
+// recorded returns a node for a package as a LockRevision records it.
+func recorded(l v1alpha1.LockedPackage) *node {
+	c := Contents{Digest: l.Digest, Kind: l.Kind, APIs: l.APIs}
+	for _, d := range l.Dependencies {
+		c.Dependencies = append(c.Dependencies, declared(d))
+	}
+	return &node{
+		key:         KeyOf(l),
+		installedBy: l.InstalledBy,
+		source:      l.Source,
+		version:     l.Version,
+		settings:    l.Settings,
+		contents:    c,
+		constraints: map[Key]string{},
+		deps:        slices.Clone(l.Dependencies),
+		revision:    l.Revision,
+		installed:   &l,
+		existing:    true,
+		versions:    map[string]bool{l.Version: true},
+	}
+}
+
+// change an installed package to its spec. A root may move to another
+// version. Any package may change its settings. Planning fetches and checks
+// every package it changes, even one whose digest stays the same: its new
+// settings may stop ignoring its Crossplane constraint.
+func (r *resolution) change(ctx context.Context, n *node, pkg Package) error {
+	n.settings = pkg.Settings
+	n.revision = ""
+	r.queue = append(r.queue, n.key)
+	ref := Ref(n.source, n.installed.Digest)
+	if pkg.InstalledBy == v1alpha1.InstalledByUser {
+		src, ver, err := ParseRef(pkg.Ref)
+		if err != nil {
+			return err
+		}
+		ref = Ref(src, n.installed.Digest)
+		switch {
+		case PinnedDigest(pkg.Ref) != "":
+			ref = Ref(src, PinnedDigest(pkg.Ref))
+		case src != n.installed.Source || ver != n.installed.Version || pkg.Refresh:
+			// Nothing resolves a tag again unless its pull policy says
+			// to.
+			ref = pkg.Ref
+		}
+		n.source, n.version = src, ver
+	}
+	c, err := r.get(ctx, n.key, ref, pkg.Settings.PackagePullSecrets)
+	if err != nil {
+		return err
+	}
+	n.contents, n.fetched = c, true
+	return nil
+}
+
+// get the contents of a package, and check it's the kind of package it
+// should be.
+func (r *resolution) get(ctx context.Context, k Key, ref string, secrets []string) (Contents, error) {
+	c, err := r.p.reg.Get(ctx, ref, secrets...)
+	if err != nil {
+		return Contents{}, errors.Wrapf(err, "cannot fetch %s", k)
+	}
+	if c.Kind != k.Kind {
+		return Contents{}, errors.Errorf("%s installs %s, which is a %s package", k, ref, c.Kind)
+	}
+	return c, nil
+}
+
 // result returns the packages a resolution locks.
 func (r *resolution) result() result {
 	out := result{packages: make([]v1alpha1.LockedPackage, 0, len(r.nodes)), replaced: map[Key]Key{}}
@@ -203,12 +336,6 @@ func (r *resolution) result() result {
 			out.replaced[n.replaced] = n.key
 		}
 		rev := n.revision
-		if s, ok := r.in.InstalledSettings[n.key]; rev == "" && ok && n.unchanged() && sameSettings(n.key.Name, n.contents.Digest, s, n.settings) {
-			// A package that isn't changing keeps its installed
-			// revision, even if the package manager adopted it under
-			// another name.
-			rev = n.installed.Revision
-		}
 		if rev == "" {
 			rev = RevisionName(n.key.Name, n.contents.Digest, n.settings)
 		}
@@ -221,6 +348,8 @@ func (r *resolution) result() result {
 			Version:      n.version,
 			Digest:       n.contents.Digest,
 			Revision:     rev,
+			Settings:     n.settings,
+			APIs:         n.contents.APIs,
 			Dependencies: n.deps,
 		})
 	}
@@ -230,57 +359,8 @@ func (r *resolution) result() result {
 	return out
 }
 
-// Where a package starts a resolution.
-type starting struct {
-	source   string
-	version  string
-	ref      string
-	revision string
-}
-
-// start returns where a package starts a resolution, or false if the
-// resolution doesn't include it.
-func start(p Package, l v1alpha1.LockedPackage, installed, accepted bool) (starting, bool, error) {
-	switch {
-	case p.InstalledBy == v1alpha1.InstalledByUser && accepted:
-		src, ver, err := ParseRef(p.Ref)
-		if err != nil {
-			return starting{}, false, err
-		}
-		st := starting{source: src, version: ver, ref: p.Ref}
-		switch {
-		case PinnedDigest(p.Ref) != "":
-			st.ref = Ref(src, PinnedDigest(p.Ref))
-		case installed && l.Source == src && l.Version == ver && !p.Refresh:
-			// Nothing resolves a tag again unless its pull policy says to.
-			st.ref = Ref(src, l.Digest)
-		}
-		return st, true, nil
-	case installed:
-		// Unchanged roots, held back roots, and dependencies start at the
-		// version they're installed at. A dependency may move up later.
-		st := starting{source: l.Source, version: l.Version, ref: Ref(l.Source, l.Digest)}
-		if p.InstalledBy == v1alpha1.InstalledByUser {
-			// A root keeps its installed revision, whose settings may
-			// differ from its spec's if it's held back.
-			st.revision = l.Revision
-		}
-		return st, true, nil
-	case p.InstalledBy == v1alpha1.InstalledByPackageManager:
-		// A dependency the package manager created, that isn't installed
-		// yet.
-		src, ver, err := ParseRef(p.Ref)
-		if err != nil {
-			return starting{}, false, err
-		}
-		return starting{source: src, version: ver, ref: p.Ref}, true, nil
-	default:
-		return starting{}, false, nil
-	}
-}
-
 // expand resolves a package's dependencies.
-func (r *resolution) expand(n *node) error {
+func (r *resolution) expand(ctx context.Context, n *node) error {
 	// Forget what this package declared at another version, and anything
 	// new that only it needed.
 	previous := n.deps
@@ -304,7 +384,7 @@ func (r *resolution) expand(n *node) error {
 		if err != nil {
 			return errors.Wrapf(err, "%s has an invalid dependency", n.key)
 		}
-		ld, err := r.satisfy(n, dep)
+		ld, err := r.satisfy(ctx, n, dep)
 		if err != nil {
 			return err
 		}
@@ -313,24 +393,12 @@ func (r *resolution) expand(n *node) error {
 	return nil
 }
 
-func lockedDependency(dep dependency) v1alpha1.LockedDependency {
-	ld := v1alpha1.LockedDependency{Package: dep.source, Constraints: dep.constraints}
-	switch {
-	case dep.declared.APIVersion != nil && dep.declared.Kind != nil:
-		ld.APIVersion = dep.declared.APIVersion
-		ld.Kind = dep.declared.Kind
-	default:
-		ld.Type = new(dep.kind)
-	}
-	return ld
-}
-
 // satisfy finds or installs the package that satisfies a dependency.
-func (r *resolution) satisfy(from *node, dep dependency) (v1alpha1.LockedDependency, error) {
+func (r *resolution) satisfy(ctx context.Context, from *node, dep dependency) (v1alpha1.LockedDependency, error) {
 	ld := lockedDependency(dep)
 
 	if dep.kind == KindFunction {
-		return r.satisfyFunction(from, dep, ld)
+		return r.satisfyFunction(ctx, from, dep, ld)
 	}
 
 	var same []*node
@@ -342,15 +410,15 @@ func (r *resolution) satisfy(from *node, dep dependency) (v1alpha1.LockedDepende
 	switch len(same) {
 	case 0:
 	case 1:
-		return r.link(ld, same[0], from, dep)
+		return r.link(ctx, ld, same[0], from, dep)
 	default:
 		return ld, errors.Errorf("dependency %s is satisfied by more than one package: %s and %s", dep.source, same[0].key, same[1].key)
 	}
 
-	// An unchanged package keeps a dependency matched by API, as long as
-	// the package that matched still does. There's no need to fetch the
-	// dependency again to learn its APIs.
-	if from.unchanged() {
+	// A package keeps a dependency matched by API, as long as the package
+	// that matched still does. There's no need to fetch the dependency
+	// again to learn its APIs.
+	if from.installed != nil {
 		for _, d := range from.installed.Dependencies {
 			if d.Package != dep.source || d.Constraints != dep.constraints || d.MatchedBy != v1alpha1.MatchedByAPI {
 				continue
@@ -364,13 +432,13 @@ func (r *resolution) satisfy(from *node, dep dependency) (v1alpha1.LockedDepende
 
 	// Nothing from the dependency's repository is installed. Find what we'd
 	// install, to learn which APIs it defines.
-	version, c, err := r.fetch(dep)
+	version, c, err := r.fetch(ctx, dep)
 	if err != nil {
 		return ld, err
 	}
 
 	if n := r.replaceable(dep, c.APIs); n != nil {
-		return r.link(ld, r.replace(n, dep, version, c), from, dep)
+		return r.link(ctx, ld, r.replace(n, dep, version, c), from, dep)
 	}
 
 	n, err := r.matchAPIs(dep, c.APIs)
@@ -382,12 +450,12 @@ func (r *resolution) satisfy(from *node, dep dependency) (v1alpha1.LockedDepende
 		return ld, nil
 	}
 
-	return r.link(ld, r.add(dep, version, c), from, dep)
+	return r.link(ctx, ld, r.add(dep, version, c), from, dep)
 }
 
 // link a dependency to the package from its repository that satisfies it.
-func (r *resolution) link(ld v1alpha1.LockedDependency, n, from *node, dep dependency) (v1alpha1.LockedDependency, error) {
-	check, err := r.constrain(n, from.key, dep.constraints)
+func (r *resolution) link(ctx context.Context, ld v1alpha1.LockedDependency, n, from *node, dep dependency) (v1alpha1.LockedDependency, error) {
+	check, err := r.constrain(ctx, n, from.key, dep.constraints)
 	if err != nil {
 		return ld, err
 	}
@@ -396,12 +464,12 @@ func (r *resolution) link(ld v1alpha1.LockedDependency, n, from *node, dep depen
 }
 
 // fetch the version of a dependency the package manager would install.
-func (r *resolution) fetch(dep dependency) (string, Contents, error) {
-	version, err := r.newVersion(choice{source: dep.source, constraints: []string{dep.constraints}})
+func (r *resolution) fetch(ctx context.Context, dep dependency) (string, Contents, error) {
+	version, err := r.newVersion(ctx, choice{source: dep.source, constraints: []string{dep.constraints}})
 	if err != nil {
 		return "", Contents{}, errors.Wrapf(err, "cannot resolve dependency %s (%s)", dep.source, dep.constraints)
 	}
-	c, err := r.in.Registry.Get(Ref(dep.source, version))
+	c, err := r.p.reg.Get(ctx, Ref(dep.source, version), r.secrets(dep.source)...)
 	if err != nil {
 		return "", Contents{}, errors.Wrapf(err, "cannot fetch dependency %s at %s", dep.source, version)
 	}
@@ -409,6 +477,19 @@ func (r *resolution) fetch(dep dependency) (string, Contents, error) {
 		return "", Contents{}, errors.Errorf("dependency %s is a %s, but %s is a %s package", dep.source, dep.kind, Ref(dep.source, version), c.Kind)
 	}
 	return version, c, nil
+}
+
+// secrets returns the pull secrets of the packages installed from a source.
+// A dependency the package manager hasn't installed yet uses them.
+func (r *resolution) secrets(source string) []string {
+	var out []string
+	for _, pkg := range r.p.in.Packages {
+		if src, _, err := ParseRef(pkg.Ref); err == nil && src == source {
+			out = append(out, pkg.Settings.PackagePullSecrets...)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // replaceable returns a package the package manager installed, from another
@@ -433,21 +514,21 @@ func (r *resolution) replaceable(dep dependency, apis []string) *node {
 // replace a package with a dependency. The dependency inherits the replaced
 // package's settings.
 func (r *resolution) replace(old *node, dep dependency, version string, c Contents) *node {
-	nu := r.add(dep, version, c)
-	nu.settings = old.settings
-	nu.replaced = old.key
+	n := r.add(dep, version, c)
+	n.settings = old.settings
+	n.replaced = old.key
 	delete(r.nodes, old.key)
 
 	// Anything that matched the replaced package by API must resolve its
 	// dependencies again.
-	for _, o := range r.nodes {
+	for _, o := range r.sortedNodes() {
 		for _, d := range o.deps {
-			if d.SatisfiedBy == old.key.Name && dependencyKind(d) == old.key.Kind {
+			if SatisfiedBy(d) == old.key {
 				r.queue = append(r.queue, o.key)
 			}
 		}
 	}
-	return nu
+	return n
 }
 
 // matchAPIs returns a package from another repository that defines every API
@@ -473,18 +554,18 @@ func (r *resolution) matchAPIs(dep dependency, apis []string) (*node, error) {
 // satisfyFunction satisfies a dependency on a function. Compositions refer to
 // functions by name, so only a Function with the derived name from the
 // dependency's repository satisfies it.
-func (r *resolution) satisfyFunction(from *node, dep dependency, ld v1alpha1.LockedDependency) (v1alpha1.LockedDependency, error) {
+func (r *resolution) satisfyFunction(ctx context.Context, from *node, dep dependency, ld v1alpha1.LockedDependency) (v1alpha1.LockedDependency, error) {
 	if n, ok := r.nodes[Key{Kind: KindFunction, Name: DerivedName(dep.source)}]; ok {
 		if Repository(n.source) != Repository(dep.source) {
 			return ld, errors.Errorf("dependency %s (%s) needs Function %s, which installs %s", dep.source, dep.constraints, n.key.Name, n.source)
 		}
-		return r.link(ld, n, from, dep)
+		return r.link(ctx, ld, n, from, dep)
 	}
-	version, c, err := r.fetch(dep)
+	version, c, err := r.fetch(ctx, dep)
 	if err != nil {
 		return ld, err
 	}
-	return r.link(ld, r.add(dep, version, c), from, dep)
+	return r.link(ctx, ld, r.add(dep, version, c), from, dep)
 }
 
 // add a package to satisfy a dependency.
@@ -499,28 +580,60 @@ func (r *resolution) add(dep dependency, version string, c Contents) *node {
 		source:      dep.source,
 		version:     version,
 		contents:    c,
-		settings:    defaultSettings(dep.kind),
+		fetched:     true,
+		settings:    DefaultSettings(dep.kind),
 		constraints: map[Key]string{},
+		versions:    map[string]bool{version: true},
+	}
+	// A dependency that takes over a package keeps the package's settings,
+	// which someone may have set, as they may for any package the package
+	// manager installs.
+	if pkg, ok := r.leftover(n.key); ok {
+		n.settings = pkg.Settings
 	}
 	r.nodes[n.key] = n
 	r.queue = append(r.queue, n.key)
 	return n
 }
 
-// taken returns true if a package from another repository has the name.
+// taken returns true if a package from another repository has the name. A
+// package from the same repository that isn't in the resolution is one the
+// package manager created for a LockRevision that never activated, and the
+// dependency takes it over.
 func (r *resolution) taken(k Key, source string) bool {
 	if n, ok := r.nodes[k]; ok {
 		return Repository(n.source) != Repository(source)
 	}
-	// A package with the name that isn't in the resolution, such as a held
-	// back root, still owns its name.
-	return slices.ContainsFunc(r.in.Packages, func(p Package) bool { return p.Key() == k })
+	for _, pkg := range r.p.in.Packages {
+		if pkg.Key() != k {
+			continue
+		}
+		src, _, err := ParseRef(pkg.Ref)
+		return err != nil || pkg.InstalledBy == v1alpha1.InstalledByUser || Repository(src) != Repository(source)
+	}
+	return false
 }
 
-func defaultSettings(kind string) Settings {
-	s := Settings{PullPolicy: "IfNotPresent"}
+// leftover returns the package the package manager installed with the
+// supplied key, if the resolution doesn't include it.
+func (r *resolution) leftover(k Key) (Package, bool) {
+	if _, ok := r.nodes[k]; ok {
+		return Package{}, false
+	}
+	for _, pkg := range r.p.in.Packages {
+		if pkg.Key() == k && pkg.InstalledBy == v1alpha1.InstalledByPackageManager {
+			return pkg, true
+		}
+	}
+	return Package{}, false
+}
+
+// DefaultSettings returns the settings of a package of the supplied kind
+// whose spec sets none.
+func DefaultSettings(kind string) v1alpha1.PackageSettings {
+	s := v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent"}
 	if kind != KindConfiguration {
-		s.RuntimeConfig = "default"
+		s.RuntimeConfigName = "default"
 	}
 	return s
 }
@@ -547,7 +660,7 @@ func (r *resolution) depended(repo string, except Key) bool {
 
 // constrain records a constraint on a package, and moves the package to a
 // version that satisfies it if the package manager installed it.
-func (r *resolution) constrain(n *node, from Key, constraint string) (v1alpha1.ConstraintCheck, error) {
+func (r *resolution) constrain(ctx context.Context, n *node, from Key, constraint string) (v1alpha1.ConstraintCheck, error) {
 	n.constraints[from] = constraint
 
 	if n.user() {
@@ -563,16 +676,23 @@ func (r *resolution) constrain(n *node, from Key, constraint string) (v1alpha1.C
 
 	cs := slices.Collect(maps.Values(n.constraints))
 	slices.Sort(cs)
-	version, err := r.newVersion(choice{source: n.source, constraints: cs, current: n.version, installed: n.installed})
+	version, err := r.newVersion(ctx, choice{source: n.source, constraints: cs, current: n.version, installed: n.installed})
 	if err != nil {
 		return "", errors.Wrapf(err, "cannot resolve dependency %s", n.source)
 	}
 	if version != n.version {
-		c, err := r.in.Registry.Get(Ref(n.source, version))
+		// Two packages whose versions each need a version of the other
+		// that the other's version doesn't allow would move each other
+		// forever.
+		if n.versions[version] {
+			return "", errors.Errorf("dependency %s can't settle on a version: its dependents' constraints move it back to %s", n.source, version)
+		}
+		c, err := r.p.reg.Get(ctx, Ref(n.source, version), n.settings.PackagePullSecrets...)
 		if err != nil {
 			return "", errors.Wrapf(err, "cannot fetch dependency %s at %s", n.source, version)
 		}
-		n.version, n.contents = version, c
+		n.versions[version] = true
+		n.version, n.contents, n.fetched, n.revision = version, c, true, ""
 		r.queue = append(r.queue, n.key)
 	}
 	_, check, err := satisfies(n, constraint)
@@ -618,7 +738,7 @@ type choice struct {
 // installed dependency then moves to the lowest newer version that satisfies
 // every constraint, and never to an older one. A new dependency gets the
 // newest version that satisfies every constraint.
-func (r *resolution) newVersion(ch choice) (string, error) {
+func (r *resolution) newVersion(ctx context.Context, ch choice) (string, error) {
 	digests := map[string]bool{}
 	var semvers []*semver.Constraints
 	for _, c := range ch.constraints {
@@ -671,7 +791,7 @@ func (r *resolution) newVersion(ch choice) (string, error) {
 		}
 	}
 
-	tags, err := r.in.Registry.Versions(ch.source)
+	tags, err := r.p.reg.Versions(ctx, ch.source, r.secrets(ch.source)...)
 	if err != nil {
 		return "", errors.Wrapf(err, "cannot list versions of %s", ch.source)
 	}
@@ -717,13 +837,13 @@ func (r *resolution) forget(k Key) {
 	}
 }
 
-// depended returns the packages something depends on.
+// dependedOn returns the packages something depends on.
 func (r *resolution) dependedOn() map[Key]bool {
 	out := map[Key]bool{}
 	for _, n := range r.nodes {
 		for _, d := range n.deps {
 			if d.SatisfiedBy != "" {
-				out[Key{Kind: dependencyKind(d), Name: d.SatisfiedBy}] = true
+				out[SatisfiedBy(d)] = true
 			}
 		}
 	}
@@ -735,7 +855,7 @@ func (r *resolution) dependedOn() map[Key]bool {
 func (r *resolution) orphan(deps []v1alpha1.LockedDependency) {
 	used := r.dependedOn()
 	for _, d := range deps {
-		k := Key{Kind: dependencyKind(d), Name: d.SatisfiedBy}
+		k := SatisfiedBy(d)
 		n, ok := r.nodes[k]
 		if !ok || n.existing || used[k] {
 			continue
@@ -764,27 +884,45 @@ func (r *resolution) prune() {
 	}
 }
 
-// check the resolved packages are compatible with each other and with
-// Crossplane.
+// check the packages the resolution changes are compatible with each other,
+// with the packages it doesn't change, and with Crossplane. It doesn't check
+// what it doesn't change, which was checked when it was installed.
 func (r *resolution) check() error {
 	nodes := r.sortedNodes()
+	for _, fn := range []func([]*node) error{r.checkAPIs, r.checkCrossplane, r.checkConstraints, r.cycles} {
+		if err := fn(nodes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-	// Only one package may define each API.
+// checkAPIs returns an error if a changed package defines an API another
+// package defines.
+func (r *resolution) checkAPIs(nodes []*node) error {
 	definedBy := map[string]*node{}
 	for _, n := range nodes {
 		for _, api := range n.contents.APIs {
-			if o, ok := definedBy[api]; ok {
+			o, ok := definedBy[api]
+			if ok && (o.fetched || n.fetched) {
 				return errors.Errorf("%s and %s both define %s", o.key, n.key, api)
 			}
-			definedBy[api] = n
+			if !ok || n.fetched {
+				definedBy[api] = n
+			}
 		}
 	}
+	return nil
+}
 
+// checkCrossplane returns an error if a changed package doesn't support this
+// version of Crossplane.
+func (r *resolution) checkCrossplane(nodes []*node) error {
 	for _, n := range nodes {
-		if n.contents.Crossplane == "" || n.settings.IgnoreCrossplaneConstraints {
+		if !n.fetched || n.contents.Crossplane == "" || n.settings.IgnoreCrossplaneConstraints {
 			continue
 		}
-		ok, err := r.in.Crossplane.InConstraints(n.contents.Crossplane)
+		ok, err := r.p.xp.InConstraints(n.contents.Crossplane)
 		if err != nil {
 			return errors.Wrapf(err, "%s has an invalid Crossplane version constraint", n.key)
 		}
@@ -792,16 +930,20 @@ func (r *resolution) check() error {
 			return errors.Errorf("%s needs Crossplane %s", n.key, n.contents.Crossplane)
 		}
 	}
+	return nil
+}
 
-	// Constraints may have moved a dependency past a version an earlier
-	// dependent accepted.
+// checkConstraints returns an error if a changed dependency no longer
+// satisfies a dependent's constraints. Constraints may have moved a dependency
+// past a version an earlier dependent accepted.
+func (r *resolution) checkConstraints(nodes []*node) error {
 	for _, n := range nodes {
 		for i, d := range n.deps {
 			if d.MatchedBy != v1alpha1.MatchedByRepository {
 				continue
 			}
-			s, ok := r.nodes[Key{Kind: dependencyKind(d), Name: d.SatisfiedBy}]
-			if !ok {
+			s, ok := r.nodes[SatisfiedBy(d)]
+			if !ok || !n.fetched && !s.fetched {
 				continue
 			}
 			sat, check, err := satisfies(s, d.Constraints)
@@ -814,18 +956,19 @@ func (r *resolution) check() error {
 			n.deps[i].ConstraintCheck = check
 		}
 	}
-
-	return r.cycles(nodes)
+	return nil
 }
 
-func dependencyKind(d v1alpha1.LockedDependency) string {
+// SatisfiedBy returns the key of the package that satisfies a dependency.
+func SatisfiedBy(d v1alpha1.LockedDependency) Key {
 	if d.Kind != nil {
-		return *d.Kind
+		return Key{Kind: *d.Kind, Name: d.SatisfiedBy}
 	}
-	return ptr.Deref(d.Type, "")
+	return Key{Kind: ptr.Deref(d.Type, ""), Name: d.SatisfiedBy}
 }
 
-// cycles returns an error if packages depend on each other in a cycle.
+// cycles returns an error if packages depend on each other in a cycle that
+// includes a package the resolution changes.
 func (r *resolution) cycles(nodes []*node) error {
 	const (
 		unvisited = iota
@@ -840,8 +983,12 @@ func (r *resolution) cycles(nodes []*node) error {
 		switch state[n.key] {
 		case visiting:
 			i := slices.Index(path, n.key)
-			names := make([]string, 0, len(path)-i+1)
-			for _, k := range path[i:] {
+			cycle := path[i:]
+			if !slices.ContainsFunc(cycle, func(k Key) bool { return r.nodes[k].fetched }) {
+				return nil
+			}
+			names := make([]string, 0, len(cycle)+1)
+			for _, k := range cycle {
 				names = append(names, k.String())
 			}
 			return errors.Errorf("packages depend on each other in a cycle: %s", strings.Join(append(names, n.key.String()), " -> "))
@@ -854,7 +1001,7 @@ func (r *resolution) cycles(nodes []*node) error {
 			if d.SatisfiedBy == "" {
 				continue
 			}
-			s, ok := r.nodes[Key{Kind: dependencyKind(d), Name: d.SatisfiedBy}]
+			s, ok := r.nodes[SatisfiedBy(d)]
 			if !ok {
 				continue
 			}

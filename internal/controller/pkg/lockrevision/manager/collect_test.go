@@ -17,202 +17,113 @@ limitations under the License.
 package manager
 
 import (
-	"context"
-	"fmt"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	kerrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-
-	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
-	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
 
-// supersededLRs returns superseded LockRevisions lock-<from> to lock-<to>,
-// with the supplied revision numbers.
-func supersededLRs(from, to int64) []v1alpha1.LockRevision {
-	var out []v1alpha1.LockRevision
-	for i := from; i <= to; i++ {
-		out = append(out, lockRevision(fmt.Sprintf("lock-%d", i), i, superseded()))
-	}
-	return out
-}
-
-func deleted(lrs ...v1alpha1.LockRevision) []write {
-	out := make([]write, 0, len(lrs))
-	for i := range lrs {
-		out = append(out, write{Verb: "Delete", Object: &lrs[i]})
-	}
-	return out
-}
-
-func TestCollect(t *testing.T) {
-	type params struct {
-		client test.MockClient
-	}
+func TestGarbage(t *testing.T) {
 	type args struct {
-		s *snapshot
+		cp      *ControlPlane
+		holding map[string]bool
 	}
 	type want struct {
-		err    error
-		writes []write
+		lockRevisions []string
+		revs          []string
 	}
 
-	// Twelve LockRevisions, none of them active.
-	twelve := supersededLRs(1, 12)
-
-	nopPkg := provider("provider-nop", nop+":v0.4.0")
-	inactiveRev := func(owner v1.Package, name string, n int64, mods ...revMod) v1.PackageRevision {
-		return providerRevision(owner, name, nop+":v0.4.0", n, mods...)
+	// many returns LockRevisions one to n, each superseded but the last,
+	// which is active.
+	many := func(n int64, pkgs ...v1alpha1.LockedPackage) []v1alpha1.LockRevision {
+		out := make([]v1alpha1.LockRevision, 0, n)
+		for i := int64(1); i < n; i++ {
+			out = append(out, lockRevision(i, withPackages(pkgs...), superseded()))
+		}
+		return append(out, lockRevision(n, withPackages(pkgs...), committed()))
 	}
+
+	nop040 := provider("provider-nop", nop+":v0.4.0")
+	nopKeepAll := provider("provider-nop", nop+":v0.4.0", withRevisionHistoryLimit(0))
 
 	cases := map[string]struct {
 		reason string
-		params params
 		args   args
 		want   want
 	}{
-		"RetainsTen": {
-			reason: "The ten most recent LockRevisions are kept, and older ones deleted, newest first.",
-			args:   args{s: &snapshot{lrs: twelve}},
-			want:   want{writes: deleted(twelve[1], twelve[0])},
+		"KeepsTenAndActive": {
+			reason: "The package manager keeps the active LockRevision and the ten newest others.",
+			args:   args{cp: &ControlPlane{LockRevisions: many(13, lNop040)}},
+			want:   want{lockRevisions: []string{"lock-2", "lock-1"}},
 		},
-		"RetainsActive": {
-			reason: "The active LockRevision is kept, and doesn't count towards the ten, even if it's older than them.",
-			args: args{s: &snapshot{lrs: append(
-				[]v1alpha1.LockRevision{lockRevision("lock-1", 1, committed())},
-				supersededLRs(2, 12)...)}},
-			want: want{writes: deleted(lockRevision("lock-2", 2, superseded()))},
-		},
-		"RetainsActivatingAndWaiting": {
-			reason: "A LockRevision that's activating, or hasn't started, is kept, and doesn't count towards the ten.",
-			args: args{s: &snapshot{lrs: append(
-				[]v1alpha1.LockRevision{lockRevision("lock-1", 1, activating()), lockRevision("lock-2", 2, awaitingApproval()), lockRevision("lock-3", 3, pending())},
-				supersededLRs(4, 14)...)}},
-			want: want{writes: deleted(lockRevision("lock-4", 4, superseded()))},
-		},
-		"RetainsFailedThatHolds": {
-			reason: "A failed LockRevision that holds a root back is kept, and doesn't count towards the ten. One that holds nothing back does.",
-			args: args{s: &snapshot{lrs: append(
-				[]v1alpha1.LockRevision{
-					lockRevision("lock-1", 1, failed("boom"), withPackages(lNop040), withChanges(v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-nop", To: nop + ":v0.4.0"})),
-					lockRevision("lock-2", 2, failed("boom")),
-				},
-				supersededLRs(3, 12)...)}},
-			want: want{writes: deleted(lockRevision("lock-2", 2, failed("boom")))},
-		},
-		"DeleteNotFound": {
-			reason: "A LockRevision that's already gone is fine.",
-			params: params{client: test.MockClient{MockDelete: test.NewMockDeleteFn(kerrors.NewNotFound(schema.GroupResource{}, ""))}},
-			args:   args{s: &snapshot{lrs: twelve}},
-			want:   want{writes: deleted(twelve[1], twelve[0])},
-		},
-		"DeleteLockRevisionError": {
-			reason: "We should return an error if we can't delete a LockRevision.",
-			params: params{client: test.MockClient{MockDelete: test.NewMockDeleteFn(errBoom)}},
-			args:   args{s: &snapshot{lrs: twelve}},
-			want: want{
-				err:    errors.Wrap(errBoom, "cannot delete LockRevision lock-2"),
-				writes: deleted(twelve[1]),
+		"KeepsFailedWhileHolding": {
+			reason: "A failed LockRevision that holds back a change is kept beyond the ten newest. One that holds nothing back is like any other.",
+			args: args{
+				cp: &ControlPlane{LockRevisions: append(many(13, lNop040)[:12],
+					lockRevision(13, withPackages(lNop040), failed("crashloop")),
+					lockRevision(14, withPackages(lNop040), failed("crashloop")),
+					lockRevision(15, withPackages(lNop040), committed()),
+				)},
+				holding: map[string]bool{"lock-1": true},
 			},
+			want: want{lockRevisions: []string{"lock-4", "lock-3", "lock-2"}},
 		},
-		"RevisionHistoryLimit": {
-			reason: "A package keeps its newest inactive revision by default. Active revisions, those a retained LockRevision references, and those another package controls don't count.",
-			args: args{s: &snapshot{
-				packages: []v1.Package{nopPkg},
-				revisions: []v1.PackageRevision{
-					inactiveRev(nopPkg, "rev-1", 1),
-					inactiveRev(nopPkg, "rev-3", 3),
-					inactiveRev(nopPkg, "rev-2", 2),
-					inactiveRev(nopPkg, "rev-4", 4),
-					inactiveRev(nopPkg, "rev-5", 5, activeRev()),
-					inactiveRev(nopPkg, "rev-6", 6, notControlled()),
-					configurationRevision(nopPkg, "rev-7", nop+":v0.4.0", 7),
-					inactiveRev(provider("other", nop+":v0.4.0"), "rev-8", 8),
-				},
-				lrs: []v1alpha1.LockRevision{
-					lockRevision("lock-1", 1, committed(), withPackages(locked(plan.KindProvider, "provider-nop", v1alpha1.InstalledByUser, nop, "v0.4.0", dNop040, "rev-4"))),
-					lockRevision("lock-0", 0, superseded(), withPackages(locked(plan.KindConfiguration, "provider-nop", v1alpha1.InstalledByUser, nop, "v0.4.0", dNop040, "rev-2"))),
-				},
-			}},
-			want: want{writes: []write{
-				{Verb: "Delete", Object: inactiveRev(nopPkg, "rev-2", 2)},
-				{Verb: "Delete", Object: inactiveRev(nopPkg, "rev-1", 1)},
-			}},
+		"KeepsUnstarted": {
+			reason: "A LockRevision that hasn't started is kept, however old.",
+			args: args{cp: &ControlPlane{LockRevisions: append([]v1alpha1.LockRevision{lockRevision(1, withPackages(lNop040), inactive())},
+				many(14, lNop040)[1:]...)}},
+			want: want{lockRevisions: []string{"lock-3", "lock-2"}},
 		},
-		"RevisionHistoryLimitTwo": {
-			reason: "A package keeps as many inactive revisions as its revisionHistoryLimit says.",
-			args: args{s: &snapshot{
-				packages: []v1.Package{provider("provider-nop", nop+":v0.4.0", withRevisionHistoryLimit(2))},
-				revisions: []v1.PackageRevision{
-					inactiveRev(nopPkg, "rev-1", 1),
-					inactiveRev(nopPkg, "rev-2", 2),
-					inactiveRev(nopPkg, "rev-3", 3),
+		"RevisionsBeyondHistoryLimit": {
+			reason: "A package keeps as many inactive revisions as its revisionHistoryLimit says, newest first, besides the ones LockRevisions it keeps lock, and the active one.",
+			args: args{cp: &ControlPlane{
+				Packages: []v1.Package{nop040},
+				Revisions: []v1.PackageRevision{
+					providerRevision(nop040, "provider-nop-1", nop+":v0.1.0", 1),
+					providerRevision(nop040, "provider-nop-2", nop+":v0.2.0", 2),
+					providerRevision(nop040, "provider-nop-3", nop+":v0.3.0", 3),
+					providerRevision(nop040, rNop040, nop+":v0.4.0", 4, activeRev()),
+					providerRevision(nop040, "provider-nop-5", nop+":v0.5.0", 5),
+				},
+				LockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(locked("Provider", "provider-nop", v1alpha1.InstalledByUser, nop, "v0.1.0", dNop030, "provider-nop-1", runtimeDefaults)), superseded()),
+					lockRevision(2, withPackages(lNop040), committed()),
 				},
 			}},
-			want: want{writes: []write{{Verb: "Delete", Object: inactiveRev(nopPkg, "rev-1", 1)}}},
+			want: want{revs: []string{"provider-nop-3", "provider-nop-2"}},
 		},
-		"RevisionHistoryLimitZero": {
+		"HistoryLimitZero": {
 			reason: "A revisionHistoryLimit of zero keeps every revision.",
-			args: args{s: &snapshot{
-				packages: []v1.Package{provider("provider-nop", nop+":v0.4.0", withRevisionHistoryLimit(0))},
-				revisions: []v1.PackageRevision{
-					inactiveRev(nopPkg, "rev-1", 1),
-					inactiveRev(nopPkg, "rev-2", 2),
+			args: args{cp: &ControlPlane{
+				Packages: []v1.Package{nopKeepAll},
+				Revisions: []v1.PackageRevision{
+					providerRevision(nopKeepAll, "provider-nop-1", nop+":v0.1.0", 1),
+					providerRevision(nopKeepAll, "provider-nop-2", nop+":v0.2.0", 2),
+					providerRevision(nopKeepAll, rNop040, nop+":v0.4.0", 4, activeRev()),
 				},
 			}},
-		},
-		"DeletedLockRevisionReleasesRevisions": {
-			reason: "A revision only a deleted LockRevision referenced can be collected.",
-			args: args{s: &snapshot{
-				packages: []v1.Package{nopPkg},
-				revisions: []v1.PackageRevision{
-					inactiveRev(nopPkg, "rev-1", 1),
-					inactiveRev(nopPkg, "rev-2", 2),
-				},
-				lrs: append(supersededLRs(2, 11), lockRevision("lock-1", 1, superseded(), withPackages(
-					locked(plan.KindProvider, "provider-nop", v1alpha1.InstalledByUser, nop, "v0.4.0", dNop040, "rev-1")))),
-			}},
-			want: want{writes: []write{
-				{Verb: "Delete", Object: new(lockRevision("lock-1", 1, superseded(), withPackages(
-					locked(plan.KindProvider, "provider-nop", v1alpha1.InstalledByUser, nop, "v0.4.0", dNop040, "rev-1"))))},
-				{Verb: "Delete", Object: inactiveRev(nopPkg, "rev-1", 1)},
-			}},
-		},
-		"DeleteRevisionError": {
-			reason: "We should return an error if we can't delete a revision.",
-			params: params{client: test.MockClient{MockDelete: test.NewMockDeleteFn(errBoom)}},
-			args: args{s: &snapshot{
-				packages: []v1.Package{nopPkg},
-				revisions: []v1.PackageRevision{
-					inactiveRev(nopPkg, "rev-1", 1),
-					inactiveRev(nopPkg, "rev-2", 2),
-				},
-			}},
-			want: want{
-				err:    errors.Wrap(errBoom, "cannot delete revision rev-1"),
-				writes: []write{{Verb: "Delete", Object: inactiveRev(nopPkg, "rev-1", 1)}},
-			},
 		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			c := &recorder{MockClient: tc.params.client}
-			r := newReconciler(c, nil)
-
-			err := r.collect(context.Background(), tc.args.s)
-			if diff := cmp.Diff(tc.want.err, err, test.EquateErrors()); diff != "" {
-				t.Errorf("\n%s\nr.collect(...): -want error, +got error:\n%s", tc.reason, diff)
+			lockRevisions, revs := Garbage(tc.args.cp, tc.args.holding)
+			gotLRs := make([]string, 0, len(lockRevisions))
+			gotRevs := make([]string, 0, len(revs))
+			for _, lr := range lockRevisions {
+				gotLRs = append(gotLRs, lr.GetName())
 			}
-			if diff := cmp.Diff(tc.want.writes, c.writes, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("\n%s\nr.collect(...): -want writes, +got writes:\n%s", tc.reason, diff)
+			for _, r := range revs {
+				gotRevs = append(gotRevs, r.GetName())
+			}
+			if diff := cmp.Diff(tc.want.lockRevisions, gotLRs, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nGarbage(...): -want LockRevisions, +got LockRevisions:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.revs, gotRevs, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nGarbage(...): -want revisions, +got revisions:\n%s", tc.reason, diff)
 			}
 		})
 	}
