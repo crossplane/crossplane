@@ -16,9 +16,9 @@ limitations under the License.
 
 // Package runtime runs package revisions' runtimes as Deployments. It's the
 // only code in the LockRevision package manager that builds runtimes. It runs
-// every active provider and function revision, including revisions no
-// LockRevision installs, like those a Composition creates for a function it
-// references by OCI reference. It stops every inactive revision's runtime.
+// every active provider and function revision that a LockRevision locks, or
+// whose package reference pins a digest. It stops every inactive revision's
+// runtime.
 package runtime
 
 import (
