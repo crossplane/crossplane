@@ -10,6 +10,36 @@
 - digest: sha256:24daad64969e7a0663ecad46c4d04f280ec7c32d039dae7eaf3af47aaa4d8ef9
   mediaType: application/vnd.oci.image.index.v1+json
   ref: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+- digest: sha256:ad4f1899f8f32928e1cff1c6497cefe01d8ffa96f176e5ea8cbbe1d6eebd9c1d
+  mediaType: application/vnd.oci.image.index.v1+json
+  ref: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.8.1
+- digest: sha256:95a70d3ca3141966c99b4f45b8a3929ce047f32c1662bece22c57197f9ce16a0
+  mediaType: application/vnd.oci.image.index.v1+json
+  ref: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0
+- digest: sha256:f98d487c4a88198de3d723833787112a4e49bae9298656933b802574c9d01fd8
+  mediaType: application/vnd.oci.image.index.v1+json
+  ref: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1
+- digest: sha256:3a5634af58ec5e138b98f7f69e087867bf6bb72785cdfd4d6b809532944ec2fb
+  mediaType: application/vnd.oci.image.index.v1+json
+  ref: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0
+- digest: sha256:5b65d48749d22e58a60a18c2d5da55d20511af76f4740372ea82b9d08e71b386
+  mediaType: application/vnd.oci.image.index.v1+json
+  ref: xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs:v2.8.1
+- digest: sha256:f82996dc5587765aae43f636fe98faf044eeb71026960caa625dc5aba86b04ae
+  mediaType: application/vnd.oci.image.index.v1+json
+  ref: xpkg.crossplane.io/crossplane-contrib/provider-aws-sqs:v2.9.0
+- digest: sha256:d971aa26d772f3fd6e56f331ead82c54a4e6b0e9e97c1dcb3fe891c0b0cc15df
+  mediaType: application/vnd.oci.image.index.v1+json
+  ref: xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.8.1
+- digest: sha256:88b3286d0d57832cb71d3e189ed658dab607bb2e7499c16a9230d20f24215d14
+  mediaType: application/vnd.oci.image.index.v1+json
+  ref: xpkg.crossplane.io/crossplane-contrib/provider-aws-swf:v2.9.0
+- digest: sha256:189b03dacf55ab68d3026dc3da32739693add442da8d9937c1db4892954d7b43
+  mediaType: application/vnd.oci.image.index.v1+json
+  ref: xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.8.1
+- digest: sha256:5419226d401f193bc055c7e44599d8356b5bb5b36ec102ce1505dc60cf073f22
+  mediaType: application/vnd.oci.image.index.v1+json
+  ref: xpkg.crossplane.io/crossplane-contrib/provider-aws-xray:v2.9.0
 - digest: sha256:ea0d1ff932c78d5a6ef34d6ca1c83a5e6a304173b0735a05fee389f82db25f92
   mediaType: application/vnd.oci.image.index.v1+json
   ref: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.8.1
