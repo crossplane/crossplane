@@ -8250,6 +8250,9 @@ spec:
   revisionActivationPolicy: Manual
 `),
 			AwaitLockRevision{Reason: "AwaitingApproval"},
+			// Approve while the provider's change is still activating, so
+			// it fails after the approval.
+			AwaitLockRevision{Reason: "Activating"},
 			Approve{},
 			// Longer than the deadline.
 			Settle{Quiet: 30 * time.Second},
