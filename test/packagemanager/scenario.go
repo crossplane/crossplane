@@ -96,7 +96,10 @@ type Scenario struct {
 
 	// Fields of CRD schemas to observe, as <crd>/<version>/<path>, like
 	// nopresources.nop.crossplane.io/v1alpha1/spec.providerRef. The state
-	// lists those that exist.
+	// lists those that exist. A field that ends in #<keyword>, like
+	// status.conditions#x-kubernetes-list-type, observes a keyword of the
+	// field's schema. The state lists it with =<value> appended, if the
+	// field sets the keyword.
 	Fields []string
 
 	// Steps to run, in order.

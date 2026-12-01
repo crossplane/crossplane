@@ -638,6 +638,9 @@ grants:
 		Fields: []string{
 			"nopresources.nop.crossplane.io/v1alpha1/spec.providerRef",
 			"nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies",
+			// v0.3.0 makes conditions a map list, keyed by type, which Promote
+			// applies and Expand doesn't.
+			"nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type",
 		},
 		Steps: []Step{
 			Apply(`
@@ -754,6 +757,7 @@ secrets:
 - {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.3.0}
 fields:
 - nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies
+- nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type=map
 `))},
 		},
 	},
@@ -768,6 +772,9 @@ fields:
 		Fields: []string{
 			"nopresources.nop.crossplane.io/v1alpha1/spec.providerRef",
 			"nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies",
+			// v0.3.0 makes conditions a map list, keyed by type, which Promote
+			// applies and Expand doesn't.
+			"nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type",
 		},
 		Steps: []Step{
 			Apply(`
@@ -836,6 +843,7 @@ secrets:
 - {name: provider-nop-tls-server, controller: Provider/provider-nop}
 fields:
 - nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies
+- nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type=map
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.3.0]}
 `),
@@ -851,6 +859,9 @@ lockRevisions:
 		Fields: []string{
 			"nopresources.nop.crossplane.io/v1alpha1/spec.providerRef",
 			"nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies",
+			// v0.3.0 makes conditions a map list, keyed by type, which Promote
+			// applies and Expand doesn't.
+			"nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type",
 		},
 		// Shorter than the time the control plane must stay unchanged to
 		// settle, so the scenario settles after the deadline.
@@ -924,6 +935,7 @@ secrets:
 fields:
 - nopresources.nop.crossplane.io/v1alpha1/spec.providerRef
 - nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies
+- nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type=map
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Degraded, locks: [provider-nop@v0.3.0]}
 `),
@@ -973,11 +985,12 @@ secrets:
 - {name: provider-nop-tls-server, controller: Provider/provider-nop}
 fields:
 - nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies
+- nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type=map
 `))))},
 		},
 	},
 	"SchemaStaysExpandedDuringHandOff": {
-		Reason:         "While a new runtime isn't ready yet, the API serves both the old version's fields and the new version's, so neither runtime's objects become invalid.",
+		Reason:         "While a new runtime isn't ready yet, the API serves both the old version's fields and the new version's, with the old version's validation, so neither runtime's objects become invalid.",
 		Classification: CurrentBug,
 		Evidence:       "Activating a Lock Revision: activation expands each schema to serve both versions before handing runtimes over, and promotes the new schema only once the new runtime is ready.",
 		Registry: map[string]string{
@@ -987,6 +1000,9 @@ fields:
 		Fields: []string{
 			"nopresources.nop.crossplane.io/v1alpha1/spec.providerRef",
 			"nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies",
+			// v0.3.0 makes conditions a map list, keyed by type, which Promote
+			// applies and Expand doesn't.
+			"nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type",
 		},
 		Steps: []Step{
 			Apply(`

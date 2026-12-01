@@ -19,6 +19,7 @@ package packagemanager
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -352,12 +353,12 @@ func (h *Harness) Observe(ctx context.Context) (State, error) { //nolint:gocogni
 	}
 
 	for _, f := range h.cfg.Fields {
-		ok, err := h.hasField(ctx, f)
+		got, ok, err := h.field(ctx, f)
 		if err != nil {
 			return State{}, err
 		}
 		if ok {
-			s.Fields = append(s.Fields, f)
+			s.Fields = append(s.Fields, got)
 		}
 	}
 
@@ -374,16 +375,20 @@ func (h *Harness) Observe(ctx context.Context) (State, error) { //nolint:gocogni
 	return s, nil
 }
 
-// hasField returns true if a CRD's schema has a field, named as
-// <crd>/<version>/<path>.
-func (h *Harness) hasField(ctx context.Context, f string) (bool, error) {
-	parts := strings.SplitN(f, "/", 3)
+// field observes a field of a CRD's schema, named as <crd>/<version>/<path>.
+// It returns the name and true if the field exists. A name may end in
+// #<keyword>, like #x-kubernetes-list-type, to observe one of the field's
+// schema keywords. It then returns the name with =<value> appended, and true,
+// if the field sets the keyword.
+func (h *Harness) field(ctx context.Context, f string) (string, bool, error) {
+	name, keyword, observeKeyword := strings.Cut(f, "#")
+	parts := strings.SplitN(name, "/", 3)
 	if len(parts) != 3 {
-		return false, errors.Errorf("invalid field %q", f)
+		return "", false, errors.Errorf("invalid field %q", f)
 	}
 	crd := &extv1.CustomResourceDefinition{}
 	if err := h.client.Get(ctx, client.ObjectKey{Name: parts[0]}, crd); err != nil {
-		return false, errors.Wrapf(client.IgnoreNotFound(err), "cannot get CustomResourceDefinition %s", parts[0])
+		return "", false, errors.Wrapf(client.IgnoreNotFound(err), "cannot get CustomResourceDefinition %s", parts[0])
 	}
 	for _, v := range crd.Spec.Versions {
 		if v.Name != parts[1] || v.Schema == nil || v.Schema.OpenAPIV3Schema == nil {
@@ -393,13 +398,36 @@ func (h *Harness) hasField(ctx context.Context, f string) (bool, error) {
 		for p := range strings.SplitSeq(parts[2], ".") {
 			next, ok := s.Properties[p]
 			if !ok {
-				return false, nil
+				return "", false, nil
 			}
 			s = &next
 		}
-		return true, nil
+		if !observeKeyword {
+			return f, true, nil
+		}
+
+		// Read the keyword as the API server serialises it, so any
+		// keyword works.
+		b, err := json.Marshal(s)
+		if err != nil {
+			return "", false, errors.Wrapf(err, "cannot marshal the schema of %s", name)
+		}
+		props := map[string]json.RawMessage{}
+		if err := json.Unmarshal(b, &props); err != nil {
+			return "", false, errors.Wrapf(err, "cannot unmarshal the schema of %s", name)
+		}
+		val, ok := props[keyword]
+		if !ok {
+			return "", false, nil
+		}
+		str := ""
+		if err := json.Unmarshal(val, &str); err != nil {
+			// Not a string. Report the keyword's JSON.
+			str = string(val)
+		}
+		return f + "=" + str, true, nil
 	}
-	return false, nil
+	return "", false, nil
 }
 
 // grants returns the verbs each provider revision's system ClusterRole grants
