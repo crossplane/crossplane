@@ -111,6 +111,13 @@ type State struct {
 	// LockRevisions are the LockRevisions nothing has superseded, oldest
 	// first. Nil unless the package manager uses LockRevisions.
 	LockRevisions []LockRevision `json:"lockRevisions,omitempty"`
+
+	// LockRevisionFinalizers are the finalizers on any LockRevision a
+	// package manager that doesn't use LockRevisions finds, for example
+	// after someone turns LockRevisions off. Nothing would remove them, so
+	// they'd stop anyone deleting the LockRevision. Nil for a package manager
+	// that uses LockRevisions.
+	LockRevisionFinalizers []string `json:"lockRevisionFinalizers,omitempty"`
 }
 
 // A Grant is what the RBAC manager lets a provider revision's ServiceAccount
@@ -299,6 +306,18 @@ func (h *Harness) Observe(ctx context.Context) (State, error) { //nolint:gocogni
 			return State{}, err
 		}
 		s.LockRevisions = lrs
+	} else {
+		l := &pkgv1alpha1.LockRevisionList{}
+		if err := c.List(ctx, l); err != nil {
+			return State{}, errors.Wrap(err, "cannot list LockRevisions")
+		}
+		for _, lr := range l.Items {
+			for _, f := range lr.GetFinalizers() {
+				if !slices.Contains(s.LockRevisionFinalizers, f) {
+					s.LockRevisionFinalizers = append(s.LockRevisionFinalizers, f)
+				}
+			}
+		}
 	}
 
 	controller := func(o metav1.Object) string {
@@ -534,6 +553,7 @@ func sortState(s *State) {
 			slices.Sort(s.Grants[i].Rules[j].APIs)
 		}
 	}
+	slices.Sort(s.LockRevisionFinalizers)
 	// LockRevisions stay oldest first.
 	for i := range s.LockRevisions {
 		slices.Sort(s.LockRevisions[i].Locks)

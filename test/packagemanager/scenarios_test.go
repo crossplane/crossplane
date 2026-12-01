@@ -2389,7 +2389,9 @@ spec:
 			Settle{},
 		},
 		// The current package manager names revisions differently, so it
-		// replaces each revision with one that runs the same package.
+		// replaces each revision with one that runs the same package. No
+		// LockRevision keeps a finalizer, which nothing would remove now
+		// (decision H-5).
 		Want: MustParseState(`
 lock:
 - name: crossplane-contrib-provider-nop@v0.2.1#2
