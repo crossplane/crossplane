@@ -51,11 +51,15 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
   private. `PushAfter` moves a tag once the package manager has pulled it a
   number of times. `Roll` sets how Deployments running an image roll out.
   `Record` starts recording registry requests. `Restart` restarts the
-  package manager, and `Switch` restarts it as another controller set, as
-  turning `--enable-lock-revisions` on or off does. `Approve` approves every
-  LockRevision that awaits approval. `Delete` deletes objects. `Settle` waits
-  until the state stops changing. The harness resyncs every five seconds, so
-  a controller waiting out a backoff retries within the quiet period.
+  package manager, optionally with an empty package cache, as if its pod
+  moved, or as another Crossplane version. `Switch` restarts it as another
+  controller set, as turning `--enable-lock-revisions` on or off does.
+  `Approve` approves every LockRevision that awaits approval,
+  `AwaitLockRevision` waits for a LockRevision to reach a state, and
+  `DeleteLockRevisions` deletes those in a state. `Delete` deletes objects.
+  `Settle` waits until the state stops changing. The harness resyncs every
+  five seconds, so a controller waiting out a backoff retries within the
+  quiet period.
 * `Want`: the state the LockRevision package manager should reach, in YAML.
   `State` in `state.go` says what that covers and how it's normalised.
   Revision names become `<package>@<tag or digest>`, like

@@ -28,6 +28,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/spf13/afero"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -500,13 +501,93 @@ func (s Record) Run(_ context.Context, _ *testing.T, h *Harness) error {
 	return nil
 }
 
-// Restart the package manager, as if Crossplane's pod restarted.
-type Restart struct{}
+// Restart the package manager, as if Crossplane's container restarted. The
+// package cache survives, as an emptyDir survives a container restart.
+type Restart struct {
+	// EmptyCache restarts with an empty package cache, as if Crossplane's
+	// pod moved to another node.
+	EmptyCache bool
+
+	// Version of Crossplane to restart as, as if someone upgraded or
+	// downgraded Crossplane. Defaults to the version it ran as before.
+	Version string
+}
 
 // Run the step.
 func (s Restart) Run(ctx context.Context, t *testing.T, h *Harness) error {
 	t.Helper()
+	if s.EmptyCache {
+		h.cache = afero.NewMemMapFs()
+	}
+	if s.Version != "" {
+		h.cfg.Version = s.Version
+	}
 	return h.Restart(ctx, t)
+}
+
+// AwaitLockRevision waits until a LockRevision's Active condition has a
+// reason, such as AwaitingApproval. It does nothing for a package manager that
+// doesn't use LockRevisions.
+type AwaitLockRevision struct {
+	Reason string
+}
+
+// Run the step.
+func (s AwaitLockRevision) Run(ctx context.Context, _ *testing.T, h *Harness) error {
+	if !h.cfg.Set.LockRevisions {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		l := &pkgv1alpha1.LockRevisionList{}
+		if err := h.client.List(ctx, l); err != nil {
+			return errors.Wrap(err, "cannot list LockRevisions")
+		}
+		for _, lr := range l.Items {
+			if string(lr.GetCondition(pkgv1alpha1.TypeActive).Reason) == s.Reason {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Errorf("no LockRevision became %s", s.Reason)
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+// DeleteLockRevisions deletes every LockRevision whose Active condition has a
+// reason, such as Activating. It does nothing for a package manager that
+// doesn't use LockRevisions.
+type DeleteLockRevisions struct {
+	Reason string
+}
+
+// Run the step.
+func (s DeleteLockRevisions) Run(ctx context.Context, _ *testing.T, h *Harness) error {
+	if !h.cfg.Set.LockRevisions {
+		return nil
+	}
+	l := &pkgv1alpha1.LockRevisionList{}
+	if err := h.client.List(ctx, l); err != nil {
+		return errors.Wrap(err, "cannot list LockRevisions")
+	}
+	deleted := 0
+	for i := range l.Items {
+		lr := &l.Items[i]
+		if string(lr.GetCondition(pkgv1alpha1.TypeActive).Reason) != s.Reason {
+			continue
+		}
+		if err := h.client.Delete(ctx, lr); client.IgnoreNotFound(err) != nil {
+			return errors.Wrapf(err, "cannot delete LockRevision %s", lr.GetName())
+		}
+		deleted++
+	}
+	if deleted == 0 {
+		return errors.Errorf("no LockRevision is %s", s.Reason)
+	}
+	return nil
 }
 
 // Switch the package manager to another controller set, as if Crossplane
