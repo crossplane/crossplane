@@ -1466,9 +1466,9 @@ lockRevisions:
 		},
 	},
 	"TurnOnLockRevisions": {
-		Reason:         "Turning LockRevisions on adopts what runs without changing it, then upgrades as usual.",
+		Reason:         "Turning LockRevisions on adopts what runs, then upgrades as usual. TurnOnLockRevisionsAdopts covers the state between.",
 		Classification: Keep,
-		Evidence:       "Migration: the package manager creates the first LockRevision from the active PackageRevisions and the Lock. Until a root changes, the package manager leaves the cluster as it is.",
+		Evidence:       "Migration: the package manager creates the first LockRevision from the active PackageRevisions, then upgrades as usual.",
 		Registry: map[string]string{
 			"xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1": "xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1",
 			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1":           "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
@@ -1595,6 +1595,123 @@ secrets:
 - {name: function-dummy@v0.4.1-tls-server, controller: FunctionRevision/function-dummy@v0.4.1}
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [crossplane-contrib-provider-nop@v0.2.1, depends-on-provider-nop@v0.2.1, function-dummy@v0.4.1]}
+`),
+	},
+	"TurnOnLockRevisionsAdopts": {
+		Reason:         "Turning LockRevisions on adopts what runs. Each package keeps the revision it runs, and each runtime restarts once to run its pinned digest.",
+		Classification: Keep,
+		Evidence:       "Migration: the package manager creates the first LockRevision from the active PackageRevisions. Each package keeps the revision it runs. Until a root changes, the package manager leaves packages as they are, though each runtime restarts once to run its pinned digest.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1": "xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1",
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1":           "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
+			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0":      "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0",
+		},
+		Steps: []Step{
+			Switch{To: CurrentPackageManager},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Configuration
+metadata:
+  name: depends-on-provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-dummy
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+`),
+			Settle{},
+			Switch{To: LockRevisionsPackageManager},
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: crossplane-contrib-provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.2.1
+- name: depends-on-provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Configuration
+  source: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop
+  version: v0.2.1
+  dependencies:
+  - {package: xpkg.upbound.io/crossplane-contrib/provider-nop, constraints: v0.2.1, type: Provider}
+- name: function-dummy@v0.4.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Function
+  source: xpkg.crossplane.io/crossplane-contrib/function-dummy
+  version: v0.4.0
+lockConditions:
+- {type: Resolved, status: "True", reason: DependencyResolutionSucceeded}
+packages:
+- kind: Configuration
+  name: depends-on-provider-nop
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  currentRevision: depends-on-provider-nop@v0.2.1
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+- kind: Function
+  name: function-dummy
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+  currentRevision: function-dummy@v0.4.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+- kind: Provider
+  name: crossplane-contrib-provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  currentRevision: crossplane-contrib-provider-nop@v0.2.1
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+revisions:
+- kind: ConfigurationRevision
+  name: depends-on-provider-nop@v0.2.1
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: FunctionRevision
+  name: function-dummy@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1}
+deployments:
+- name: crossplane-contrib-provider-nop@v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  replicas: 1
+  controller: ProviderRevision/crossplane-contrib-provider-nop@v0.2.1
+- name: function-dummy@v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0@sha256:4f653679708df928c0b150700786339ec9ecb23bbb87210813b97ec7280e64ae
+  replicas: 1
+  controller: FunctionRevision/function-dummy@v0.4.0
+services:
+- {name: crossplane-contrib-provider-nop, selects: crossplane-contrib-provider-nop@v0.2.1, controller: Provider/crossplane-contrib-provider-nop}
+- {name: function-dummy@v0.4.0, selects: function-dummy@v0.4.0, controller: FunctionRevision/function-dummy@v0.4.0}
+secrets:
+- {name: crossplane-contrib-provider-nop-tls-client, controller: Provider/crossplane-contrib-provider-nop}
+- {name: crossplane-contrib-provider-nop-tls-server, controller: Provider/crossplane-contrib-provider-nop}
+- {name: function-dummy@v0.4.0-tls-server, controller: FunctionRevision/function-dummy@v0.4.0}
+lockRevisions:
+- {desiredState: Active, active: "True", reason: Committed, locks: [crossplane-contrib-provider-nop@v0.2.1, depends-on-provider-nop@v0.2.1, function-dummy@v0.4.0]}
 `),
 	},
 	"TurnOffLockRevisions": {
