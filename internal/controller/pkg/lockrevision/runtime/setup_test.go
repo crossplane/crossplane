@@ -30,6 +30,7 @@ import (
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 )
 
 func TestMRDActivationChanged(t *testing.T) {
@@ -118,5 +119,86 @@ func TestLockedBy(t *testing.T) {
 				t.Errorf("\n%s\nlockedBy(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
+	}
+}
+
+func TestUsersOfRuntimeConfig(t *testing.T) {
+	users := func(context.Context) ([]ConfigUser, error) {
+		return []ConfigUser{
+			{Name: "default-1", Resolved: "xpkg.example.org/acme/provider-a:v1"},
+			{Name: "custom-1", RuntimeConfig: &v1.RuntimeConfigReference{Name: "custom"}, Resolved: "xpkg.example.org/acme/provider-b:v1"},
+			{Name: "image-config-1", Resolved: "xpkg.example.org/acme/provider-c:v1"},
+		}, nil
+	}
+	cs := &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, image string) (string, *v1beta1.ImageRuntime, error) {
+		if image == "xpkg.example.org/acme/provider-c:v1" {
+			return "ic", &v1beta1.ImageRuntime{ConfigReference: &v1beta1.RuntimeConfigReference{Name: "custom"}}, nil
+		}
+		return "", nil, nil
+	}}
+
+	cases := map[string]struct {
+		reason string
+		cs     ImageConfigStore
+		drc    string
+		want   []reconcile.Request
+	}{
+		"Referenced": {
+			reason: "A DeploymentRuntimeConfig should enqueue the users that reference it, and those an ImageConfig chooses it for.",
+			cs:     cs,
+			drc:    "custom",
+			want: []reconcile.Request{
+				{NamespacedName: types.NamespacedName{Name: "custom-1"}},
+				{NamespacedName: types.NamespacedName{Name: "image-config-1"}},
+			},
+		},
+		"Default": {
+			reason: "The default DeploymentRuntimeConfig should enqueue the users that reference none.",
+			cs:     cs,
+			drc:    "default",
+			want:   []reconcile.Request{{NamespacedName: types.NamespacedName{Name: "default-1"}}},
+		},
+		"ImageConfigError": {
+			reason: "A DeploymentRuntimeConfig should enqueue every user if it can't tell which it configures.",
+			cs: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+				return "", nil, errBoom
+			}},
+			drc: "custom",
+			want: []reconcile.Request{
+				{NamespacedName: types.NamespacedName{Name: "default-1"}},
+				{NamespacedName: types.NamespacedName{Name: "custom-1"}},
+				{NamespacedName: types.NamespacedName{Name: "image-config-1"}},
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			drc := &v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: tc.drc}}
+			got := UsersOfRuntimeConfig(tc.cs, users)(context.Background(), drc)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("\n%s\nUsersOfRuntimeConfig(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestUsersOfImageConfig(t *testing.T) {
+	users := func(context.Context) ([]ConfigUser, error) {
+		return []ConfigUser{
+			{Name: "matches-package", Package: "xpkg.example.org/acme/provider-a:v1", Resolved: "mirror.example.org/acme/provider-a:v1"},
+			{Name: "matches-resolved", Package: "xpkg.example.net/acme/provider-b:v1", Resolved: "xpkg.example.org/acme/provider-b:v1"},
+			{Name: "matches-neither", Package: "xpkg.example.net/acme/provider-c:v1", Resolved: "xpkg.example.net/acme/provider-c:v1"},
+		}, nil
+	}
+	ic := &v1beta1.ImageConfig{Spec: v1beta1.ImageConfigSpec{MatchImages: []v1beta1.ImageMatch{{Prefix: "xpkg.example.org/acme"}}}}
+
+	got := UsersOfImageConfig(users)(context.Background(), ic)
+	want := []reconcile.Request{
+		{NamespacedName: types.NamespacedName{Name: "matches-package"}},
+		{NamespacedName: types.NamespacedName{Name: "matches-resolved"}},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("\nAn ImageConfig should enqueue the users whose package or resolved package it matches.\nUsersOfImageConfig(...): -want, +got:\n%s", diff)
 	}
 }

@@ -685,6 +685,12 @@ func Stop(ctx context.Context, c client.Client, pods client.Reader, rev v1.Packa
 		return false, nil
 	}
 
+	// Pods only run while their Deployment exists, so once we've seen them
+	// gone at this generation we needn't list them again.
+	if h := rev.GetCondition(v1.TypeRuntimeHealthy); h.Reason == v1.ReasonRuntimeStopped && h.ObservedGeneration == rev.GetGeneration() {
+		return true, nil
+	}
+
 	// Deleting a Deployment doesn't wait for its pods.
 	l := &corev1.PodList{}
 	if err := pods.List(ctx, l, client.InNamespace(namespace), client.MatchingLabels(selector)); err != nil {

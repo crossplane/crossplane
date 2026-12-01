@@ -18,6 +18,8 @@ package runtime
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -75,17 +77,26 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 			WithServiceAccount(o.ServiceAccount),
 			WithLogger(o.Logger.WithValues("controller", name)),
 			WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)))
-		all := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+		revisions := func(ctx context.Context) ([]ConfigUser, error) {
 			l := k.list()
 			if err := c.List(ctx, l); err != nil {
-				return nil
+				return nil, err
 			}
-			out := make([]reconcile.Request, 0, len(l.GetRevisions()))
+			out := make([]ConfigUser, 0, len(l.GetRevisions()))
 			for _, rev := range l.GetRevisions() {
-				out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(rev)})
+				rr, ok := rev.(v1.PackageRevisionWithRuntime)
+				if !ok {
+					continue
+				}
+				out = append(out, ConfigUser{
+					Name:          rev.GetName(),
+					RuntimeConfig: rr.GetPackageRevisionRuntimeSpec().RuntimeConfigReference,
+					Package:       rev.GetPackageRevisionSpec().Package,
+					Resolved:      rev.GetPackageRevisionStatus().ResolvedPackage,
+				})
 			}
-			return out
-		})
+			return out, nil
+		}
 		b := ctrl.NewControllerManagedBy(mgr).
 			Named(name).
 			For(k.newRev()).
@@ -93,8 +104,8 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 			Owns(&corev1.Service{}).
 			Owns(&corev1.Secret{}).
 			Owns(&corev1.ServiceAccount{}).
-			Watches(&v1beta1.DeploymentRuntimeConfig{}, all).
-			Watches(&v1beta1.ImageConfig{}, all).
+			Watches(&v1beta1.DeploymentRuntimeConfig{}, handler.EnqueueRequestsFromMapFunc(UsersOfRuntimeConfig(cs, revisions))).
+			Watches(&v1beta1.ImageConfig{}, handler.EnqueueRequestsFromMapFunc(UsersOfImageConfig(revisions))).
 			Watches(&v1alpha1.LockRevision{}, handler.EnqueueRequestsFromMapFunc(lockedBy(k.pkgKind)), builder.WithPredicates(created()))
 		if k.name == "providerrevision" {
 			// A safe-start provider's runtime scales up when the first MRD
@@ -118,27 +129,98 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		WithProviderNamespace(o.Namespace),
 		WithProviderLogger(o.Logger.WithValues("controller", name)),
 		WithProviderRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)))
-	providersOf := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+	providerList := func(ctx context.Context) ([]ConfigUser, error) {
 		l := &v1.ProviderList{}
 		if err := c.List(ctx, l); err != nil {
-			return nil
+			return nil, err
 		}
-		out := make([]reconcile.Request, 0, len(l.Items))
+		out := make([]ConfigUser, 0, len(l.Items))
 		for _, p := range l.Items {
-			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&p)})
+			out = append(out, ConfigUser{
+				Name:          p.GetName(),
+				RuntimeConfig: p.Spec.RuntimeConfigReference,
+				Package:       p.Spec.Package,
+				Resolved:      p.Status.ResolvedPackage,
+			})
 		}
-		return out
-	})
+		return out, nil
+	}
 	return errors.Wrap(ctrl.NewControllerManagedBy(mgr).
 		Named(name).
 		For(&v1.Provider{}).
-		Watches(&v1.ProviderRevision{}, handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), &v1.Provider{}, handler.OnlyControllerOwner())).
-		Watches(&v1beta1.DeploymentRuntimeConfig{}, providersOf).
-		Watches(&v1beta1.ImageConfig{}, providersOf).
+		// A provider runs nothing until it has a revision. Its
+		// revisions' status changes often, and changes nothing here.
+		Watches(&v1.ProviderRevision{},
+			handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), &v1.Provider{}, handler.OnlyControllerOwner()),
+			builder.WithPredicates(predicate.Funcs{UpdateFunc: func(cevent.UpdateEvent) bool { return false }})).
+		Watches(&v1beta1.DeploymentRuntimeConfig{}, handler.EnqueueRequestsFromMapFunc(UsersOfRuntimeConfig(cs, providerList))).
+		Watches(&v1beta1.ImageConfig{}, handler.EnqueueRequestsFromMapFunc(UsersOfImageConfig(providerList))).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		WithOptions(o.ForControllerRuntime()).
 		Complete(errors.WithSilentRequeueOnConflict(r)), "cannot set up the provider runtime controller")
+}
+
+// A ConfigUser is a provider or function revision, or a provider, whose
+// runtime a DeploymentRuntimeConfig configures.
+type ConfigUser struct {
+	// Name of the object.
+	Name string
+
+	// RuntimeConfig the object references.
+	RuntimeConfig *v1.RuntimeConfigReference
+
+	// Package the object installs, and where it comes from after
+	// ImageConfig rewriting.
+	Package  string
+	Resolved string
+}
+
+// UsersOfRuntimeConfig returns a function that returns requests for the
+// supplied users of a DeploymentRuntimeConfig, either because they reference
+// it, or because an ImageConfig chooses it for their package. It returns
+// requests for all of them if it can't tell.
+func UsersOfRuntimeConfig(cs ImageConfigStore, list func(ctx context.Context) ([]ConfigUser, error)) handler.MapFunc {
+	return func(ctx context.Context, o client.Object) []reconcile.Request {
+		users, err := list(ctx)
+		if err != nil {
+			return nil
+		}
+		var out []reconcile.Request
+		for _, u := range users {
+			name, _, err := ConfigName(ctx, cs, u.RuntimeConfig, u.Resolved)
+			if err == nil && name != o.GetName() {
+				continue
+			}
+			out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: u.Name}})
+		}
+		return out
+	}
+}
+
+// UsersOfImageConfig returns a function that returns requests for the supplied
+// users whose package an ImageConfig matches. An ImageConfig may choose a
+// user's runtime config, or the pull secret its runtime pulls with.
+func UsersOfImageConfig(list func(ctx context.Context) ([]ConfigUser, error)) handler.MapFunc {
+	return func(ctx context.Context, o client.Object) []reconcile.Request {
+		ic, ok := o.(*v1beta1.ImageConfig)
+		if !ok {
+			return nil
+		}
+		users, err := list(ctx)
+		if err != nil {
+			return nil
+		}
+		var out []reconcile.Request
+		for _, u := range users {
+			if slices.ContainsFunc(ic.Spec.MatchImages, func(m v1beta1.ImageMatch) bool {
+				return strings.HasPrefix(u.Package, m.Prefix) || strings.HasPrefix(u.Resolved, m.Prefix)
+			}) {
+				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: u.Name}})
+			}
+		}
+		return out
+	}
 }
 
 // mrdActivationChanged accepts MRD events that may change whether a safe-start

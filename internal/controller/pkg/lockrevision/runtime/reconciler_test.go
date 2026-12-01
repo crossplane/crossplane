@@ -1332,6 +1332,23 @@ func TestReconcile(t *testing.T) {
 				withConditions(v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped")),
 			)}},
 		},
+		"InactiveAlreadyStopped": {
+			reason: "An inactive revision whose runtime we saw stop at its current generation, and whose Deployment is gone, needn't list its pods again.",
+			params: params{
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{providerRevision(
+						withDesiredState(v1.PackageRevisionInactive),
+						withConditions(v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped")),
+					), defaultConfig},
+					listErr: map[string]error{"PodList": errBoom},
+				},
+			},
+			want: want{writes: writes{Status: providerStatus(
+				providerTLS,
+				withConditions(v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped")),
+			)}},
+		},
 		"InactiveDeletesDeployment": {
 			reason: "An inactive revision's runtime should delete the Deployment it controls, and not report it stopped until the Deployment is gone.",
 			params: params{
