@@ -239,6 +239,15 @@ func (k *Kubelet) Overlaps() []string {
 // each Deployment that's gone or has none. It records any provider whose pods
 // run two revisions at once.
 func (k *Kubelet) runPods(ctx context.Context, ds []appsv1.Deployment) {
+	pods := &corev1.PodList{}
+	if err := k.client.List(ctx, pods, client.InNamespace(k.namespace)); err != nil {
+		return
+	}
+	exists := map[string]bool{}
+	for _, p := range pods.Items {
+		exists[p.GetName()] = true
+	}
+
 	running := map[string]bool{}
 	for i := range ds {
 		d := &ds[i]
@@ -247,6 +256,9 @@ func (k *Kubelet) runPods(ctx context.Context, ds []appsv1.Deployment) {
 		}
 		name := d.GetName() + "-pod"
 		running[name] = true
+		if exists[name] {
+			continue
+		}
 
 		p := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Namespace: k.namespace, Name: name, Labels: d.Spec.Template.Labels},
@@ -255,14 +267,10 @@ func (k *Kubelet) runPods(ctx context.Context, ds []appsv1.Deployment) {
 				Image: d.Spec.Template.Spec.Containers[0].Image,
 			}}},
 		}
-		// AlreadyExists means it's running. Any other error, we'll try
-		// again next tick.
-		_ = k.client.Create(ctx, p)
-	}
-
-	pods := &corev1.PodList{}
-	if err := k.client.List(ctx, pods, client.InNamespace(k.namespace)); err != nil {
-		return
+		// We'll see any error next tick, and try again.
+		if err := k.client.Create(ctx, p); err == nil {
+			pods.Items = append(pods.Items, *p)
+		}
 	}
 
 	k.mu.Lock()
@@ -271,7 +279,10 @@ func (k *Kubelet) runPods(ctx context.Context, ds []appsv1.Deployment) {
 	revisions := map[string]map[string]bool{}
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		if !running[p.GetName()] {
+		if running[p.GetName()] {
+			// Its Deployment may have come back while it stopped.
+			delete(k.stopping, p.GetName())
+		} else {
 			// Its Deployment is gone, so it stops, maybe slowly.
 			if _, ok := k.stopping[p.GetName()]; !ok {
 				k.stopping[p.GetName()] = time.Now().Add(k.stopAfter(p.Spec.Containers[0].Image))
