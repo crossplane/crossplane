@@ -649,7 +649,11 @@ metadata:
   name: provider-aws-account
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
----
+`),
+			Settle{},
+			// A sibling that arrives later grants provider-aws-account read
+			// access to its APIs too.
+			Apply(`
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:
