@@ -132,7 +132,9 @@ type GrantRule struct {
 	// Verbs, sorted and separated by commas.
 	Verbs string `json:"verbs"`
 
-	// APIs, as <plural>.<group>, or <plural> for the core API group.
+	// APIs, as <plural>.<group>, or <plural> for the core API group, with
+	// the names of the objects the verbs are limited to, if any, like
+	// leases.coordination.k8s.io[a,b].
 	APIs []string `json:"apis"`
 }
 
@@ -756,7 +758,9 @@ func (h *Harness) Explain(ctx context.Context) string {
 }
 
 // grantRules returns the verbs a ClusterRole's rules grant on each API,
-// grouped by verbs. Several rules may grant verbs on the same API.
+// grouped by verbs. Several rules may grant verbs on the same API. A rule that
+// grants verbs only on named objects lists the API with their names, like
+// leases.coordination.k8s.io[a,b].
 func grantRules(rules []rbacv1.PolicyRule) []GrantRule {
 	verbs := map[string]map[string]bool{}
 	for _, rule := range rules {
@@ -768,6 +772,9 @@ func grantRules(rules []rbacv1.PolicyRule) []GrantRule {
 				api := res
 				if g != "" {
 					api += "." + g
+				}
+				if len(rule.ResourceNames) > 0 {
+					api += "[" + strings.Join(slices.Sorted(slices.Values(rule.ResourceNames)), ",") + "]"
 				}
 				if verbs[api] == nil {
 					verbs[api] = map[string]bool{}
