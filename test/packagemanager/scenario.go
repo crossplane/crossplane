@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +110,22 @@ type Scenario struct {
 
 	// Divergences are known differences from Want, by controller set.
 	Divergences map[string]Divergence
+
+	// ExpectedFailures are controller sets known to fail the scenario,
+	// because of a bug nobody has fixed yet.
+	ExpectedFailures map[string]ExpectedFailure
+}
+
+// An ExpectedFailure marks a scenario a controller set fails because of a known
+// bug. The scenario still runs. If it fails the test passes, and logs how it
+// failed. If it passes the test fails, so whoever fixes the bug removes the
+// marker.
+type ExpectedFailure struct {
+	// Finding that explains the failure, like a review finding or an issue.
+	Finding string
+
+	// Reason the controller set fails, in a sentence.
+	Reason string
 }
 
 // Undecided is part of a scenario's state whose behaviour nobody has decided.
@@ -150,6 +167,24 @@ func (sc Scenario) Run(t *testing.T, f *Fixtures, set ControllerSet, log bool) {
 		t.Fatal(err)
 	}
 
+	failure := sc.run(t, f, set, log)
+
+	xf, expected := sc.ExpectedFailures[set.Name]
+	switch {
+	case !expected && failure != "":
+		t.Error(failure)
+	case expected && failure != "":
+		t.Logf("Expected failure (%s: %s):%s", xf.Finding, xf.Reason, failure)
+	case expected:
+		t.Errorf("\n%s\n%s package manager no longer fails (%s: %s). Remove the expected failure.", sc.Reason, set.Name, xf.Finding, xf.Reason)
+	}
+}
+
+// run the scenario against the supplied controller set. It returns why the
+// controller set failed the scenario, or an empty string if it passed.
+func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) string {
+	t.Helper()
+
 	v := sc.Version
 	if v == "" {
 		v = DefaultVersion
@@ -167,7 +202,7 @@ func (sc Scenario) Run(t *testing.T, f *Fixtures, set ControllerSet, log bool) {
 	for i, s := range sc.Steps {
 		if err := s.Run(ctx, t, h); err != nil {
 			got, _ := h.Observe(ctx)
-			t.Fatalf("step %d (%T): %v\n\nState:\n%s\n\nConditions:\n%s", i, s, err, toYAML(got), h.Explain(ctx))
+			return fmt.Sprintf("\n%s\n%s package manager: step %d (%T): %v\n\nState:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, i, s, err, toYAML(got), h.Explain(ctx))
 		}
 	}
 
@@ -202,7 +237,7 @@ func (sc Scenario) Run(t *testing.T, f *Fixtures, set ControllerSet, log bool) {
 	switch {
 	case !diverges:
 		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
-			t.Errorf("\n%s\n%s package manager: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, diff, toYAML(raw), h.Explain(ctx))
+			return fmt.Sprintf("\n%s\n%s package manager: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, diff, toYAML(raw), h.Explain(ctx))
 		}
 	case d.Want != nil:
 		dw := *d.Want
@@ -210,25 +245,39 @@ func (sc Scenario) Run(t *testing.T, f *Fixtures, set ControllerSet, log bool) {
 			dw = u.Redact(dw)
 		}
 		if diff := cmp.Diff(dw, got, cmpopts.EquateEmpty()); diff != "" {
-			t.Errorf("\n%s\n%s package manager (deliberate change: %s): -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx))
+			return fmt.Sprintf("\n%s\n%s package manager (deliberate change: %s): -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx))
 		}
 	default:
 		diff := cmp.Diff(want, got, cmpopts.EquateEmpty())
 		if diff == "" {
-			t.Errorf("\n%s\n%s package manager no longer diverges (%s). Remove the known divergence.", sc.Reason, set.Name, d.Reason)
-			return
+			return fmt.Sprintf("\n%s\n%s package manager no longer diverges (%s). Remove the known divergence.", sc.Reason, set.Name, d.Reason)
 		}
 		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty(), ignoreFields(d.Differs)); diff != "" {
-			t.Errorf("\n%s\n%s package manager diverges in fields the known divergence (%s) doesn't list: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx))
-			return
+			return fmt.Sprintf("\n%s\n%s package manager diverges in fields the known divergence (%s) doesn't list: -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx))
 		}
 		t.Logf("Known divergence (%s): -want, +got:\n%s\n\nConditions:\n%s", d.Reason, diff, h.Explain(ctx))
 	}
+
+	return ""
 }
 
 func (sc Scenario) validate(set ControllerSet) error {
 	if sc.Evidence == "" {
 		return errors.New("a scenario must cite evidence for its classification")
+	}
+
+	for name, xf := range sc.ExpectedFailures {
+		if !slices.ContainsFunc(ControllerSets, func(cs ControllerSet) bool { return cs.Name == name }) {
+			return errors.Errorf("an expected failure names unknown controller set %q", name)
+		}
+		if xf.Finding == "" || xf.Reason == "" {
+			return errors.Errorf("the expected failure for the %s package manager needs a finding and a reason", name)
+		}
+		// A divergence already says how a controller set fails to reach
+		// the scenario's state.
+		if _, ok := sc.Divergences[name]; ok {
+			return errors.Errorf("the %s package manager can't both diverge and be expected to fail", name)
+		}
 	}
 
 	// A scenario with an open question doesn't compare state, so it needs no

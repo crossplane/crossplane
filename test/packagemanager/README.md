@@ -78,6 +78,14 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
   fields it differs in, and the scenario fails if the current package manager
   stops diverging, or diverges in any other field.
 
+A controller set that fails a scenario because of a bug nobody has fixed yet
+gets an entry in `ExpectedFailures`, naming the finding or issue that explains
+the failure. The scenario still runs. If the controller set fails it, the test
+passes and logs how. If it passes, the test fails until someone removes the
+entry. A divergence and an expected failure are different things: a divergence
+says exactly how a controller set differs, and holds it to that, where an
+expected failure only says that it fails.
+
 When the design doesn't say what should happen, don't decide. Set `Question`
 to skip the whole scenario, or add an `Undecided` entry whose `Redact`
 function removes the undecided part of the state from both sides of the
