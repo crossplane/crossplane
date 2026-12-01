@@ -8802,6 +8802,274 @@ starts: {provider-aws-account@v2.8.1: 2, provider-aws-account@v2.9.0: 2, provide
 			LockRevisionsPackageManager: {{Finding: "H5", Reason: "names the running revision as currentRevision, because it ignores failed LockRevisions when it looks for the revision for the package's spec", Redact: redact(func(s *State) { withoutCurrentRevision(s, "Provider", "provider-aws-sfn") })}},
 		},
 	},
+	"AbortLeavesWaitingRuntimeRunning": {
+		Reason:         "Aborting an upgrade at its deadline doesn't stop and restart a provider whose runtime was still waiting its turn to hand over.",
+		Classification: CurrentBug,
+		Evidence:       "Activating a Lock Revision: if a changed runtime isn't ready by a deadline, the controller aborts the LockRevision, restores the old runtimes, and holds back the roots whose changes introduced the failing packages. Review finding A5: at the deadline, activation hands over the next runtime waiting its turn, then aborting restarts it.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0":    "xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1":   "xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0":   "xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.8.1": "xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.8.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0": "xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1":       "xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0":       "xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0",
+		},
+		ReadyFor:           10 * time.Second,
+		ActivationDeadline: 20 * time.Second,
+		Steps: []Step{
+			ApplyTogether(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-family-aws
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-account
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1
+`),
+			Settle{Quiet: 20 * time.Second},
+			ApplyTogether(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-scheduler
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.8.1
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-sfn
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1
+`),
+			Settle{Quiet: 20 * time.Second},
+			// Activation hands over provider-aws-account and
+			// provider-aws-scheduler first, and provider-aws-sfn once one
+			// of them is ready. provider-aws-account never is.
+			Roll{Image: "xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0", Rollout: RolloutCrashlooping},
+			ApplyTogether(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-account
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-scheduler
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-sfn
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0
+`),
+			AwaitHealthyRuntime{Package: "xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0"},
+			// Crossplane stays down until the deadline has passed, and
+			// provider-aws-scheduler's new runtime has been healthy for
+			// ReadyFor. When it starts again, activation first sees the
+			// deadline passed in the same reconcile it sees a hand-off
+			// free up for provider-aws-sfn.
+			Restart{Down: 30 * time.Second},
+			AwaitLockRevision{Reason: "Failed"},
+			Settle{Quiet: 20 * time.Second},
+		},
+		// The package manager holds back provider-aws-account, and upgrades
+		// the others in a new LockRevision. Aborting restarts the old
+		// runtimes of the providers that had handed over, but not
+		// provider-aws-sfn's.
+		Want: MustParseState(`
+lock:
+- name: provider-family-aws@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-family-aws
+  version: v2.9.0
+- name: provider-aws-account@v2.8.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-account
+  version: v2.8.1
+  dependencies:
+  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
+- name: provider-aws-scheduler@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler
+  version: v2.9.0
+  dependencies:
+  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
+- name: provider-aws-sfn@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn
+  version: v2.9.0
+  dependencies:
+  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
+lockConditions:
+- {type: Resolved, status: "False", reason: DependencyResolutionFailed}
+packages:
+- kind: Provider
+  name: provider-family-aws
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  currentRevision: provider-family-aws@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+- kind: Provider
+  name: provider-aws-account
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  currentRevision: provider-aws-account@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "False", reason: ActivationFailed}
+- kind: Provider
+  name: provider-aws-scheduler
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0
+  currentRevision: provider-aws-scheduler@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+- kind: Provider
+  name: provider-aws-sfn
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0
+  currentRevision: provider-aws-sfn@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+revisions:
+- kind: ProviderRevision
+  name: provider-family-aws@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: ProviderRevision
+  name: provider-aws-account@v2.8.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: ProviderRevision
+  name: provider-aws-account@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-aws-scheduler@v2.8.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.8.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-aws-scheduler@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: ProviderRevision
+  name: provider-aws-sfn@v2.8.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-aws-sfn@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+controllers:
+- {object: CustomResourceDefinition/clusterproviderconfigs.aws.m.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.m.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.m.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.upbound.io, controller: ProviderRevision/provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.8.1}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.8.1}
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.8.1}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.8.1}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.8.1}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.8.1}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.8.1}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.8.1}
+- {object: CustomResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.8.1}
+- {object: ManagedResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.8.1}
+- {object: CustomResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.8.1}
+- {object: ManagedResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.8.1}
+- {object: CustomResourceDefinition/schedulegroups.scheduler.aws.m.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: ManagedResourceDefinition/schedulegroups.scheduler.aws.m.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: CustomResourceDefinition/schedulegroups.scheduler.aws.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: ManagedResourceDefinition/schedulegroups.scheduler.aws.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: CustomResourceDefinition/schedules.scheduler.aws.m.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: ManagedResourceDefinition/schedules.scheduler.aws.m.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: CustomResourceDefinition/schedules.scheduler.aws.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: ManagedResourceDefinition/schedules.scheduler.aws.upbound.io, controller: ProviderRevision/provider-aws-scheduler@v2.9.0}
+- {object: CustomResourceDefinition/activities.sfn.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.9.0}
+- {object: ManagedResourceDefinition/activities.sfn.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.9.0}
+- {object: CustomResourceDefinition/activities.sfn.aws.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.9.0}
+- {object: ManagedResourceDefinition/activities.sfn.aws.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.9.0}
+- {object: CustomResourceDefinition/statemachines.sfn.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.9.0}
+- {object: ManagedResourceDefinition/statemachines.sfn.aws.m.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.9.0}
+- {object: CustomResourceDefinition/statemachines.sfn.aws.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.9.0}
+- {object: ManagedResourceDefinition/statemachines.sfn.aws.upbound.io, controller: ProviderRevision/provider-aws-sfn@v2.9.0}
+deployments:
+- name: provider-family-aws@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0@sha256:4b426b75d6c2b5cbc3270b4c2423c81cfd0ce7e7a7f5f02d2af305ba76944505
+  replicas: 1
+  controller: ProviderRevision/provider-family-aws@v2.9.0
+- name: provider-aws-account@v2.8.1
+  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1@sha256:5da29979ecc1c5e59b6cfb628a0e92c166910254d78a81608ae2dae30df4b0f6
+  replicas: 1
+  controller: ProviderRevision/provider-aws-account@v2.8.1
+- name: provider-aws-scheduler@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-scheduler:v2.9.0@sha256:95a70d3ca3141966c99b4f45b8a3929ce047f32c1662bece22c57197f9ce16a0
+  replicas: 1
+  controller: ProviderRevision/provider-aws-scheduler@v2.9.0
+- name: provider-aws-sfn@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0@sha256:3a5634af58ec5e138b98f7f69e087867bf6bb72785cdfd4d6b809532944ec2fb
+  replicas: 1
+  controller: ProviderRevision/provider-aws-sfn@v2.9.0
+services:
+- {name: provider-family-aws, selects: provider-family-aws@v2.9.0, controller: Provider/provider-family-aws}
+- {name: provider-aws-account, selects: provider-aws-account@v2.8.1, controller: Provider/provider-aws-account}
+- {name: provider-aws-scheduler, selects: provider-aws-scheduler@v2.9.0, controller: Provider/provider-aws-scheduler}
+- {name: provider-aws-sfn, selects: provider-aws-sfn@v2.9.0, controller: Provider/provider-aws-sfn}
+secrets:
+- {name: provider-family-aws-tls-client, controller: Provider/provider-family-aws}
+- {name: provider-family-aws-tls-server, controller: Provider/provider-family-aws}
+- {name: provider-aws-account-tls-client, controller: Provider/provider-aws-account}
+- {name: provider-aws-account-tls-server, controller: Provider/provider-aws-account}
+- {name: provider-aws-scheduler-tls-client, controller: Provider/provider-aws-scheduler}
+- {name: provider-aws-scheduler-tls-server, controller: Provider/provider-aws-scheduler}
+- {name: provider-aws-sfn-tls-client, controller: Provider/provider-aws-sfn}
+- {name: provider-aws-sfn-tls-server, controller: Provider/provider-aws-sfn}
+lockRevisions:
+- {desiredState: Active, active: "False", reason: Failed, locks: [provider-family-aws@v2.9.0, provider-aws-account@v2.9.0, provider-aws-scheduler@v2.9.0, provider-aws-sfn@v2.9.0]}
+- {desiredState: Active, active: "True", reason: Committed, locks: [provider-family-aws@v2.9.0, provider-aws-account@v2.8.1, provider-aws-scheduler@v2.9.0, provider-aws-sfn@v2.9.0]}
+starts: {provider-aws-account@v2.8.1: 2, provider-aws-scheduler@v2.8.1: 2, provider-aws-scheduler@v2.9.0: 2}
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Starts"}},
+		},
+		ExpectedFailures: map[string][]ExpectedFailure{
+			LockRevisionsPackageManager: {
+				{Finding: "A5", Reason: "hands the waiting runtime over before it checks the deadline, then aborting starts its old runtime again", Redact: redact(func(s *State) { delete(s.Starts, "provider-aws-sfn@v2.8.1") })},
+				{Finding: "H5", Reason: "names the running revision as currentRevision, because it ignores failed LockRevisions when it looks for the revision for the package's spec", Redact: redact(func(s *State) { withoutCurrentRevision(s, "Provider", "provider-aws-account") })},
+			},
+		},
+	},
 	"AbortStopsNewRuntimeBeforeRestoringOld": {
 		Reason:         "Aborting an upgrade stops the new runtime before it starts the old one again, so two copies of a provider never run at once.",
 		Classification: CurrentBug,

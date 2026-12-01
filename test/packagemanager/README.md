@@ -55,11 +55,14 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
   and `StopAfter` how long their pods take to stop.
   `Record` starts recording registry requests. `Restart` restarts the
   package manager, optionally with an empty package cache, as if its pod
-  moved, or as another Crossplane version. `Switch` restarts it as another
-  controller set, as turning `--enable-lock-revisions` on or off does.
+  moved, as another Crossplane version, or after staying down a while.
+  `Switch` restarts it as another controller set, as turning
+  `--enable-lock-revisions` on or off does.
   `Approve` approves every LockRevision that awaits approval,
   `AwaitLockRevision` waits for a LockRevision to reach a state, and
-  `DeleteLockRevisions` deletes those in a state. `Delete` deletes objects.
+  `DeleteLockRevisions` deletes those in a state. `AwaitHealthyRuntime`
+  waits for a package's runtime to report it's healthy. `Delete` deletes
+  objects.
   `Settle` waits until the state stops changing. The harness resyncs every
   five seconds, so a controller waiting out a backoff retries within the
   quiet period.

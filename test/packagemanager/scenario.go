@@ -29,6 +29,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/spf13/afero"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -37,6 +38,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
 
+	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	pkgv1alpha1 "github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	pkgcontroller "github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 )
@@ -633,6 +635,11 @@ type Restart struct {
 	// Version of Crossplane to restart as, as if someone upgraded or
 	// downgraded Crossplane. Defaults to the version it ran as before.
 	Version string
+
+	// Down is how long the package manager stays stopped, as if
+	// Crossplane's pod took that long to start again. Runtimes keep running
+	// while it's down.
+	Down time.Duration
 }
 
 // Run the step.
@@ -644,7 +651,7 @@ func (s Restart) Run(ctx context.Context, t *testing.T, h *Harness) error {
 	if s.Version != "" {
 		h.cfg.Version = s.Version
 	}
-	return h.Restart(ctx, t)
+	return h.Restart(ctx, t, s.Down)
 }
 
 // AwaitLockRevision waits until a LockRevision's Active condition has a
@@ -681,6 +688,37 @@ func (s AwaitLockRevision) Run(ctx context.Context, _ *testing.T, h *Harness) er
 		select {
 		case <-ctx.Done():
 			return errors.Errorf("no LockRevision became %s", s.Reason)
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+// AwaitHealthyRuntime waits until an active revision of a package reports its
+// runtime healthy.
+type AwaitHealthyRuntime struct {
+	// Package the revision installs, like
+	// xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0.
+	Package string
+}
+
+// Run the step.
+func (s AwaitHealthyRuntime) Run(ctx context.Context, _ *testing.T, h *Harness) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		for _, l := range []pkgv1.PackageRevisionList{&pkgv1.ProviderRevisionList{}, &pkgv1.FunctionRevisionList{}} {
+			if err := h.client.List(ctx, l); err != nil {
+				return errors.Wrap(err, "cannot list package revisions")
+			}
+			for _, r := range l.GetRevisions() {
+				if r.GetPackageRevisionSpec().Package == s.Package && r.GetPackageRevisionSpec().DesiredState == pkgv1.PackageRevisionActive && r.GetCondition(pkgv1.TypeRuntimeHealthy).Status == corev1.ConditionTrue {
+					return nil
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Errorf("no active revision of %s reported its runtime healthy", s.Package)
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
@@ -732,7 +770,7 @@ func (s Switch) Run(ctx context.Context, t *testing.T, h *Harness) error {
 	for _, set := range ControllerSets {
 		if set.Name == s.To {
 			h.cfg.Set = set
-			return h.Restart(ctx, t)
+			return h.Restart(ctx, t, 0)
 		}
 	}
 	return errors.Errorf("unknown controller set %q", s.To)

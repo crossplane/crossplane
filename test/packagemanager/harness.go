@@ -319,7 +319,8 @@ func Start(t *testing.T, f *Fixtures, cfg Config) *Harness {
 }
 
 // Restart the package manager's controllers, as if Crossplane's pod restarted.
-func (h *Harness) Restart(ctx context.Context, t *testing.T) error {
+// They stay stopped for the supplied duration first.
+func (h *Harness) Restart(ctx context.Context, t *testing.T, down time.Duration) error {
 	t.Helper()
 
 	h.stop()
@@ -327,6 +328,11 @@ func (h *Harness) Restart(ctx context.Context, t *testing.T) error {
 	// Cleanup calls stop again, so make it a no-op until start succeeds.
 	h.stop = func() {}
 
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(down):
+	}
 	return h.start(ctx, t)
 }
 
