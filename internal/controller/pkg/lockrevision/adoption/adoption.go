@@ -96,7 +96,7 @@ type Running struct {
 // Where two running packages come from the same repository, or define the same
 // APIs, only the one whose revision controls its objects is locked. Planning
 // reports a conflict for the other. Each dependency is linked to the locked
-// package from its repository that satisfies it, if one does.
+// package that satisfies it, if one does, as planning would link it.
 func Lock(ctx context.Context, running []Running, reg plan.Registry) ([]v1alpha1.LockedPackage, map[plan.Key]error) {
 	running = slices.Clone(running)
 	slices.SortFunc(running, func(a, b Running) int {
@@ -185,7 +185,7 @@ func Lock(ctx context.Context, running []Running, reg plan.Registry) ([]v1alpha1
 			out = append(out, l)
 		}
 	}
-	return plan.Link(out), skipped
+	return plan.Link(ctx, reg, out), skipped
 }
 
 func overlaps(a, b []string) bool {

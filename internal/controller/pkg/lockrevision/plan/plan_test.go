@@ -2120,12 +2120,15 @@ func removesFieldFrom(from, to string) ValidatorFn {
 func TestLink(t *testing.T) {
 	type args struct {
 		pkgs []v1alpha1.LockedPackage
+
+		// reg defaults to registry().
+		reg Registry
 	}
 	type want struct {
 		pkgs []v1alpha1.LockedPackage
 	}
 
-	nop021 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "provider-nop-adopted", Settings: runtimeDefaults}
+	nop021 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "provider-nop-adopted", Settings: runtimeDefaults, APIs: nopAPIs}
 	fnDummy := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.0", Digest: dDummy040, Revision: "function-dummy-adopted", Settings: runtimeDefaults}
 	ccDummy := fnDummy
 	ccDummy.Name = DerivedName(dummy)
@@ -2140,6 +2143,12 @@ func TestLink(t *testing.T) {
 		d.SatisfiedBy, d.MatchedBy, d.ConstraintCheck = by, v1alpha1.MatchedByRepository, v1alpha1.ConstraintSatisfied
 		return d
 	}
+	upFamily := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "upbound-provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: upFamilyAWS, Version: "v2.9.0", Digest: dUpFamily290, Revision: "upbound-provider-family-aws-adopted", Settings: runtimeDefaults, APIs: familyAPIs}
+	onFamily := v1alpha1.LockedDependency{Package: familyAWS, Type: new(KindProvider), Constraints: ">= 0.0.0"}
+	byAPI := func(d v1alpha1.LockedDependency, by string) v1alpha1.LockedDependency {
+		d.SatisfiedBy, d.MatchedBy, d.ConstraintCheck = by, v1alpha1.MatchedByAPI, v1alpha1.ConstraintUnchecked
+		return d
+	}
 
 	cases := map[string]struct {
 		reason string
@@ -2152,12 +2161,22 @@ func TestLink(t *testing.T) {
 			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, linked(onNop(">=v0.2.0"), "provider-nop")), nop021}},
 		},
 		"ConstraintNotMet": {
-			reason: "A dependency the package from its repository doesn't satisfy stays unresolved, rather than recording a version it doesn't accept.",
+			reason: "A dependency the package from its repository doesn't satisfy stays unresolved, rather than recording a version it doesn't accept or matching that package by API.",
 			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onNop(">=v0.3.0")), nop021}},
 			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onNop(">=v0.3.0")), nop021}},
 		},
+		"MatchedByAPI": {
+			reason: "A dependency nothing from its repository satisfies is linked to a package of its kind that defines every API the version planning would install does.",
+			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onFamily), upFamily}},
+			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, byAPI(onFamily, "upbound-provider-family-aws")), upFamily}},
+		},
+		"Unfetchable": {
+			reason: "A dependency Link can't fetch, to learn which APIs it defines, stays unresolved.",
+			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onFamily), upFamily}, reg: without(registry(), familyAWS+":v2.9.0")},
+			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onFamily), upFamily}},
+		},
 		"NothingFromItsRepository": {
-			reason: "A dependency nothing from its repository satisfies stays unresolved. Link doesn't fetch the dependency to match it by API.",
+			reason: "A dependency nothing from its repository satisfies, and nothing defines the APIs of, stays unresolved. Link doesn't install it.",
 			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onNop(">=v0.2.0"))}},
 			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onNop(">=v0.2.0"))}},
 		},
@@ -2180,7 +2199,11 @@ func TestLink(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got := Link(tc.args.pkgs)
+			var reg Registry = registry()
+			if tc.args.reg != nil {
+				reg = tc.args.reg
+			}
+			got := Link(t.Context(), reg, tc.args.pkgs)
 			if diff := cmp.Diff(tc.want.pkgs, got, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nLink(...): -want, +got:\n%s", tc.reason, diff)
 			}

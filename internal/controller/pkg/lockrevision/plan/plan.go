@@ -231,7 +231,7 @@ func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
 	// at most once per plan, however many attempts need them.
 	p := &planner{
 		in:        in,
-		reg:       &memoRegistry{inner: pl.registry, got: map[string]memo[Contents]{}, versions: map[string]memo[[]string]{}},
+		reg:       memoize(pl.registry),
 		xp:        pl.crossplane,
 		validator: pl.validator,
 		validated: map[validation]memo[[]v1alpha1.SchemaChange]{},
@@ -664,6 +664,10 @@ type memoRegistry struct {
 	inner    Registry
 	got      map[string]memo[Contents]
 	versions map[string]memo[[]string]
+}
+
+func memoize(r Registry) *memoRegistry {
+	return &memoRegistry{inner: r, got: map[string]memo[Contents]{}, versions: map[string]memo[[]string]{}}
 }
 
 func (r *memoRegistry) Get(ctx context.Context, ref string, pullSecrets ...string) (Contents, error) {

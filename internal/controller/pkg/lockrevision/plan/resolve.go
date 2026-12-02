@@ -124,12 +124,20 @@ func LockDependency(d pkgmetav1.Dependency) (v1alpha1.LockedDependency, error) {
 }
 
 // Link each unresolved dependency of a set of packages to the package in the
-// set that satisfies it, if one does: the one of its kind from its repository,
-// whose version meets its constraints. A Function must also have the name the
-// package manager derives for it. Link fetches nothing, so it doesn't match a
-// dependency by API. It leaves a dependency nothing satisfies unresolved, and
-// planning leaves it so until the package that declares it changes.
-func Link(pkgs []v1alpha1.LockedPackage) []v1alpha1.LockedPackage {
+// set that satisfies it, as planning would, without installing or replacing
+// any package. A dependency is satisfied by the package of its kind from its
+// repository, if that package's version meets its constraints. A Function must
+// also have the name the package manager derives for it. If nothing of its
+// kind comes from its repository, Link fetches the version planning would
+// install, and links the dependency to a package of its kind that defines
+// every API that version does. Link leaves a dependency it can't satisfy
+// unresolved, and planning leaves it so until the package that declares it
+// changes.
+func Link(ctx context.Context, reg Registry, pkgs []v1alpha1.LockedPackage) []v1alpha1.LockedPackage {
+	r := &resolution{p: &planner{reg: memoize(reg)}, nodes: map[Key]*node{}}
+	for _, l := range pkgs {
+		r.nodes[KeyOf(l)] = recorded(l)
+	}
 	out := slices.Clone(pkgs)
 	for i := range out {
 		if out[i].Settings.SkipDependencyResolution {
@@ -137,20 +145,38 @@ func Link(pkgs []v1alpha1.LockedPackage) []v1alpha1.LockedPackage {
 		}
 		out[i].Dependencies = slices.Clone(out[i].Dependencies)
 		for j, d := range out[i].Dependencies {
-			if d.SatisfiedBy != "" {
-				continue
-			}
-			for _, l := range pkgs {
-				if l.Kind != SatisfiedBy(d).Kind || Repository(l.Source) != Repository(d.Package) || l.Kind == KindFunction && l.Name != DerivedName(d.Package) {
-					continue
-				}
-				if ok, check, err := satisfies(recorded(l), d.Constraints); err == nil && ok {
-					out[i].Dependencies[j].SatisfiedBy, out[i].Dependencies[j].MatchedBy, out[i].Dependencies[j].ConstraintCheck = l.Name, v1alpha1.MatchedByRepository, check
-				}
+			if d.SatisfiedBy == "" {
+				out[i].Dependencies[j] = r.linked(ctx, d)
 			}
 		}
 	}
 	return out
+}
+
+// linked returns a dependency linked to the package that satisfies it, if one
+// does.
+func (r *resolution) linked(ctx context.Context, d v1alpha1.LockedDependency) v1alpha1.LockedDependency {
+	dep, err := parseDependency(declared(d))
+	if err != nil {
+		return d
+	}
+	for _, n := range r.sortedNodes() {
+		if n.key.Kind != dep.kind || Repository(n.source) != Repository(dep.source) || dep.kind == KindFunction && n.key.Name != DerivedName(dep.source) {
+			continue
+		}
+		if ok, check, err := satisfies(n, dep.constraints); err == nil && ok {
+			d.SatisfiedBy, d.MatchedBy, d.ConstraintCheck = n.key.Name, v1alpha1.MatchedByRepository, check
+		}
+		return d
+	}
+	_, c, err := r.fetch(ctx, dep)
+	if err != nil {
+		return d
+	}
+	if n, err := r.matchAPIs(dep, c.APIs); err == nil && n != nil {
+		d.SatisfiedBy, d.MatchedBy, d.ConstraintCheck = n.key.Name, v1alpha1.MatchedByAPI, v1alpha1.ConstraintUnchecked
+	}
+	return d
 }
 
 func lockedDependency(dep dependency) v1alpha1.LockedDependency {

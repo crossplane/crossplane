@@ -51,6 +51,7 @@ const (
 	dependsOnNop = "xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop"
 	familyAWS    = "xpkg.crossplane.io/crossplane-contrib/provider-family-aws"
 	upFamilyAWS  = "xpkg.upbound.io/upbound/provider-family-aws"
+	upS3         = "xpkg.upbound.io/upbound/provider-aws-s3"
 	unpullable   = "xpkg.example.org/acme/unpullable"
 )
 
@@ -62,6 +63,7 @@ const (
 	dDepNop021   = "sha256:d210000000000000000000000000000000000000000000000000000000000000"
 	dFamily290   = "sha256:f290000000000000000000000000000000000000000000000000000000000000"
 	dUpFamily290 = "sha256:e290000000000000000000000000000000000000000000000000000000000000"
+	dUpS3290     = "sha256:5290000000000000000000000000000000000000000000000000000000000000"
 )
 
 var (
@@ -69,6 +71,7 @@ var (
 	configDefaults  = v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent"}
 	nopAPIs         = []string{"nopresources.nop.crossplane.io"}
 	familyAPIs      = []string{"providerconfigs.aws.upbound.io"}
+	s3APIs          = []string{"buckets.s3.aws.upbound.io"}
 )
 
 // A registry serves the contents of packages by reference.
@@ -82,8 +85,14 @@ func (r registry) Get(_ context.Context, ref string, _ ...string) (plan.Contents
 	return c, nil
 }
 
-func (r registry) Versions(_ context.Context, _ string, _ ...string) ([]string, error) {
-	return nil, errors.New("listing tags isn't supported")
+func (r registry) Versions(_ context.Context, source string, _ ...string) ([]string, error) {
+	var out []string
+	for ref := range r {
+		if src, v, err := plan.ParseRef(ref); err == nil && src == source && !plan.IsDigest(v) {
+			out = append(out, v)
+		}
+	}
+	return out, nil
 }
 
 func reg() registry {
@@ -98,6 +107,7 @@ func reg() registry {
 	add(dependsOnNop, "v0.2.1", plan.Contents{Digest: dDepNop021, Kind: plan.KindConfiguration, Dependencies: []pkgmetav1.Dependency{{Provider: new(nop), Version: "v0.2.1"}}})
 	add(familyAWS, "v2.9.0", plan.Contents{Digest: dFamily290, Kind: plan.KindProvider, APIs: familyAPIs})
 	add(upFamilyAWS, "v2.9.0", plan.Contents{Digest: dUpFamily290, Kind: plan.KindProvider, APIs: familyAPIs})
+	add(upS3, "v2.9.0", plan.Contents{Digest: dUpS3290, Kind: plan.KindProvider, APIs: s3APIs, Dependencies: []pkgmetav1.Dependency{{Provider: new(upFamilyAWS), Version: ">= 0.0.0"}}})
 	return r
 }
 
@@ -164,6 +174,21 @@ func TestLock(t *testing.T) {
 				{Kind: plan.KindProvider, Name: "upbound-provider-family-aws", Ref: upFamilyAWS + ":v2.9.0", Revision: "upbound-provider-family-aws-0123456789ab", Settings: runtimeDefaults},
 			}},
 			want: want{pkgs: []v1alpha1.LockedPackage{
+				{APIVersion: plan.APIVersion, Kind: plan.KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: "provider-family-aws-0123456789ab", Settings: runtimeDefaults, APIs: familyAPIs},
+			}},
+		},
+		"DependencyOnCopyMatchesByAPI": {
+			reason: "A dependency on the copy of a provider adoption doesn't lock is linked by API to the copy it does lock, as planning would link it. Otherwise the dependent would lose the RBAC grants its dependency's APIs give it.",
+			args: args{running: []Running{
+				{Kind: plan.KindProvider, Name: "provider-family-aws", Ref: familyAWS + ":v2.9.0", Revision: "provider-family-aws-0123456789ab", Settings: runtimeDefaults, Controls: true},
+				{Kind: plan.KindProvider, Name: "upbound-provider-family-aws", Ref: upFamilyAWS + ":v2.9.0", Revision: "upbound-provider-family-aws-0123456789ab", Settings: runtimeDefaults},
+				{Kind: plan.KindProvider, Name: "provider-aws-s3", Ref: upS3 + ":v2.9.0", Revision: "provider-aws-s3-0123456789ab", Settings: runtimeDefaults, Controls: true},
+			}},
+			want: want{pkgs: []v1alpha1.LockedPackage{
+				{
+					APIVersion: plan.APIVersion, Kind: plan.KindProvider, Name: "provider-aws-s3", InstalledBy: v1alpha1.InstalledByUser, Source: upS3, Version: "v2.9.0", Digest: dUpS3290, Revision: "provider-aws-s3-0123456789ab", Settings: runtimeDefaults, APIs: s3APIs,
+					Dependencies: []v1alpha1.LockedDependency{{Package: upFamilyAWS, Type: new(plan.KindProvider), Constraints: ">= 0.0.0", SatisfiedBy: "provider-family-aws", MatchedBy: v1alpha1.MatchedByAPI, ConstraintCheck: v1alpha1.ConstraintUnchecked}},
+				},
 				{APIVersion: plan.APIVersion, Kind: plan.KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: "provider-family-aws-0123456789ab", Settings: runtimeDefaults, APIs: familyAPIs},
 			}},
 		},
