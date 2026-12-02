@@ -468,6 +468,36 @@ func TestPlan(t *testing.T) {
 				},
 			}},
 		},
+		"DeletingDependedOnRootDuringAnotherChange": {
+			reason: "Deleting a root another package depends on, while another root changes, leaves the dependent's record as it is. Planning doesn't install the dependency again while the dependent doesn't change.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindConfiguration, Name: "platform", Ref: platform + ":v1.0.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
+					{Kind: KindFunction, Name: "function-dummy", Ref: dummy + ":v0.4.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied}},
+					},
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.0", Digest: dDummy040, Revision: "function-dummy-040", Settings: runtimeDefaults},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: "provider-nop-030", Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied}},
+					},
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindFunction, Name: "function-dummy", From: dummy + ":v0.4.0", To: dummy + ":v0.4.1", Schema: v1alpha1.SchemaUnchanged},
+					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.0"},
+				},
+			}},
+		},
 		"AdoptedRevisionSettingsChange": {
 			reason: "A root the package manager adopted gets a new revision, with a derived name, when its settings change.",
 			args: args{in: Input{
