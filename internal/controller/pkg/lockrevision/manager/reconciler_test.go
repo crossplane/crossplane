@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -338,10 +339,34 @@ func lockWith(pkgs []v1beta1.LockPackage, cs ...xpv2.Condition) *v1beta1.Lock {
 	return l
 }
 
+// A registry serves the contents of packages by reference.
+type registry map[string]plan.Contents
+
+func (r registry) Get(_ context.Context, ref string, _ ...string) (plan.Contents, error) {
+	c, ok := r[ref]
+	if !ok {
+		return plan.Contents{}, errors.Errorf("%s: not found", ref)
+	}
+	return c, nil
+}
+
+func (r registry) Versions(_ context.Context, _ string, _ ...string) ([]string, error) {
+	return nil, errors.New("listing tags isn't supported")
+}
+
+// anyCrossplane satisfies every Crossplane constraint.
+type anyCrossplane struct{}
+
+func (anyCrossplane) InConstraints(string) (bool, error) { return true, nil }
+
 func TestReconcile(t *testing.T) {
 	type args struct {
 		w       *world
 		planner Planner
+
+		// refresh, if true, resolves every tag whose pull policy is
+		// Always again.
+		refresh bool
 	}
 	type want struct {
 		r             reconcile.Result
@@ -372,6 +397,16 @@ func TestReconcile(t *testing.T) {
 	// The revision and LockRevision planning provider-nop v0.4.0 creates.
 	rev040 := newRevision(nop040, lNop040, nop+":v0.4.0", 2, "default")
 	lr2 := lockRevision(2, withBase("lock-1"), withPackages(lNop040), withChanges(v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-nop", From: nop + ":v0.3.0", To: nop + ":v0.4.0"}))
+
+	// provider-nop follows its latest tag, which moved from v0.3.0's digest
+	// to v0.4.0's. lock-2 failed to activate v0.4.0's.
+	always := v1alpha1.PackageSettings{PackagePullPolicy: "Always", RuntimeConfigName: "default"}
+	lLatest030 := locked(plan.KindProvider, "provider-nop", v1alpha1.InstalledByUser, nop, "latest", dNop030, plan.RevisionName("provider-nop", dNop030, always), always)
+	lLatest040 := locked(plan.KindProvider, "provider-nop", v1alpha1.InstalledByUser, nop, "latest", dNop040, plan.RevisionName("provider-nop", dNop040, always), always)
+	latest := provider("provider-nop", nop+":latest", withPullPolicy(corev1.PullAlways), withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, lLatest030.Revision))
+	latestRev030 := providerRevision(latest, lLatest030.Revision, nop+":latest", 1, withDigest(dNop030), activeRev(), healthyRev())
+	latest030 := []v1beta1.LockPackage{{Name: lLatest030.Revision, APIVersion: new(plan.APIVersion), Kind: new(plan.KindProvider), Source: nop, Version: "latest", Dependencies: []v1beta1.Dependency{}}}
+	failedLatest040 := lockRevision(2, withBase("lock-1"), withPackages(lLatest040), failed("Provider provider-nop: crashloop"), withFailures(v1alpha1.PackageFailure{Kind: plan.KindProvider, Name: "provider-nop", Message: "crashloop"}))
 
 	cases := map[string]struct {
 		reason string
@@ -543,6 +578,34 @@ func TestReconcile(t *testing.T) {
 				status: []client.Object{lockWith(mirror030, v1beta1.ResolutionSucceeded(), xpv2.ReconcileError(errors.Wrap(errBoom, "cannot update Lock")))},
 			},
 		},
+		"DoesntRetryFailedTagMove": {
+			reason: "A root whose pull policy is Always moved to a digest that failed to activate. While its tag still resolves to that digest, planning holds it back rather than making the same LockRevision again.",
+			args: args{
+				w: &world{
+					lock:          lockWith(latest030, v1beta1.ResolutionSucceeded()),
+					pkgs:          []v1.Package{latest},
+					revs:          []v1.PackageRevision{latestRev030, providerRevision(latest, lLatest040.Revision, nop+":latest", 2, withDigest(dNop040))},
+					lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lLatest030), committed()), failedLatest040},
+				},
+				planner: plan.NewPlanner(registry{
+					nop + ":latest":     {Digest: dNop040, Kind: plan.KindProvider, APIs: nopAPIs},
+					nop + "@" + dNop030: {Digest: dNop030, Kind: plan.KindProvider, APIs: nopAPIs},
+					nop + "@" + dNop040: {Digest: dNop040, Kind: plan.KindProvider, APIs: nopAPIs},
+				}, anyCrossplane{}, plan.ValidatorFn(func(context.Context, plan.Key, *plan.Contents, *plan.Contents) ([]v1alpha1.SchemaChange, error) {
+					return nil, nil
+				})),
+				refresh: true,
+			},
+			want: want{
+				r: reconcile.Result{RequeueAfter: time.Minute},
+				status: []client.Object{
+					// The package runs v0.3.0's digest, which its spec installs.
+					// Its current revision is v0.4.0's, which failed.
+					provider("provider-nop", nop+":latest", withPullPolicy(corev1.PullAlways), withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, lLatest040.Revision)),
+					lockWith(latest030, v1beta1.ResolutionFailed(errors.New("planning held back Provider provider-nop (LockRevision lock-2 failed: Provider provider-nop: crashloop)"))),
+				},
+			},
+		},
 		"ClearsFailure": {
 			reason: "A reconcile that succeeds removes a failure an earlier one reported on the Lock, so the Lock's conditions are the ones today's tools expect.",
 			args: args{
@@ -563,7 +626,7 @@ func TestReconcile(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			r := NewReconciler(tc.args.w.client(), WithPlanner(tc.args.planner))
+			r := NewReconciler(tc.args.w.client(), WithPlanner(tc.args.planner), WithRefresher(RefresherFn(func(plan.Key) bool { return tc.args.refresh })))
 			got, err := r.Reconcile(t.Context(), reconcile.Request{})
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nReconcile(...): -want error, +got error:\n%s", tc.reason, diff)

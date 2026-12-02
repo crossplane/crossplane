@@ -169,6 +169,10 @@ const (
 type Hold struct {
 	Reason  HoldReason
 	Message string
+
+	// Digest, if set, is the digest a root's tag moved to that the hold
+	// holds back. It lasts until the tag moves again.
+	Digest string
 }
 
 // Input to a plan.
@@ -250,10 +254,13 @@ func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
 	changing := map[Key]bool{}
 	for _, pkg := range in.Packages {
 		l, ok := p.installed[pkg.Key()]
-		if !p.changed(ctx, pkg, l, ok) {
+		h, held := p.held(ctx, pkg)
+		// A hold on a digest applies even when planning doesn't ask
+		// whether the tag moved.
+		if (!held || h.Digest == "") && !p.changed(ctx, pkg, l, ok) {
 			continue
 		}
-		if h, ok := in.Holds[pkg.Key()]; ok {
+		if held {
 			out.Held[pkg.Key()] = h
 			continue
 		}
@@ -459,6 +466,21 @@ func (p *planner) validateOne(ctx context.Context, k Key, from v1alpha1.LockedPa
 		installed = &c
 	}
 	return p.validator.Validate(ctx, k, installed, &contents)
+}
+
+// held returns the hold on a package's change, if one applies. A hold on a
+// digest applies until the package's tag resolves to another digest.
+func (p *planner) held(ctx context.Context, pkg Package) (Hold, bool) {
+	h, ok := p.in.Holds[pkg.Key()]
+	if !ok || h.Digest == "" || !pkg.Refresh {
+		return h, ok
+	}
+	src, ver, err := ParseRef(pkg.Ref)
+	if err != nil {
+		return h, true
+	}
+	c, err := p.reg.Get(ctx, Ref(src, ver), pkg.Settings.PackagePullSecrets...)
+	return h, err != nil || c.Digest == h.Digest
 }
 
 // changed returns true if a package differs from how it's installed. A root

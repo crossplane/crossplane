@@ -190,8 +190,14 @@ func (r *IntervalRefresher) Refresh(k plan.Key) bool {
 // created after the LockRevision isn't the package it failed to change, but
 // another with the same name, for example one someone deleted and created
 // again.
+//
+// A root whose pull policy is Always changes without its spec changing, when
+// its tag moves to another digest. A failed LockRevision holds back that
+// digest, while its base is still active. Planning tries the root again once
+// its tag moves again.
 func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]plan.Hold, map[string]bool) {
-	installed := history.Packages(history.Active(all))
+	active := history.Active(all)
+	installed := history.Packages(active)
 	created := map[plan.Key]metav1.Time{}
 	for _, p := range pkgs {
 		created[KeyOf(p)] = p.GetCreationTimestamp()
@@ -216,8 +222,16 @@ func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]p
 			if !ok || !plan.Installs(l, p) {
 				continue
 			}
+			h := plan.Hold{
+				Reason:  plan.HoldActivationFailed,
+				Message: fmt.Sprintf("LockRevision %s failed: %s", lr.GetName(), lr.GetCondition(v1alpha1.TypeActive).Message),
+			}
 			a, ok := installed[p.Key()]
-			if ok && plan.Installs(a, p) || !ok && p.InstalledBy != v1alpha1.InstalledByUser {
+			switch {
+			case ok && plan.Installs(a, p) && p.InstalledBy == v1alpha1.InstalledByUser && a.Digest != l.Digest && lr.Spec.Base == active.GetName():
+				// The LockRevision moved a root's tag.
+				h.Digest = l.Digest
+			case ok && plan.Installs(a, p), !ok && p.InstalledBy != v1alpha1.InstalledByUser:
 				continue
 			}
 			if !introduced(&lr, p.Key()) {
@@ -227,10 +241,7 @@ func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]p
 			if _, ok := holds[p.Key()]; ok {
 				continue
 			}
-			holds[p.Key()] = plan.Hold{
-				Reason:  plan.HoldActivationFailed,
-				Message: fmt.Sprintf("LockRevision %s failed: %s", lr.GetName(), lr.GetCondition(v1alpha1.TypeActive).Message),
-			}
+			holds[p.Key()] = h
 		}
 	}
 	return holds, holding

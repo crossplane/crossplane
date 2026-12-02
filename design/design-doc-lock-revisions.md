@@ -521,7 +521,10 @@ edits to the settings of packages the package manager installed. A failure the
 controller can't pin on a package the LockRevision locks holds back every change
 it made. Planning retries a held back change once its package's spec changes,
 once a user deletes the package and creates it again, or once a user deletes
-the failed LockRevision. Deleting a LockRevision that's activating aborts it,
+the failed LockRevision. A root whose pull policy is `Always` also changes when
+its tag moves. A failed LockRevision holds back the digest it moved the tag to,
+while its base is still active, and planning follows the tag again once it
+moves. Deleting a LockRevision that's activating aborts it,
 and so does deleting a root it changes.
 
 A LockRevision with approved breaking schema changes, one whose expanded

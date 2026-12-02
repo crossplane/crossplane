@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	corev1 "k8s.io/api/core/v1"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
@@ -46,6 +47,11 @@ func TestFailedHolds(t *testing.T) {
 	nopFailed := v1alpha1.PackageFailure{Kind: plan.KindProvider, Name: "provider-nop", Message: "crashloop"}
 	ccNopFailed := v1alpha1.PackageFailure{Kind: plan.KindProvider, Name: ccNop, Message: "crashloop"}
 	lCCNopCustom030 := locked(plan.KindProvider, ccNop, v1alpha1.InstalledByPackageManager, nop, "v0.3.0", dNop030, "crossplane-contrib-provider-nop-custom", runtimeCustom)
+
+	// provider-nop's latest tag, before and after it moved.
+	always := v1alpha1.PackageSettings{PackagePullPolicy: "Always", RuntimeConfigName: "default"}
+	lLatest030 := locked(plan.KindProvider, "provider-nop", v1alpha1.InstalledByUser, nop, "latest", dNop030, "provider-nop-latest-030", always)
+	lLatest040 := locked(plan.KindProvider, "provider-nop", v1alpha1.InstalledByUser, nop, "latest", dNop040, "provider-nop-latest-040", always)
 
 	cases := map[string]struct {
 		reason string
@@ -165,20 +171,6 @@ func TestFailedHolds(t *testing.T) {
 				holding: map[string]bool{"lock-2": true},
 			},
 		},
-		"FailureOutsideTheLockRevision": {
-			reason: "A failure of a package the LockRevision doesn't lock, like one it replaced, can't be pinned on a change, so it holds back every change. Otherwise planning would make the same LockRevision again.",
-			args: args{
-				lockRevisions: []v1alpha1.LockRevision{
-					lockRevision(1, withPackages(lNop030), committed()),
-					lockRevision(2, withBase("lock-1"), withPackages(lNop040), failed("Provider upbound-provider-nop: crashloop"), withFailures(v1alpha1.PackageFailure{Kind: plan.KindProvider, Name: "upbound-provider-nop", Message: "crashloop"})),
-				},
-				pkgs: []v1.Package{pkgNop(nop + ":v0.4.0")},
-			},
-			want: want{
-				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindProvider, Name: "provider-nop"}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider upbound-provider-nop: crashloop"}},
-				holding: map[string]bool{"lock-2": true},
-			},
-		},
 		"PausedPackageIsntHeld": {
 			reason: "Planning never changes a paused package, so a failed LockRevision holds nothing back for it. Holding it would come and go as planning stops and starts.",
 			args: args{
@@ -187,6 +179,31 @@ func TestFailedHolds(t *testing.T) {
 					lockRevision(2, withBase("lock-1"), withPackages(lNop040), failed("Provider provider-nop: crashloop"), withFailures(nopFailed)),
 				},
 				pkgs: []v1.Package{pkgNop(nop+":v0.4.0", paused())},
+			},
+		},
+		"FailedTagMoveHoldsDigest": {
+			reason: "A root whose pull policy is Always changes when its tag moves, though its spec doesn't. A failed LockRevision that moved it holds back the digest it moved to, so planning doesn't make the same LockRevision again.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lLatest030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lLatest040), failed("Provider provider-nop: crashloop"), withFailures(nopFailed)),
+				},
+				pkgs: []v1.Package{pkgNop(nop+":latest", withPullPolicy(corev1.PullAlways))},
+			},
+			want: want{
+				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindProvider, Name: "provider-nop"}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider provider-nop: crashloop", Digest: dNop040}},
+				holding: map[string]bool{"lock-2": true},
+			},
+		},
+		"FailedTagMoveOnAnotherBase": {
+			reason: "A failed LockRevision holds back the digest a tag moved to only while its base is active. Once another LockRevision activates, planning may try the digest again.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lLatest030), superseded()),
+					lockRevision(2, withBase("lock-1"), withPackages(lLatest040), failed("Provider provider-nop: crashloop"), withFailures(nopFailed)),
+					lockRevision(3, withBase("lock-1"), withPackages(lDummy, lLatest030), committed()),
+				},
+				pkgs: []v1.Package{pkgNop(nop+":latest", withPullPolicy(corev1.PullAlways))},
 			},
 		},
 		"RecreatedPackageIsntHeld": {

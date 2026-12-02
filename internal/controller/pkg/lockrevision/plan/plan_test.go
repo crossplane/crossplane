@@ -312,6 +312,8 @@ func TestPlan(t *testing.T) {
 	ccNopAt031 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031, Settings: runtimeDefaults, APIs: nopAPIs}
 	ccNopCustomAt031 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: "crossplane-contrib-provider-nop-custom", Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "custom"}, APIs: nopAPIs}
 	ccFamilyAt290 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByPackageManager, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rCCFamilyUp290, Settings: runtimeDefaults, APIs: familyAPIs}
+	nopStableAt031 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop031, Revision: rNopAlways031, Settings: always, APIs: nopAPIs}
+	stableFailedAt040 := Hold{Reason: HoldActivationFailed, Message: "LockRevision lock-2 failed", Digest: dNop040}
 	nopUnfetchable := Hold{Reason: HoldUnpacking, Message: "cannot fetch Provider provider-nop: " + nop + ":v0.3.1: not found"}
 	platformUnfetchable := Hold{Reason: HoldUnpacking, Message: "cannot fetch Configuration platform: " + platform + ":v1.0.0: not found"}
 
@@ -1129,6 +1131,52 @@ func TestPlan(t *testing.T) {
 			want: want{plan: Plan{
 				Packages: []v1alpha1.LockedPackage{
 					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop040, Revision: rNopAlways040, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "Always", RuntimeConfigName: "default"}, APIs: nopAPIs},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindProvider, Name: "provider-nop", From: nop + ":stable", To: nop + ":stable", Schema: v1alpha1.SchemaUnchanged},
+				},
+			}},
+		},
+		"FailedTagMoveIsHeld": {
+			reason: "A root whose tag moved to a digest a LockRevision failed to activate is held back while its tag still resolves to that digest.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":stable", InstalledBy: v1alpha1.InstalledByUser, Settings: always, Refresh: true},
+				},
+				Installed: []v1alpha1.LockedPackage{nopStableAt031},
+				Holds:     map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: stableFailedAt040},
+			}, reg: tagged(registry(), nop+":stable", nop+":v0.4.0")},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{nopStableAt031},
+				Held:     map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: stableFailedAt040},
+			}},
+		},
+		"FailedTagMoveIsHeldBetweenRefreshes": {
+			reason: "A hold on the digest a tag moved to applies while planning doesn't resolve the tag again, so it's reported consistently.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":stable", InstalledBy: v1alpha1.InstalledByUser, Settings: always},
+				},
+				Installed: []v1alpha1.LockedPackage{nopStableAt031},
+				Holds:     map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: stableFailedAt040},
+			}, reg: tagged(registry(), nop+":stable", nop+":v0.3.0")},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{nopStableAt031},
+				Held:     map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: stableFailedAt040},
+			}},
+		},
+		"FailedTagMoveIsRetriedOnceTagMovesAgain": {
+			reason: "A root whose tag moved to a digest a LockRevision failed to activate follows its tag again once the tag moves to another digest.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":stable", InstalledBy: v1alpha1.InstalledByUser, Settings: always, Refresh: true},
+				},
+				Installed: []v1alpha1.LockedPackage{nopStableAt031},
+				Holds:     map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: {Reason: HoldActivationFailed, Message: "LockRevision lock-2 failed", Digest: dNop030}},
+			}, reg: tagged(registry(), nop+":stable", nop+":v0.4.0")},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop040, Revision: rNopAlways040, Settings: always, APIs: nopAPIs},
 				},
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindProvider, Name: "provider-nop", From: nop + ":stable", To: nop + ":stable", Schema: v1alpha1.SchemaUnchanged},
