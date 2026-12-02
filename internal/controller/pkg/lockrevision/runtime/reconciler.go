@@ -772,6 +772,10 @@ type runtimeStatus struct {
 // owns: its RuntimeHealthy and RuntimeActive conditions, the names of its TLS
 // Secrets, and a function revision's endpoint. The revision controller applies
 // the rest of its status, so each field has one writer.
+//
+// Applying removes any field we own that we leave out, so a status built from
+// a stale read of the revision would remove what we wrote since. Applying at
+// the resourceVersion we read makes a stale read conflict instead.
 func ApplyStatus(ctx context.Context, c client.Client, rev v1.PackageRevisionWithRuntime) error {
 	gvk, err := apiutil.GVKForObject(rev, c.Scheme())
 	if err != nil {
@@ -793,6 +797,7 @@ func ApplyStatus(ctx context.Context, c client.Client, rev v1.PackageRevisionWit
 	u := &unstructured.Unstructured{Object: map[string]any{"status": st}}
 	u.SetGroupVersionKind(gvk)
 	u.SetName(rev.GetName())
+	u.SetResourceVersion(rev.GetResourceVersion())
 
 	//nolint:staticcheck // Applying with client.Apply needs typed apply configurations, which Crossplane's APIs don't have.
 	err = c.Status().Patch(ctx, u, client.Apply, client.FieldOwner(FieldOwner), client.ForceOwnership)
