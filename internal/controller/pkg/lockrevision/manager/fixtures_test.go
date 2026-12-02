@@ -324,3 +324,14 @@ func lockRevision(rev int64, mods ...lrMod) v1alpha1.LockRevision {
 	}
 	return lr
 }
+
+// newRevision returns the revision the package manager creates for a locked
+// provider, with default settings and the supplied runtime config.
+func newRevision(owner v1.Package, l v1alpha1.LockedPackage, ref string, n int64, rc string) *v1.ProviderRevision {
+	r := providerRevision(owner, l.Revision, ref, n, withDigest(l.Digest))
+	r.Spec.PackagePullPolicy = new(corev1.PullIfNotPresent)
+	r.Spec.IgnoreCrossplaneConstraints = new(false)
+	r.Spec.SkipDependencyResolution = new(false)
+	r.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: rc}
+	return r
+}

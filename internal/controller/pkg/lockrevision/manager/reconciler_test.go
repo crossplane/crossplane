@@ -23,6 +23,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -199,12 +201,21 @@ func TestEarlier(t *testing.T) {
 	}
 }
 
-// A world is what a Reconcile observes, and records what it writes.
+// A world is what a Reconcile observes. Each error is returned by the client
+// calls it's named for. The world records what Reconcile writes.
 type world struct {
 	pkgs          []v1.Package
 	revs          []v1.PackageRevision
 	lockRevisions []v1alpha1.LockRevision
-	lock          *v1beta1.Lock
+
+	// lock is nil if the Lock doesn't exist.
+	lock *v1beta1.Lock
+
+	getErr       error
+	listErr      error
+	createErr    error
+	deleteErr    error
+	pkgStatusErr error
 
 	created []client.Object
 	deleted []client.Object
@@ -219,13 +230,24 @@ type world struct {
 // it.
 func (w *world) client() *test.MockClient {
 	return &test.MockClient{
-		MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
-			if l, ok := obj.(*v1beta1.Lock); ok {
-				w.lock.DeepCopyInto(l)
+		MockGet: func(_ context.Context, key client.ObjectKey, obj client.Object) error {
+			if w.getErr != nil {
+				return w.getErr
 			}
+			l, ok := obj.(*v1beta1.Lock)
+			if !ok {
+				return nil
+			}
+			if w.lock == nil {
+				return kerrors.NewNotFound(schema.GroupResource{Resource: "locks"}, key.Name)
+			}
+			w.lock.DeepCopyInto(l)
 			return nil
 		},
 		MockList: func(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+			if w.listErr != nil {
+				return w.listErr
+			}
 			switch l := list.(type) {
 			case *v1.ProviderList:
 				for _, p := range w.pkgs {
@@ -259,11 +281,17 @@ func (w *world) client() *test.MockClient {
 			return nil
 		},
 		MockCreate: func(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
-			w.created = append(w.created, obj)
+			if w.createErr != nil {
+				return w.createErr
+			}
+			w.created = append(w.created, obj.DeepCopyObject().(client.Object))
 			return nil
 		},
 		MockDelete: func(_ context.Context, obj client.Object, opts ...client.DeleteOption) error {
-			w.deleted = append(w.deleted, obj)
+			if w.deleteErr != nil {
+				return w.deleteErr
+			}
+			w.deleted = append(w.deleted, obj.DeepCopyObject().(client.Object))
 			for _, o := range opts {
 				if p, ok := o.(client.Preconditions); ok && p.ResourceVersion != nil {
 					w.preconditions = append(w.preconditions, *p.ResourceVersion)
@@ -272,11 +300,14 @@ func (w *world) client() *test.MockClient {
 			return nil
 		},
 		MockUpdate: func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
-			w.updated = append(w.updated, obj)
+			w.updated = append(w.updated, obj.DeepCopyObject().(client.Object))
 			return nil
 		},
 		MockStatusUpdate: func(_ context.Context, obj client.Object, _ ...client.SubResourceUpdateOption) error {
-			w.status = append(w.status, obj)
+			if _, ok := obj.(v1.Package); ok && w.pkgStatusErr != nil {
+				return w.pkgStatusErr
+			}
+			w.status = append(w.status, obj.DeepCopyObject().(client.Object))
 			return nil
 		},
 	}
@@ -290,6 +321,15 @@ func installedCondition(p v1.Package) xpv2.Condition {
 	return c
 }
 
+// lockWith returns the Lock, mirroring the supplied packages, with the
+// supplied conditions.
+func lockWith(pkgs []v1beta1.LockPackage, cs ...xpv2.Condition) *v1beta1.Lock {
+	l := &v1beta1.Lock{Packages: pkgs}
+	l.SetName(LockName)
+	l.SetConditions(cs...)
+	return l
+}
+
 func TestReconcile(t *testing.T) {
 	type args struct {
 		w       *world
@@ -298,92 +338,207 @@ func TestReconcile(t *testing.T) {
 	type want struct {
 		r             reconcile.Result
 		err           error
-		created       []string
-		deleted       []string
+		created       []client.Object
+		deleted       []client.Object
 		preconditions []string
+		updated       []client.Object
+		status        []client.Object
 	}
 
+	nop030 := provider("provider-nop", nop+":v0.3.0")
 	nop040 := provider("provider-nop", nop+":v0.4.0")
-	noPlanning := PlannerFn(func(context.Context, plan.Input) plan.Plan {
-		t.Error("Reconcile planned while a LockRevision activates")
-		return plan.Plan{}
+	rev030 := providerRevision(nop040, rNop030, nop+":v0.3.0", 1, withDigest(dNop030), activeRev(), healthyRev())
+
+	// The Lock as it mirrors a LockRevision that locks provider-nop v0.3.0.
+	mirror030 := []v1beta1.LockPackage{{Name: rNop030, APIVersion: new(plan.APIVersion), Kind: new(plan.KindProvider), Source: nop, Version: "v0.3.0", Dependencies: []v1beta1.Dependency{}}}
+	lock030 := lockWith(mirror030, v1beta1.ResolutionSucceeded())
+
+	// A plan that changes nothing.
+	noChange := PlannerFn(func(_ context.Context, in plan.Input) plan.Plan { return plan.Plan{Packages: in.Installed} })
+
+	// A plan that upgrades provider-nop to v0.4.0.
+	upgrade := PlannerFn(func(context.Context, plan.Input) plan.Plan {
+		return plan.Plan{Packages: []v1alpha1.LockedPackage{lNop040}, Changes: []v1alpha1.PackageChange{{Kind: plan.KindProvider, Name: "provider-nop", From: nop + ":v0.3.0", To: nop + ":v0.4.0"}}}
 	})
+
+	// The revision and LockRevision planning provider-nop v0.4.0 creates.
+	rev040 := newRevision(nop040, lNop040, nop+":v0.4.0", 2, "default")
+	lr2 := lockRevision(2, withBase("lock-1"), withPackages(lNop040), withChanges(v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-nop", From: nop + ":v0.3.0", To: nop + ":v0.4.0"}))
 
 	cases := map[string]struct {
 		reason string
 		args   args
 		want   want
 	}{
-		"ListError": {
-			reason: "We should return an error if we can't observe the control plane.",
-			args:   args{w: &world{lock: &v1beta1.Lock{}}},
+		"GetLockError": {
+			reason: "We return an error if we can't get the Lock.",
+			args:   args{w: &world{getErr: errBoom}, planner: noChange},
 			want:   want{err: cmpopts.AnyError},
 		},
+		"CreatesLock": {
+			reason: "We create the Lock if someone deleted it. A control plane with no packages reports nothing on it.",
+			args:   args{w: &world{}, planner: noChange},
+			want:   want{r: reconcile.Result{RequeueAfter: time.Minute}, created: []client.Object{lockWith(nil)}},
+		},
+		"ObserveError": {
+			reason: "We report on the Lock that we can't observe the control plane, and return the error.",
+			args:   args{w: &world{lock: lock030, listErr: errBoom}, planner: noChange},
+			want: want{
+				err:    cmpopts.AnyError,
+				status: []client.Object{lockWith(mirror030, v1beta1.ResolutionSucceeded(), xpv2.ReconcileError(errors.Wrap(errors.Wrap(errBoom, "cannot list packages"), "cannot observe packages")))},
+			},
+		},
 		"Plans": {
-			reason: "While nothing activates we plan, and create the revisions the plan locks before the LockRevision, so activation finds them when it starts.",
+			reason: "While nothing activates we plan. We create the revision the plan locks before the LockRevision, so activation finds it when it starts, and report that the package is installed.",
 			args: args{
 				w: &world{
-					lock:          &v1beta1.Lock{},
+					lock:          lock030,
 					pkgs:          []v1.Package{nop040},
-					revs:          []v1.PackageRevision{providerRevision(nop040, rNop030, nop+":v0.3.0", 1, withDigest(dNop030), activeRev())},
+					revs:          []v1.PackageRevision{rev030},
 					lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed())},
 				},
-				planner: PlannerFn(func(_ context.Context, _ plan.Input) plan.Plan {
-					return plan.Plan{Packages: []v1alpha1.LockedPackage{lNop040}}
-				}),
+				planner: upgrade,
 			},
-			want: want{r: reconcile.Result{RequeueAfter: time.Minute}, created: []string{rNop040, "lock-2"}},
+			want: want{
+				r:       reconcile.Result{RequeueAfter: time.Minute},
+				created: []client.Object{rev040, &lr2},
+				status:  []client.Object{provider("provider-nop", nop+":v0.4.0", withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, rNop040))},
+			},
 		},
-		"DoesntPlanWhileActivating": {
-			reason: "Only one LockRevision activates at a time, so we don't plan while one does.",
+		"CreateError": {
+			reason: "We report on the Lock that we can't create what the plan needs, and return the error.",
 			args: args{
 				w: &world{
-					lock: &v1beta1.Lock{},
+					lock:          lock030,
+					pkgs:          []v1.Package{nop040},
+					revs:          []v1.PackageRevision{rev030},
+					lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed())},
+					createErr:     errBoom,
+				},
+				planner: upgrade,
+			},
+			want: want{
+				err:    cmpopts.AnyError,
+				status: []client.Object{lockWith(mirror030, v1beta1.ResolutionSucceeded(), xpv2.ReconcileError(errors.Wrap(errBoom, "cannot create revision "+rNop040)))},
+			},
+		},
+		"ConflictIsntReported": {
+			reason: "A conflict resolves when we reconcile again, so we return it without reporting a failure on the Lock.",
+			args: args{
+				w: &world{
+					lock:          lock030,
+					pkgs:          []v1.Package{nop040},
+					revs:          []v1.PackageRevision{rev030},
+					lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed())},
+					createErr:     kerrors.NewConflict(schema.GroupResource{Resource: "providerrevisions"}, rNop040, errBoom),
+				},
+				planner: upgrade,
+			},
+			want: want{err: cmpopts.AnyError},
+		},
+		"DoesntPlanWhileActivating": {
+			reason: "Only one LockRevision activates at a time, so we don't plan while one does. Planning would install a function.",
+			args: args{
+				w: &world{
+					lock: lock030,
 					pkgs: []v1.Package{nop040},
-					revs: []v1.PackageRevision{
-						providerRevision(nop040, rNop030, nop+":v0.3.0", 1, withDigest(dNop030), activeRev()),
-						providerRevision(nop040, rNop040, nop+":v0.4.0", 2, withDigest(dNop040)),
-					},
+					revs: []v1.PackageRevision{rev030, providerRevision(nop040, rNop040, nop+":v0.4.0", 2, withDigest(dNop040))},
 					lockRevisions: []v1alpha1.LockRevision{
 						lockRevision(1, withPackages(lNop030), committed()),
 						lockRevision(2, withBase("lock-1"), withPackages(lNop040), activating()),
 					},
 				},
-				planner: noPlanning,
+				planner: PlannerFn(func(context.Context, plan.Input) plan.Plan {
+					return plan.Plan{Packages: []v1alpha1.LockedPackage{lNop040, lDummy}}
+				}),
 			},
-			want: want{r: reconcile.Result{RequeueAfter: time.Minute}},
+			want: want{
+				r:      reconcile.Result{RequeueAfter: time.Minute},
+				status: []client.Object{provider("provider-nop", nop+":v0.4.0", withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, rNop040))},
+			},
 		},
 		"DeletesSuperseded": {
 			reason: "We delete a LockRevision that hasn't started that the plan no longer wants, but only the version we planned from, in case a user approves it as we delete it.",
 			args: args{
 				w: &world{
-					lock: &v1beta1.Lock{},
-					pkgs: []v1.Package{provider("provider-nop", nop+":v0.3.0")},
-					revs: []v1.PackageRevision{providerRevision(provider("provider-nop", nop+":v0.3.0"), rNop030, nop+":v0.3.0", 1, withDigest(dNop030), activeRev())},
+					lock: lock030,
+					pkgs: []v1.Package{provider("provider-nop", nop+":v0.3.0", withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, rNop030))},
+					revs: []v1.PackageRevision{providerRevision(nop030, rNop030, nop+":v0.3.0", 1, withDigest(dNop030), activeRev(), healthyRev())},
 					lockRevisions: []v1alpha1.LockRevision{
 						lockRevision(1, withPackages(lNop030), committed()),
 						lockRevision(2, withBase("lock-1"), withPackages(lNop040), inactive(), withResourceVersion("42")),
 					},
 				},
-				planner: PlannerFn(func(_ context.Context, in plan.Input) plan.Plan {
-					return plan.Plan{Packages: in.Installed}
-				}),
+				planner: noChange,
 			},
-			want: want{r: reconcile.Result{RequeueAfter: time.Minute}, deleted: []string{"lock-2"}, preconditions: []string{"42"}},
+			want: want{
+				r: reconcile.Result{RequeueAfter: time.Minute},
+				deleted: []client.Object{func() *v1alpha1.LockRevision {
+					lr := lockRevision(2, withBase("lock-1"), withPackages(lNop040), inactive(), withResourceVersion("42"))
+					return &lr
+				}()},
+				preconditions: []string{"42"},
+			},
+		},
+		"DeleteError": {
+			reason: "We report on the Lock that we can't delete a LockRevision the plan no longer wants, and return the error.",
+			args: args{
+				w: &world{
+					lock: lock030,
+					pkgs: []v1.Package{provider("provider-nop", nop+":v0.3.0")},
+					revs: []v1.PackageRevision{providerRevision(nop030, rNop030, nop+":v0.3.0", 1, withDigest(dNop030), activeRev())},
+					lockRevisions: []v1alpha1.LockRevision{
+						lockRevision(1, withPackages(lNop030), committed()),
+						lockRevision(2, withBase("lock-1"), withPackages(lNop040), inactive()),
+					},
+					deleteErr: errBoom,
+				},
+				planner: noChange,
+			},
+			want: want{
+				err:    cmpopts.AnyError,
+				status: []client.Object{lockWith(mirror030, v1beta1.ResolutionSucceeded(), xpv2.ReconcileError(errors.Wrap(errBoom, "cannot delete superseded LockRevision lock-2")))},
+			},
+		},
+		"PackageStatusError": {
+			reason: "We report on the Lock that we can't update a package's status, and return the error.",
+			args: args{
+				w: &world{
+					lock:          lock030,
+					pkgs:          []v1.Package{nop040},
+					revs:          []v1.PackageRevision{rev030},
+					lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed())},
+					pkgStatusErr:  errBoom,
+				},
+				planner: upgrade,
+			},
+			want: want{
+				err:     cmpopts.AnyError,
+				created: []client.Object{rev040, &lr2},
+				status:  []client.Object{lockWith(mirror030, v1beta1.ResolutionSucceeded(), xpv2.ReconcileError(errors.Wrap(errBoom, "cannot update the status of Provider provider-nop")))},
+			},
+		},
+		"ClearsFailure": {
+			reason: "A reconcile that succeeds removes a failure an earlier one reported on the Lock, so the Lock's conditions are the ones today's tools expect.",
+			args: args{
+				w: &world{
+					lock:          lockWith(mirror030, v1beta1.ResolutionSucceeded(), xpv2.ReconcileError(errBoom)),
+					pkgs:          []v1.Package{provider("provider-nop", nop+":v0.3.0", withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, rNop030))},
+					revs:          []v1.PackageRevision{providerRevision(nop030, rNop030, nop+":v0.3.0", 1, withDigest(dNop030), activeRev(), healthyRev())},
+					lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed())},
+				},
+				planner: noChange,
+			},
+			want: want{
+				r:      reconcile.Result{RequeueAfter: time.Minute},
+				status: []client.Object{lock030},
+			},
 		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			c := tc.args.w.client()
-			if name == "ListError" {
-				c.MockList = test.NewMockListFn(errBoom)
-			}
-			opts := []ReconcilerOption{}
-			if tc.args.planner != nil {
-				opts = append(opts, WithPlanner(tc.args.planner))
-			}
-			r := NewReconciler(c, opts...)
+			r := NewReconciler(tc.args.w.client(), WithPlanner(tc.args.planner))
 			got, err := r.Reconcile(t.Context(), reconcile.Request{})
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nReconcile(...): -want error, +got error:\n%s", tc.reason, diff)
@@ -391,21 +546,20 @@ func TestReconcile(t *testing.T) {
 			if diff := cmp.Diff(tc.want.r, got); diff != "" {
 				t.Errorf("\n%s\nReconcile(...): -want, +got:\n%s", tc.reason, diff)
 			}
-			var created, deleted []string
-			for _, o := range tc.args.w.created {
-				created = append(created, o.GetName())
-			}
-			for _, o := range tc.args.w.deleted {
-				deleted = append(deleted, o.GetName())
-			}
-			if diff := cmp.Diff(tc.want.created, created, cmpopts.EquateEmpty()); diff != "" {
+			if diff := cmp.Diff(tc.want.created, tc.args.w.created, cmpopts.EquateEmpty(), ignoreTimes); diff != "" {
 				t.Errorf("\n%s\nReconcile(...): -want created, +got created:\n%s", tc.reason, diff)
 			}
-			if diff := cmp.Diff(tc.want.deleted, deleted, cmpopts.EquateEmpty()); diff != "" {
+			if diff := cmp.Diff(tc.want.deleted, tc.args.w.deleted, cmpopts.EquateEmpty(), ignoreTimes); diff != "" {
 				t.Errorf("\n%s\nReconcile(...): -want deleted, +got deleted:\n%s", tc.reason, diff)
 			}
 			if diff := cmp.Diff(tc.want.preconditions, tc.args.w.preconditions, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nReconcile(...): -want delete preconditions, +got delete preconditions:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.updated, tc.args.w.updated, cmpopts.EquateEmpty(), ignoreTimes); diff != "" {
+				t.Errorf("\n%s\nReconcile(...): -want updated, +got updated:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.status, tc.args.w.status, cmpopts.EquateEmpty(), ignoreTimes); diff != "" {
+				t.Errorf("\n%s\nReconcile(...): -want status, +got status:\n%s", tc.reason, diff)
 			}
 		})
 	}

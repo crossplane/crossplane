@@ -43,6 +43,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
@@ -167,20 +168,29 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 	}
 
+	// A step that fails is the package manager's failure, so we report it
+	// on the Lock, with an event on the object it failed on. The Lock's
+	// Synced condition says it failed until a reconcile succeeds. We don't
+	// report a conflict, which a later reconcile resolves.
+	fail := func(o client.Object, reason event.Reason, err error) error {
+		r.record.Event(o, event.Warning(reason, err))
+		if !kerrors.IsConflict(err) {
+			lock.SetConditions(xpv2.ReconcileError(err))
+			_ = r.client.Status().Update(ctx, lock, client.FieldOwner(FieldOwner))
+		}
+		return err
+	}
+
 	cp, err := Observe(ctx, r.client)
 	if err != nil {
-		err = errors.Wrap(err, "cannot observe packages")
-		r.record.Event(lock, event.Warning(reasonObserve, err))
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(lock, reasonObserve, errors.Wrap(err, "cannot observe packages"))
 	}
 
 	// A user who edits the spec.package of a package the package manager
 	// installed takes it over. Planning treats it as a root from then on.
 	for _, p := range Release(cp) {
 		if err := r.client.Update(ctx, p, client.FieldOwner(FieldOwner)); err != nil {
-			err = errors.Wrapf(err, "cannot make %s %s user-installed", KindOf(p), p.GetName())
-			r.record.Event(p, event.Warning(reasonInstall, err))
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(p, reasonInstall, errors.Wrapf(err, "cannot make %s %s user-installed", KindOf(p), p.GetName()))
 		}
 		log.Debug("Package is user-installed now that its spec.package changed", "kind", KindOf(p), "name", p.GetName())
 		r.record.Event(p, event.Normal(reasonInstall, "Package is user-installed now that its spec.package changed"))
@@ -244,9 +254,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		for _, lr := range del {
 			err := r.client.Delete(ctx, &lr, client.Preconditions{UID: new(lr.GetUID()), ResourceVersion: new(lr.GetResourceVersion())})
 			if resource.IgnoreNotFound(err) != nil {
-				err = errors.Wrapf(err, "cannot delete superseded LockRevision %s", lr.GetName())
-				r.record.Event(lock, event.Warning(reasonPlan, err))
-				return reconcile.Result{}, err
+				return reconcile.Result{}, fail(lock, reasonPlan, errors.Wrapf(err, "cannot delete superseded LockRevision %s", lr.GetName()))
 			}
 			log.Debug("Deleted superseded LockRevision", "name", lr.GetName())
 			cp.LockRevisions = slices.DeleteFunc(cp.LockRevisions, func(o v1alpha1.LockRevision) bool { return o.GetName() == lr.GetName() })
@@ -261,35 +269,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	cp.LockRevisions = append(cp.LockRevisions, planned...)
 	missing, err := MissingPackages(cp)
 	if err != nil {
-		r.record.Event(lock, event.Warning(reasonInstall, err))
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(lock, reasonInstall, err)
 	}
 	for _, p := range missing {
 		if err := r.client.Create(ctx, p, client.FieldOwner(FieldOwner)); err != nil {
-			err = errors.Wrapf(err, "cannot create %s %s", KindOf(p), p.GetName())
-			r.record.Event(lock, event.Warning(reasonInstall, err))
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(lock, reasonInstall, errors.Wrapf(err, "cannot create %s %s", KindOf(p), p.GetName()))
 		}
 		cp.Packages = append(cp.Packages, p)
 	}
 	revs, err := MissingRevisions(cp)
 	if err != nil {
-		r.record.Event(lock, event.Warning(reasonInstall, err))
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(lock, reasonInstall, err)
 	}
 	for _, rev := range revs {
 		if err := r.client.Create(ctx, rev, client.FieldOwner(FieldOwner)); err != nil {
-			err = errors.Wrapf(err, "cannot create revision %s", rev.GetName())
-			r.record.Event(lock, event.Warning(reasonInstall, err))
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(lock, reasonInstall, errors.Wrapf(err, "cannot create revision %s", rev.GetName()))
 		}
 		cp.Revisions = append(cp.Revisions, rev)
 	}
 	for _, lr := range planned {
 		if err := r.client.Create(ctx, &lr, client.FieldOwner(FieldOwner)); err != nil {
-			err = errors.Wrapf(err, "cannot create LockRevision %s", lr.GetName())
-			r.record.Event(lock, event.Warning(reasonPlan, err))
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(lock, reasonPlan, errors.Wrapf(err, "cannot create LockRevision %s", lr.GetName()))
 		}
 		log.Debug("Planned LockRevision", "name", lr.GetName(), "revision", lr.Spec.Revision, "desiredState", lr.Spec.DesiredState)
 		r.record.Event(&lr, event.Normal(reasonPlan, fmt.Sprintf("Planned LockRevision %d", lr.Spec.Revision)))
@@ -299,9 +299,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// active LockRevision installs.
 	for _, p := range Upgrade(cp) {
 		if err := r.client.Update(ctx, p, client.FieldOwner(FieldOwner)); err != nil {
-			err = errors.Wrapf(err, "cannot update %s %s", KindOf(p), p.GetName())
-			r.record.Event(p, event.Warning(reasonInstall, err))
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(p, reasonInstall, errors.Wrapf(err, "cannot update %s %s", KindOf(p), p.GetName()))
 		}
 	}
 
@@ -312,9 +310,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			continue
 		}
 		if err := r.client.Status().Update(ctx, p, client.FieldOwner(FieldOwner)); resource.IgnoreNotFound(err) != nil {
-			err = errors.Wrapf(err, "cannot update the status of %s %s", KindOf(p), p.GetName())
-			r.record.Event(p, event.Warning(reasonStatus, err))
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(p, reasonStatus, errors.Wrapf(err, "cannot update the status of %s %s", KindOf(p), p.GetName()))
 		}
 	}
 
@@ -324,36 +320,35 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if !jsonEqual(lock.Packages, want) {
 		lock.Packages = want
 		if err := r.client.Update(ctx, lock, client.FieldOwner(FieldOwner)); err != nil {
-			err = errors.Wrap(err, "cannot update Lock")
-			r.record.Event(lock, event.Warning(reasonLock, err))
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(lock, reasonLock, errors.Wrap(err, "cannot update Lock"))
 		}
 	}
+
+	// The Lock reports whether planning holds back a change, except on an
+	// empty Lock, like the Lock controller. It no longer reports that a step
+	// failed. It reports Synced only while one fails, so its conditions are
+	// those today's tools expect while all is well.
+	before := lock.Status.DeepCopy()
+	lock.Status.Conditions = slices.DeleteFunc(lock.Status.Conditions, func(c xpv2.Condition) bool { return c.Type == xpv2.TypeSynced })
 	c := Resolved(holds)
-	// Like the Lock controller, don't report resolving an empty Lock.
-	empty := len(want) == 0 && len(holds) == 0 && lock.GetCondition(c.Type).Status == corev1.ConditionUnknown
-	if !lock.GetCondition(c.Type).Equal(c) && !empty {
+	if len(want) > 0 || len(holds) > 0 || lock.GetCondition(c.Type).Status != corev1.ConditionUnknown {
 		lock.SetConditions(c)
+	}
+	if !reflect.DeepEqual(before, &lock.Status) {
 		if err := r.client.Status().Update(ctx, lock, client.FieldOwner(FieldOwner)); err != nil {
-			err = errors.Wrap(err, "cannot update Lock status")
-			r.record.Event(lock, event.Warning(reasonLock, err))
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(lock, reasonLock, errors.Wrap(err, "cannot update Lock status"))
 		}
 	}
 
 	unneeded, revs := Garbage(cp, holding)
 	for _, lr := range unneeded {
 		if err := r.client.Delete(ctx, &lr); resource.IgnoreNotFound(err) != nil {
-			err = errors.Wrapf(err, "cannot delete LockRevision %s", lr.GetName())
-			r.record.Event(lock, event.Warning(reasonCollect, err))
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(lock, reasonCollect, errors.Wrapf(err, "cannot delete LockRevision %s", lr.GetName()))
 		}
 	}
 	for _, rev := range revs {
 		if err := r.client.Delete(ctx, rev); resource.IgnoreNotFound(err) != nil {
-			err = errors.Wrapf(err, "cannot delete revision %s", rev.GetName())
-			r.record.Event(lock, event.Warning(reasonCollect, err))
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(lock, reasonCollect, errors.Wrapf(err, "cannot delete revision %s", rev.GetName()))
 		}
 	}
 

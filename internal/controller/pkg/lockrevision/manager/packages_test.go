@@ -237,15 +237,6 @@ func TestMissingRevisions(t *testing.T) {
 	nop040Custom := provider("provider-nop", nop+":v0.4.0", withRuntimeConfig("custom"))
 	pinned := provider("provider-nop", nop+":v0.4.0@"+dNop040)
 
-	revision := func(owner v1.Package, l v1alpha1.LockedPackage, ref string, n int64, rc string) *v1.ProviderRevision {
-		r := providerRevision(owner, l.Revision, ref, n, withDigest(l.Digest))
-		r.Spec.PackagePullPolicy = new(corev1.PullIfNotPresent)
-		r.Spec.IgnoreCrossplaneConstraints = new(false)
-		r.Spec.SkipDependencyResolution = new(false)
-		r.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: rc}
-		return r
-	}
-
 	cases := map[string]struct {
 		reason string
 		args   args
@@ -258,7 +249,7 @@ func TestMissingRevisions(t *testing.T) {
 				Revisions:     []v1.PackageRevision{providerRevision(nop040, rNop030, nop+":v0.3.0", 3, activeRev())},
 				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed()), lockRevision(2, withBase("lock-1"), withPackages(lNop040))},
 			}},
-			want: want{revs: []v1.PackageRevision{revision(nop040, lNop040, nop+":v0.4.0", 4, "default")}},
+			want: want{revs: []v1.PackageRevision{newRevision(nop040, lNop040, nop+":v0.4.0", 4, "default")}},
 		},
 		"SettingsFromLockRevision": {
 			reason: "A revision has the settings its LockRevision records, which its name hashes, though its package's spec has since changed them.",
@@ -266,7 +257,7 @@ func TestMissingRevisions(t *testing.T) {
 				Packages:      []v1.Package{nop040},
 				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNopCustom040), committed())},
 			}},
-			want: want{revs: []v1.PackageRevision{revision(nop040, lNopCustom040, nop+":v0.4.0", 1, "custom")}},
+			want: want{revs: []v1.PackageRevision{newRevision(nop040, lNopCustom040, nop+":v0.4.0", 1, "custom")}},
 		},
 		"KeepsPinnedDigest": {
 			reason: "A revision keeps the package reference its package's spec names, digest and all.",
@@ -274,7 +265,7 @@ func TestMissingRevisions(t *testing.T) {
 				Packages:      []v1.Package{pinned},
 				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop040), committed())},
 			}},
-			want: want{revs: []v1.PackageRevision{revision(pinned, lNop040, nop+":v0.4.0@"+dNop040, 1, "default")}},
+			want: want{revs: []v1.PackageRevision{newRevision(pinned, lNop040, nop+":v0.4.0@"+dNop040, 1, "default")}},
 		},
 		"OtherVersion": {
 			reason: "A revision for a version its package's spec doesn't name has a reference without a digest.",
@@ -282,7 +273,7 @@ func TestMissingRevisions(t *testing.T) {
 				Packages:      []v1.Package{nop030},
 				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop040), committed())},
 			}},
-			want: want{revs: []v1.PackageRevision{revision(nop030, lNop040, nop+":v0.4.0", 1, "default")}},
+			want: want{revs: []v1.PackageRevision{newRevision(nop030, lNop040, nop+":v0.4.0", 1, "default")}},
 		},
 		"Exists": {
 			reason: "A revision that exists isn't created again.",
