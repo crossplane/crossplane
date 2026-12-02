@@ -474,12 +474,13 @@ Each runtime Deployment runs the digest the LockRevision pins, at the location
 an ImageConfig rewrites it to, so a pod that restarts after a tag moves runs the
 same package. The revision and runtime controllers read that digest from the
 LockRevisions that lock a revision, whose packages can't change, so updating a
-revision can't change what it runs. A provider's Service and TLS Secrets belong
-to the Provider rather than a revision, and the controller points the Service at
-the revision that serves. Each revision that runs with a ServiceAccount a
-DeploymentRuntimeConfig names becomes one of its owners, without controlling
-it. A revision activation hasn't activated yet has
-`spec.desiredState: Inactive`.
+locked revision can't change what it runs. A revision no LockRevision locks
+runs only if its package reference pins a digest. A provider's Service and TLS
+Secrets belong to the Provider rather than a revision, and the controller points
+the Services the Provider controls at the revision that serves. Each revision
+that runs with a ServiceAccount a DeploymentRuntimeConfig names becomes one of
+its owners, without controlling it. A revision activation hasn't activated yet
+has `spec.desiredState: Inactive`.
 
 A provider that declares the new `SafeHandoff` capability uses leader election
 by default, with a lease name that's the same across versions. It stops writing
@@ -629,7 +630,7 @@ This table lists every API change:
 | API | Change |
 |---|---|
 | Provider, Configuration, and Function | No schema change. `Installed` is `False`, with a reason, while planning holds a change back or the change awaits approval. The `pkg.crossplane.io/installed-by` label and `pkg.crossplane.io/approve-breaking-changes` annotation are new. The package manager records the `spec.package` it set on a package it installed in the `pkg.crossplane.io/installed-package` annotation, to tell when a user edits it. The `pkg.crossplane.io/wait-for-empty-apis` finalizer delays deleting a provider or configuration. |
-| ProviderRevision, ConfigurationRevision, and FunctionRevision | No schema change. Only the package manager sets `spec.desiredState`. A package has two active revisions during a handoff. `revisionHistoryLimit` doesn't remove revisions a retained LockRevision references. The `pkg.crossplane.io/digest` annotation records the digest a revision installs. |
+| ProviderRevision, ConfigurationRevision, and FunctionRevision | No schema change. Only the package manager sets `spec.desiredState`. A package has two active revisions during a handoff. `revisionHistoryLimit` doesn't remove revisions a retained LockRevision references. The `pkg.crossplane.io/digest` annotation records the digest a revision installs. `RuntimeHealthy` has two new reasons: `Standby`, for a runtime that has started and waits to take over, and `Stopped`, for an inactive revision's runtime that has stopped. |
 | Lock | No schema change. A read-only mirror of the active LockRevision, in today's format. It reports `ResolutionFailed` while planning holds back any change. While a step of the package manager fails, including adoption, a `Synced` condition is `False` with the error; otherwise it has no `Synced` condition, as today. Deprecated. |
 | LockRevision | New, `pkg.crossplane.io/v1alpha1`, cluster scoped. See below. |
 | Package metadata | No schema change. New provider capability, `SafeHandoff`. |
