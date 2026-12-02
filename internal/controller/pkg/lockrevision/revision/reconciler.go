@@ -78,8 +78,9 @@ const (
 
 // Event reasons.
 const (
-	reasonFetch  event.Reason = "FetchPackage"
-	reasonHealth event.Reason = "CheckHealth"
+	reasonResolve event.Reason = "ResolvePackage"
+	reasonFetch   event.Reason = "FetchPackage"
+	reasonHealth  event.Reason = "CheckHealth"
 )
 
 // A Fetcher fetches packages.
@@ -189,7 +190,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if err := r.client.List(ctx, lrs); err != nil {
 		err = errors.Wrap(err, "cannot list LockRevisions")
 		status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning(reasonFetch, err))
+		r.record.Event(rev, event.Warning(reasonResolve, err))
 		_ = ApplyStatus(ctx, r.client, rev)
 		return reconcile.Result{}, err
 	}
@@ -207,7 +208,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	source, version, err := plan.ParseRef(spec.Package)
 	if err != nil {
 		status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning(reasonFetch, err))
+		r.record.Event(rev, event.Warning(reasonResolve, err))
 		_ = ApplyStatus(ctx, r.client, rev)
 		return reconcile.Result{}, err
 	}
@@ -227,11 +228,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	labels, annotations := maps.Clone(rev.GetLabels()), maps.Clone(rev.GetAnnotations())
 	meta.AddLabels(rev, pkg.Meta.GetLabels())
 	add := maps.Clone(pkg.Meta.GetAnnotations())
-	// Package metadata can't change the digest planning pinned.
+	// The package manager annotates a revision with the digest it pinned,
+	// which adopting packages and finding stray revisions read. Package
+	// metadata can't change it.
 	delete(add, v1alpha1.AnnotationDigest)
 	meta.AddAnnotations(rev, add)
 	if !maps.Equal(labels, rev.GetLabels()) || !maps.Equal(annotations, rev.GetAnnotations()) {
-		return reconcile.Result{}, errors.Wrap(r.client.Update(ctx, rev), "cannot add the package's labels and annotations to its revision")
+		if err := r.client.Update(ctx, rev); err != nil {
+			if kerrors.IsConflict(err) {
+				return reconcile.Result{}, err
+			}
+			err = errors.Wrap(err, "cannot add the package's labels and annotations to its revision")
+			r.record.Event(rev, event.Warning(reasonFetch, err))
+			return reconcile.Result{}, err
+		}
+		return reconcile.Result{}, nil
 	}
 
 	// The runtime controller uses the runtime config an ImageConfig
@@ -244,7 +255,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		if err != nil {
 			err = errors.Wrapf(err, "cannot look up the runtime ImageConfig for %s", resolved)
 			status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
-			r.record.Event(rev, event.Warning(reasonFetch, err))
+			r.record.Event(rev, event.Warning(reasonResolve, err))
 			_ = ApplyStatus(ctx, r.client, rev)
 			return reconcile.Result{}, err
 		}
@@ -283,6 +294,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, err
 		}
 		if len(missing) > 0 {
+			log.Debug("Waiting for the objects the package installs", "missing", missing)
 			status.MarkConditions(v1.RevisionUnhealthy().WithMessage(strings.Join(missing, "; ")))
 			if err := ApplyStatus(ctx, r.client, rev); err != nil {
 				return reconcile.Result{}, err

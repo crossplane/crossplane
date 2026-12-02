@@ -332,8 +332,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+							Name: "rev-1",
 						},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 							Package: "NOT A REFERENCE",
@@ -364,8 +363,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+							Name: "rev-1",
 						},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
@@ -446,8 +444,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+							Name: "rev-1",
 						},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
@@ -468,9 +465,8 @@ func TestReconcile(t *testing.T) {
 				updated: []client.Object{
 					&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Labels:      map[string]string{"pkg.crossplane.io/provider-family": "family-a"},
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+							Name:   "rev-1",
+							Labels: map[string]string{"pkg.crossplane.io/provider-family": "family-a"},
 						},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
@@ -487,9 +483,8 @@ func TestReconcile(t *testing.T) {
 					MockGet: NewMockGetObjectsFn(
 						&v1.ProviderRevision{
 							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								Labels:      map[string]string{"pkg.crossplane.io/provider-family": "family-a"},
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+								Name:   "rev-1",
+								Labels: map[string]string{"pkg.crossplane.io/provider-family": "family-a"},
 							},
 							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 								DesiredState:       v1.PackageRevisionActive,
@@ -645,8 +640,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+							Name: "rev-1",
 						},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
@@ -688,8 +682,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+							Name: "rev-1",
 						},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 							Package: "xpkg.example.io/org/provider-a:v1.0.0",
@@ -732,8 +725,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+							Name: "rev-1",
 						},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 							Package:                     "xpkg.example.io/org/provider-a:v1.0.0",
@@ -774,8 +766,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: NewMockGetObjectsFn(&v1.ProviderRevision{
 						ObjectMeta: metav1.ObjectMeta{
-							Name:        "rev-1",
-							Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+							Name: "rev-1",
 						},
 						Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 							DesiredState: v1.PackageRevisionInactive,
@@ -819,8 +810,7 @@ func TestReconcile(t *testing.T) {
 					MockGet: NewMockGetObjectsFn(
 						&v1.ProviderRevision{
 							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+								Name: "rev-1",
 							},
 							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 								DesiredState: v1.PackageRevisionActive,
@@ -935,8 +925,7 @@ func TestReconcile(t *testing.T) {
 					MockGet: NewMockGetObjectsFn(
 						&v1.ConfigurationRevision{
 							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+								Name: "rev-1",
 							},
 							Spec: v1.PackageRevisionSpec{
 								DesiredState: v1.PackageRevisionActive,
@@ -986,8 +975,7 @@ func TestReconcile(t *testing.T) {
 					MockGet: NewMockGetObjectsFn(
 						&v1.ConfigurationRevision{
 							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+								Name: "rev-1",
 							},
 							Spec: v1.PackageRevisionSpec{
 								DesiredState: v1.PackageRevisionActive,
@@ -1053,8 +1041,7 @@ func TestReconcile(t *testing.T) {
 						}
 						return NewMockGetObjectsFn(&v1.ProviderRevision{
 							ObjectMeta: metav1.ObjectMeta{
-								Name:        "rev-1",
-								Annotations: map[string]string{v1alpha1.AnnotationDigest: digest},
+								Name: "rev-1",
 							},
 							Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{
 								DesiredState: v1.PackageRevisionActive,
