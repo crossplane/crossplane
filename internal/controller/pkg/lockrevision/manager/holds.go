@@ -18,7 +18,6 @@ package manager
 
 import (
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
@@ -191,10 +190,6 @@ func (r *IntervalRefresher) Refresh(k plan.Key) bool {
 // created after the LockRevision isn't the package it failed to change, but
 // another with the same name, for example one someone deleted and created
 // again.
-//
-// A failed LockRevision that holds back none of those changes holds back the
-// packages the package manager installed for it instead, so that every failed
-// LockRevision holds something back, and the Lock reports it.
 func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]plan.Hold, map[string]bool) {
 	installed := history.Packages(history.Active(all))
 	created := map[plan.Key]metav1.Time{}
@@ -208,7 +203,6 @@ func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]p
 			continue
 		}
 		locked := history.Packages(&lr)
-		var changes, installedFor []plan.Key
 		for _, p := range Plannable(pkgs) {
 			if p.Frozen {
 				// Planning never changes a paused package, so there's
@@ -223,23 +217,17 @@ func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]p
 				continue
 			}
 			a, ok := installed[p.Key()]
-			switch {
-			case ok && plan.Installs(a, p):
-			case !ok && p.InstalledBy != v1alpha1.InstalledByUser:
-				installedFor = append(installedFor, p.Key())
-			case introduced(&lr, p.Key()):
-				changes = append(changes, p.Key())
-			}
-		}
-		if len(changes) == 0 {
-			changes = installedFor
-		}
-		for _, k := range changes {
-			holding[lr.GetName()] = true
-			if _, ok := holds[k]; ok {
+			if ok && plan.Installs(a, p) || !ok && p.InstalledBy != v1alpha1.InstalledByUser {
 				continue
 			}
-			holds[k] = plan.Hold{
+			if !introduced(&lr, p.Key()) {
+				continue
+			}
+			holding[lr.GetName()] = true
+			if _, ok := holds[p.Key()]; ok {
+				continue
+			}
+			holds[p.Key()] = plan.Hold{
 				Reason:  plan.HoldActivationFailed,
 				Message: fmt.Sprintf("LockRevision %s failed: %s", lr.GetName(), lr.GetCondition(v1alpha1.TypeActive).Message),
 			}
@@ -251,17 +239,23 @@ func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]p
 // introduced returns true if a failed LockRevision's change to a package
 // introduced a package that failed: the package depends on one, or is one.
 func introduced(lr *v1alpha1.LockRevision, k plan.Key) bool {
+	pkgs := history.Packages(lr)
 	failed := map[plan.Key]bool{}
 	for _, f := range lr.Status.Failures {
-		failed[plan.Key{Kind: f.Kind, Name: f.Name}] = true
+		k := plan.Key{Kind: f.Kind, Name: f.Name}
+		if _, ok := pkgs[k]; !ok {
+			// A failure we can't pin on a package the LockRevision
+			// locks, like a deadline, implicates every change.
+			// Otherwise nothing might hold its changes back, and
+			// planning would make the same LockRevision again.
+			return true
+		}
+		failed[k] = true
 	}
-	// A failure we can't pin on a package, like a deadline, implicates
-	// every change.
-	if len(failed) == 0 || slices.ContainsFunc(lr.Status.Failures, func(f v1alpha1.PackageFailure) bool { return f.Kind == v1alpha1.LockRevisionKind }) {
+	if len(failed) == 0 {
 		return true
 	}
 
-	pkgs := history.Packages(lr)
 	seen := map[plan.Key]bool{}
 	var reaches func(k plan.Key) bool
 	reaches = func(k plan.Key) bool {

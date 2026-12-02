@@ -65,8 +65,8 @@ func TestLockRevisions(t *testing.T) {
 				p:             plan.Plan{Packages: []v1alpha1.LockedPackage{lNop030}},
 			},
 		},
-		"FailedBefore": {
-			reason: "A plan never makes a LockRevision that failed on the same base again, because it would fail the same way, over and over.",
+		"RetriesWhatFailed": {
+			reason: "A plan that wants what a failed LockRevision locked gets a new LockRevision. Planning only plans it again once nothing holds it back, for example because someone created the package again.",
 			args: args{
 				lockRevisions: []v1alpha1.LockRevision{
 					lockRevision(1, withPackages(lNop030), committed()),
@@ -74,6 +74,7 @@ func TestLockRevisions(t *testing.T) {
 				},
 				p: plan.Plan{Packages: []v1alpha1.LockedPackage{lNop040}, Changes: []v1alpha1.PackageChange{nopChange}},
 			},
+			want: want{create: []v1alpha1.LockRevision{lockRevision(3, withBase("lock-1"), withPackages(lNop040), withChanges(nopChange))}},
 		},
 		"First": {
 			reason: "The first LockRevision builds on nothing.",

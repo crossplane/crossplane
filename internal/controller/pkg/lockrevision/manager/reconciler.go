@@ -390,10 +390,6 @@ func Earlier(all []v1alpha1.LockRevision) [][]v1alpha1.LockedPackage {
 // second, it stays, approval and all. A new second LockRevision keeps the
 // approval of one that hasn't started, as long as the changes that need
 // approval are the same.
-//
-// A plan never makes a LockRevision that failed again. Activating it on the
-// same base would fail the same way. Its changes wait until something
-// changes, or until a user deletes the failed LockRevision.
 func LockRevisions(all []v1alpha1.LockRevision, p plan.Plan) (create, del []v1alpha1.LockRevision) {
 	active := history.Active(all)
 	base := ""
@@ -407,12 +403,6 @@ func LockRevisions(all []v1alpha1.LockRevision, p plan.Plan) (create, del []v1al
 		}
 	}
 	rev := history.MaxRevision(all)
-
-	for _, lr := range all {
-		if history.IsFailed(&lr) && !meta.WasDeleted(&lr) && lr.Spec.Base == base && JSONEqual(lr.Spec.Packages, p.Packages) {
-			return nil, nil
-		}
-	}
 
 	if !JSONEqual(p.Packages, installed(active)) {
 		rev++

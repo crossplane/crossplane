@@ -165,17 +165,17 @@ func TestFailedHolds(t *testing.T) {
 				holding: map[string]bool{"lock-2": true},
 			},
 		},
-		"OnlyPackageManagerChanges": {
-			reason: "A failed LockRevision whose only change is a package the package manager installed, which no root's change introduced, holds that package back, so it doesn't hold nothing.",
+		"FailureOutsideTheLockRevision": {
+			reason: "A failure of a package the LockRevision doesn't lock, like one it replaced, can't be pinned on a change, so it holds back every change. Otherwise planning would make the same LockRevision again.",
 			args: args{
 				lockRevisions: []v1alpha1.LockRevision{
-					lockRevision(1, withPackages(lPlatform100), committed()),
-					lockRevision(2, withBase("lock-1"), withPackages(lPlatform100, lCCNop030), failed("Provider crossplane-contrib-provider-nop: crashloop"), withFailures(ccNopFailed)),
+					lockRevision(1, withPackages(lNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lNop040), failed("Provider upbound-provider-nop: crashloop"), withFailures(v1alpha1.PackageFailure{Kind: plan.KindProvider, Name: "upbound-provider-nop", Message: "crashloop"})),
 				},
-				pkgs: []v1.Package{pkgPlatform(platform + ":v1.0.0"), pkgCCNop(nop + ":v0.3.0")},
+				pkgs: []v1.Package{pkgNop(nop + ":v0.4.0")},
 			},
 			want: want{
-				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindProvider, Name: ccNop}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider crossplane-contrib-provider-nop: crashloop"}},
+				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindProvider, Name: "provider-nop"}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider upbound-provider-nop: crashloop"}},
 				holding: map[string]bool{"lock-2": true},
 			},
 		},
