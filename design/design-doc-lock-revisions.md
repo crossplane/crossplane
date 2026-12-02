@@ -517,13 +517,12 @@ If a changed runtime isn't ready by a deadline, ten minutes unless
 LockRevision. It restores the old runtimes and their controller references, but
 leaves schemas where they are. It then holds back the changes that introduced
 the failing packages, and plans the rest again. Those are changes to roots, and
-edits to the settings of packages the package manager installed. A failed
-LockRevision that made neither holds back the packages the package manager
-installed for it, and planning never makes a LockRevision that failed on the
-same base again. Planning retries a held back change once its package's spec
-changes, once a user deletes the package and creates it again, or once a user
-deletes the failed LockRevision. Deleting a LockRevision that's activating
-aborts it, and so does deleting a root it changes.
+edits to the settings of packages the package manager installed. A failure the
+controller can't pin on a package the LockRevision locks holds back every change
+it made. Planning retries a held back change once its package's spec changes,
+once a user deletes the package and creates it again, or once a user deletes
+the failed LockRevision. Deleting a LockRevision that's activating aborts it,
+and so does deleting a root it changes.
 
 A LockRevision with approved breaking schema changes, one whose expanded
 schemas add fields, one that has started applying compositions, or one that
@@ -542,7 +541,11 @@ the changes that don't, so the others don't wait. The package manager creates it
 with `spec.desiredState: Inactive`, and a user approves it by setting
 `spec.desiredState: Active`. If a newer change supersedes it before activation,
 the new LockRevision keeps the approval as long as its changes that need
-approval are the same.
+approval are the same. The package manager plans the changes again each time it
+plans, so a new LockRevision replaces one awaiting approval whenever the plan
+changes. That includes when a registry briefly can't serve a package it
+changes, which holds the change back until the registry can, and when a
+dependency it installs releases a newer version.
 
 A user can approve breaking changes in advance, such as from Git, by annotating
 a root with `pkg.crossplane.io/approve-breaking-changes`, set to the version or
@@ -689,14 +692,15 @@ manager would derive for it, and another active package depends on it. Users
 can remove the label from any package it gets wrong. Where the cluster already
 has two copies of a provider, adoption locks the copy that controls the CRDs,
 and the other copy reports a conflict. Adoption links each dependency to the
-locked package from its repository that satisfies it. It leaves a dependency
-nothing locked satisfies unresolved, and planning resolves it once the package
-that declares it changes. Until a root changes, the package manager leaves
-packages as they are, though each runtime restarts once to run its pinned
-digest. Each time Crossplane starts with the flag on, the package manager also
-locks any revision the existing controllers activated while the flag was off.
-It doesn't plan until it has locked what the control plane runs. While it
-can't, the Lock's `Synced` condition says why.
+locked package that satisfies it, as planning would: the package from the
+dependency's repository, or, if there's none, one that defines every API the
+dependency does. It leaves a dependency nothing locked satisfies unresolved, and
+planning resolves it once the package that declares it changes. Until a root
+changes, the package manager leaves packages as they are, though each runtime
+restarts once to run its pinned digest. Each time Crossplane starts with the
+flag on, the package manager also locks any revision the existing controllers
+activated while the flag was off. It doesn't plan until it has locked what the
+control plane runs. While it can't, the Lock's `Synced` condition says why.
 
 Turning the flag off returns control to the existing controllers, which find the
 Lock they expect. Their revision names differ, so they replace each revision
