@@ -27,7 +27,6 @@ package adoption
 import (
 	"cmp"
 	"context"
-	"math"
 	"slices"
 	"time"
 
@@ -37,7 +36,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -54,10 +52,6 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/manager"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
-
-// timeout bounds each attempt to adopt. Adopting fetches every package the
-// control plane runs.
-const timeout = 5 * time.Minute
 
 // Event reasons.
 const (
@@ -202,7 +196,12 @@ func overlaps(a, b []string) bool {
 type Adopter struct {
 	client   client.Client
 	registry plan.Registry
-	backoff  wait.Backoff
+
+	// Adopt waits minDelay after its first failed attempt, doubling up to
+	// maxDelay, and gives each attempt timeout to finish.
+	minDelay time.Duration
+	maxDelay time.Duration
+	timeout  time.Duration
 
 	log    logging.Logger
 	record event.Recorder
@@ -221,18 +220,28 @@ func WithRecorder(r event.Recorder) Option {
 	return func(a *Adopter) { a.record = r }
 }
 
-// WithBackoff sets how long the Adopter waits between attempts to adopt.
-func WithBackoff(b wait.Backoff) Option {
-	return func(a *Adopter) { a.backoff = b }
+// WithBackoff sets how long the Adopter waits between attempts to adopt. It
+// waits minDelay after the first attempt, doubling up to maxDelay.
+func WithBackoff(minDelay, maxDelay time.Duration) Option {
+	return func(a *Adopter) { a.minDelay, a.maxDelay = minDelay, maxDelay }
+}
+
+// WithAttemptTimeout sets how long each attempt to adopt may take.
+func WithAttemptTimeout(d time.Duration) Option {
+	return func(a *Adopter) { a.timeout = d }
 }
 
 // NewAdopter returns an Adopter that fetches packages from the supplied
-// registry. By default it retries after a second, doubling up to a minute.
+// registry. By default it retries after a second, doubling up to a minute,
+// and gives each attempt five minutes, because adopting fetches every package
+// the control plane runs.
 func NewAdopter(c client.Client, r plan.Registry, opts ...Option) *Adopter {
 	a := &Adopter{
 		client:   c,
 		registry: r,
-		backoff:  wait.Backoff{Duration: time.Second, Factor: 2, Steps: math.MaxInt32, Cap: time.Minute},
+		minDelay: time.Second,
+		maxDelay: time.Minute,
+		timeout:  5 * time.Minute,
 		log:      logging.NewNopLogger(),
 		record:   event.NewNopRecorder(),
 	}
@@ -243,31 +252,40 @@ func NewAdopter(c client.Client, r plan.Registry, opts ...Option) *Adopter {
 }
 
 // Adopt the packages a control plane runs without LockRevisions. It retries
-// until it succeeds, backing off, because planning from a control plane it
-// hasn't adopted would plan every package as new. Each
-// attempt has its own deadline, so a fetch that hangs can't stall it. While it
-// can't adopt, the Lock's Synced condition says why. The package manager
-// clears it once it reconciles.
+// until it succeeds or its context ends, because planning from a control plane
+// it hasn't adopted would plan every package as new. Each attempt has its own
+// deadline, so a fetch that hangs can't stall it. While it can't adopt, the
+// Lock's Synced condition says why. The package manager clears it once it
+// reconciles.
 func (a *Adopter) Adopt(ctx context.Context) error {
-	return wait.ExponentialBackoffWithContext(ctx, a.backoff, func(ctx context.Context) (bool, error) {
-		actx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
+	delay := a.minDelay
+	for {
+		actx, cancel := context.WithTimeout(ctx, a.timeout)
 		err := a.AdoptOnce(actx)
+		cancel()
 		if err == nil {
-			return true, nil
+			return nil
 		}
-		err = errors.Wrap(err, "cannot adopt the packages the control plane runs, so the package manager can't plan")
-		a.log.Info("Cannot adopt packages", "error", err)
-		lock := &v1beta1.Lock{}
-		if err := a.client.Get(ctx, types.NamespacedName{Name: manager.LockName}, lock); err != nil {
-			// There's no Lock to report on. We retry anyway.
-			return false, nil
+		a.report(ctx, errors.Wrap(err, "cannot adopt the packages the control plane runs, so the package manager can't plan"))
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
 		}
-		a.record.Event(lock, event.Warning(reasonAdopt, err))
-		lock.SetConditions(xpv2.ReconcileError(err))
-		_ = a.client.Status().Update(ctx, lock, client.FieldOwner(manager.FieldOwner))
-		return false, nil
-	})
+		delay = min(2*delay, a.maxDelay)
+	}
+}
+
+// report why the Adopter can't adopt, on the Lock if it exists.
+func (a *Adopter) report(ctx context.Context, err error) {
+	a.log.Info("Cannot adopt packages", "error", err)
+	lock := &v1beta1.Lock{}
+	if a.client.Get(ctx, types.NamespacedName{Name: manager.LockName}, lock) != nil {
+		return
+	}
+	a.record.Event(lock, event.Warning(reasonAdopt, err))
+	lock.SetConditions(xpv2.ReconcileError(err))
+	_ = a.client.Status().Update(ctx, lock, client.FieldOwner(manager.FieldOwner))
 }
 
 // AdoptOnce tries to adopt the packages a control plane runs without

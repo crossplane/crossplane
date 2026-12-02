@@ -19,8 +19,10 @@ package adoption
 import (
 	"context"
 	"maps"
+	"math"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -28,7 +30,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -343,9 +344,13 @@ func (w *world) client() *test.MockClient {
 			}
 			return nil
 		},
-		MockCreate: func(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+		MockCreate: func(ctx context.Context, obj client.Object, _ ...client.CreateOption) error {
 			if w.createErr != nil {
 				return w.createErr
+			}
+			// Like a real client, it can't write once its context ends.
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			w.created = append(w.created, obj.DeepCopyObject().(client.Object))
 			return nil
@@ -554,29 +559,122 @@ func TestAdoptOnce(t *testing.T) {
 	}
 }
 
+// A hanging registry's first fetch hangs until its caller stops waiting.
+type hanging struct {
+	registry
+
+	hung bool
+}
+
+func (h *hanging) Get(ctx context.Context, ref string, secrets ...string) (plan.Contents, error) {
+	if !h.hung {
+		h.hung = true
+		<-ctx.Done()
+		return plan.Contents{}, ctx.Err()
+	}
+	return h.registry.Get(ctx, ref, secrets...)
+}
+
 func TestAdopt(t *testing.T) {
-	// The first attempt can't observe the control plane. The second can.
-	w := &world{listErr: errBoom}
-	c := w.client()
-	list := c.MockList
-	c.MockList = func(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
-		err := list(ctx, l, opts...)
-		w.listErr = nil
-		return err
+	type args struct {
+		// The first failures attempts can't observe the control plane.
+		failures int
+
+		// deadline is how long Adopt may take. It defaults to five
+		// seconds.
+		deadline time.Duration
+		reg      plan.Registry
+		opts     []Option
+	}
+	type want struct {
+		err     error
+		created []client.Object
+		status  []client.Object
 	}
 
-	err := NewAdopter(c, reg(), WithBackoff(wait.Backoff{Steps: 2})).Adopt(t.Context())
-	if diff := cmp.Diff(nil, err, cmpopts.EquateErrors()); diff != "" {
-		t.Errorf("\nAdopt retries until it can adopt.\nAdopt(...): -want error, +got error:\n%s", diff)
-	}
+	p := &v1.Provider{}
+	p.SetName("provider-nop")
+	p.SetUID("nop")
+	p.Spec.Package = nop + ":v0.2.1"
+	rev := &v1.ProviderRevision{}
+	rev.SetName("provider-nop-0123456789ab")
+	rev.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: v1.SchemeGroupVersion.String(), Kind: v1.ProviderKind, Name: "provider-nop", UID: "nop", Controller: new(true)}})
+	rev.SetAnnotations(map[string]string{v1alpha1.AnnotationDigest: dNop021})
+	rev.Spec.Package = nop + ":v0.2.1"
+	rev.Spec.DesiredState = v1.PackageRevisionActive
+	rev.Spec.Revision = 1
 
-	want := []client.Object{func() client.Object {
+	adopted := func(pkgs ...v1alpha1.LockedPackage) *v1alpha1.LockRevision {
+		lr := &v1alpha1.LockRevision{Spec: v1alpha1.LockRevisionSpec{Revision: 1, DesiredState: v1alpha1.LockRevisionActive, Origin: v1alpha1.LockRevisionAdopted, Packages: pkgs}}
+		lr.SetName("lock-1")
+		return lr
+	}
+	lNop := v1alpha1.LockedPackage{APIVersion: plan.APIVersion, Kind: plan.KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "provider-nop-0123456789ab", Settings: runtimeDefaults, APIs: nopAPIs}
+	cantAdopt := func(err error) client.Object {
 		l := &v1beta1.Lock{}
 		l.SetName("lock")
-		l.SetConditions(xpv2.ReconcileError(errors.Wrap(errors.Wrap(errors.Wrap(errBoom, "cannot list packages"), "cannot observe packages"), "cannot adopt the packages the control plane runs, so the package manager can't plan")))
+		l.SetConditions(xpv2.ReconcileError(errors.Wrap(err, "cannot adopt the packages the control plane runs, so the package manager can't plan")))
 		return l
-	}()}
-	if diff := cmp.Diff(want, w.status, cmpopts.IgnoreFields(xpv2.Condition{}, "LastTransitionTime")); diff != "" {
-		t.Errorf("\nWhile Adopt can't adopt, the Lock says why, because the package manager doesn't plan until it can.\nAdopt(...): -want Lock status, +got Lock status:\n%s", diff)
+	}
+	cantObserve := cantAdopt(errors.Wrap(errors.Wrap(errBoom, "cannot list packages"), "cannot observe packages"))
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"RetriesUntilAdopted": {
+			reason: "Adopt retries for as long as it can't adopt, however many attempts that takes, and says why on the Lock each time.",
+			args:   args{failures: 10, reg: reg(), opts: []Option{WithBackoff(time.Millisecond, 2*time.Millisecond)}},
+			want: want{
+				created: []client.Object{adopted(lNop)},
+				status:  slices.Repeat([]client.Object{cantObserve}, 10),
+			},
+		},
+		"StopsWhenContextEnds": {
+			reason: "Adopt stops retrying when its context ends.",
+			args:   args{failures: math.MaxInt, deadline: 10 * time.Millisecond, reg: reg(), opts: []Option{WithBackoff(time.Hour, time.Hour)}},
+			want:   want{err: cmpopts.AnyError, status: []client.Object{cantObserve}},
+		},
+		"AttemptHasDeadline": {
+			reason: "Each attempt has a deadline, so a fetch that hangs fails the attempt rather than stalling adoption.",
+			args:   args{reg: &hanging{registry: reg()}, opts: []Option{WithBackoff(time.Millisecond, time.Millisecond), WithAttemptTimeout(10 * time.Millisecond)}},
+			want: want{
+				created: []client.Object{adopted(lNop)},
+				status:  []client.Object{cantAdopt(errors.Wrap(context.DeadlineExceeded, "cannot create LockRevision lock-1"))},
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := &world{pkgs: []v1.Package{p}, revs: []v1.PackageRevision{rev}}
+			c := w.client()
+			list, failures := c.MockList, tc.args.failures
+			c.MockList = func(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
+				if failures > 0 {
+					failures--
+					return errBoom
+				}
+				return list(ctx, l, opts...)
+			}
+
+			deadline := 5 * time.Second
+			if tc.args.deadline != 0 {
+				deadline = tc.args.deadline
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), deadline)
+			defer cancel()
+			err := NewAdopter(c, tc.args.reg, tc.args.opts...).Adopt(ctx)
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\nAdopt(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.created, w.created, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nAdopt(...): -want created, +got created:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.status, w.status, cmpopts.EquateEmpty(), cmpopts.IgnoreFields(xpv2.Condition{}, "LastTransitionTime")); diff != "" {
+				t.Errorf("\n%s\nAdopt(...): -want Lock status, +got Lock status:\n%s", tc.reason, diff)
+			}
+		})
 	}
 }
