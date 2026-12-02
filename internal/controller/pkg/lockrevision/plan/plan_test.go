@@ -100,6 +100,7 @@ const (
 	rNopAlways031     = "provider-nop-7c9f2756aa6f"
 	rNopAlways040     = "provider-nop-22cd30025046"
 	rCoolNop030       = "cool-provider-bf566ca08fa3"
+	rCoolNop031       = "cool-provider-46ee33c2dee9"
 	rCCNop020         = "crossplane-contrib-provider-nop-d685568d77bf"
 	rCCNop021         = "crossplane-contrib-provider-nop-6c09b5c8e3b5"
 	rCCNop030         = "crossplane-contrib-provider-nop-2e902c17d05a"
@@ -330,7 +331,7 @@ func TestPlan(t *testing.T) {
 			}},
 		},
 		"AdoptedRevisionsAreKept": {
-			reason: "Packages the package manager adopted keep the revisions they run, though their names aren't the ones planning would derive, as long as their spec and settings don't change. Adoption records dependencies nothing has resolved yet, and planning resolves them.",
+			reason: "Packages the package manager adopted keep the revisions they run, though their names aren't the ones planning would derive, as long as their spec and settings don't change.",
 			args: args{in: Input{
 				Packages: []Package{
 					{Kind: KindConfiguration, Name: "depends-on-provider-nop", Ref: dependsOnNop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults, Frozen: true},
@@ -339,7 +340,9 @@ func TestPlan(t *testing.T) {
 				Installed: []v1alpha1.LockedPackage{
 					{
 						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: "depends-on-provider-nop-adopted", Settings: configDefaults,
-						Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1"}},
+						Dependencies: []v1alpha1.LockedDependency{
+							{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied},
+						},
 					},
 					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "crossplane-contrib-provider-nop-adopted", Settings: runtimeDefaults, APIs: nopAPIs},
 				},
@@ -353,6 +356,90 @@ func TestPlan(t *testing.T) {
 						},
 					},
 					{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "crossplane-contrib-provider-nop-adopted", Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+			}},
+		},
+		"UnresolvedDependencyIsntResolvedAgain": {
+			reason: "Planning doesn't resolve the dependencies of a package that isn't changing again, even one adoption left unresolved, so it doesn't fail on them. A change elsewhere, including the fix for the dependency, proceeds.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindConfiguration, Name: "platform", Ref: platform + ":v1.1.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
+					{Kind: KindProvider, Name: "cool-provider", Ref: nop + ":v0.3.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+					{Kind: KindFunction, Name: "function-dummy", Ref: dummy + ":v0.4.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.1.0", Digest: dPlatform110, Revision: "platform-adopted", Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.1"}},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "cool-provider", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: rCoolNop030, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.1.0", Digest: dPlatform110, Revision: "platform-adopted", Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.1"}},
+					},
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "cool-provider", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCoolNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindFunction, Name: "function-dummy", To: dummy + ":v0.4.1", Schema: v1alpha1.SchemaUnchanged},
+					{Kind: KindProvider, Name: "cool-provider", From: nop + ":v0.3.0", To: nop + ":v0.3.1", Schema: v1alpha1.SchemaUnchanged},
+				},
+			}},
+		},
+		"UnresolvedDependencyIsntInstalled": {
+			reason: "Planning doesn't install a dependency adoption left unresolved while nothing that needs it changes. Planning changes only what a root or a user asked to change.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindConfiguration, Name: "depends-on-provider-nop", Ref: dependsOnNop + ":v0.2.1", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
+					{Kind: KindFunction, Name: "function-dummy", Ref: dummy + ":v0.4.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: "depends-on-provider-nop-adopted", Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1"}},
+					},
+				},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: "depends-on-provider-nop-adopted", Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(KindProvider), Constraints: "v0.2.1"}},
+					},
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindFunction, Name: "function-dummy", To: dummy + ":v0.4.1", Schema: v1alpha1.SchemaUnchanged},
+				},
+			}},
+		},
+		"DeletingDependedOnRootDoesntResolveDependent": {
+			reason: "Deleting a root another package depends on removes it, and leaves the dependent's record as it is. Planning doesn't install the dependency again under another name, at another version, while the dependent doesn't change.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindConfiguration, Name: "platform", Ref: platform + ":v1.0.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied}},
+					},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.0", Digest: dNop030, Revision: "provider-nop-030", Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{
+						APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults,
+						Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(KindProvider), Constraints: ">=v0.3.0", SatisfiedBy: "provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied}},
+					},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.0"},
 				},
 			}},
 		},

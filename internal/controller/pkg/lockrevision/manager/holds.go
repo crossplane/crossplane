@@ -191,6 +191,10 @@ func (r *IntervalRefresher) Refresh(k plan.Key) bool {
 // created after the LockRevision isn't the package it failed to change, but
 // another with the same name, for example one someone deleted and created
 // again.
+//
+// A failed LockRevision that holds back none of those changes holds back the
+// packages the package manager installed for it instead, so that every failed
+// LockRevision holds something back, and the Lock reports it.
 func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]plan.Hold, map[string]bool) {
 	installed := history.Packages(history.Active(all))
 	created := map[plan.Key]metav1.Time{}
@@ -204,6 +208,7 @@ func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]p
 			continue
 		}
 		locked := history.Packages(&lr)
+		var changes, installedFor []plan.Key
 		for _, p := range Plannable(pkgs) {
 			if c, lc := created[p.Key()], lr.GetCreationTimestamp(); lc.Before(&c) {
 				continue
@@ -213,17 +218,23 @@ func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]p
 				continue
 			}
 			a, ok := installed[p.Key()]
-			if ok && plan.Installs(a, p) || !ok && p.InstalledBy != v1alpha1.InstalledByUser {
-				continue
+			switch {
+			case ok && plan.Installs(a, p):
+			case !ok && p.InstalledBy != v1alpha1.InstalledByUser:
+				installedFor = append(installedFor, p.Key())
+			case introduced(&lr, p.Key()):
+				changes = append(changes, p.Key())
 			}
-			if !introduced(&lr, p.Key()) {
-				continue
-			}
+		}
+		if len(changes) == 0 {
+			changes = installedFor
+		}
+		for _, k := range changes {
 			holding[lr.GetName()] = true
-			if _, ok := holds[p.Key()]; ok {
+			if _, ok := holds[k]; ok {
 				continue
 			}
-			holds[p.Key()] = plan.Hold{
+			holds[k] = plan.Hold{
 				Reason:  plan.HoldActivationFailed,
 				Message: fmt.Sprintf("LockRevision %s failed: %s", lr.GetName(), lr.GetCondition(v1alpha1.TypeActive).Message),
 			}

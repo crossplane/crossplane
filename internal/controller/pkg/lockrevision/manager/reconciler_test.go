@@ -63,6 +63,16 @@ func TestLockRevisions(t *testing.T) {
 				p:             plan.Plan{Packages: []v1alpha1.LockedPackage{lNop030}},
 			},
 		},
+		"FailedBefore": {
+			reason: "A plan never makes a LockRevision that failed on the same base again, because it would fail the same way, over and over.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lNop040), failed("crashloop")),
+				},
+				p: plan.Plan{Packages: []v1alpha1.LockedPackage{lNop040}, Changes: []v1alpha1.PackageChange{nopChange}},
+			},
+		},
 		"First": {
 			reason: "The first LockRevision builds on nothing.",
 			args: args{

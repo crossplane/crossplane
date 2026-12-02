@@ -240,7 +240,11 @@ func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
 		xp:        pl.crossplane,
 		validator: pl.validator,
 		validated: map[validation]memo[[]v1alpha1.SchemaChange]{},
+		packages:  map[Key]Package{},
 		installed: map[Key]v1alpha1.LockedPackage{},
+	}
+	for _, pkg := range in.Packages {
+		p.packages[pkg.Key()] = pkg
 	}
 	for _, l := range in.Installed {
 		p.installed[KeyOf(l)] = l
@@ -277,17 +281,10 @@ func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
 		return out
 	}
 
-	base, err := p.try(ctx, nil, in.Installed)
-	if err != nil {
-		// Planning can't resolve the installed packages as they are,
-		// for example because a dependency someone deleted can't be
-		// fetched again, so every change would fail the same way.
-		for _, k := range append(auto, manual...) {
-			out.Held[k] = holdFor(err)
-		}
-		out.Packages = slices.Clone(in.Installed)
-		return out
-	}
+	// Changes build on the installed packages as they are recorded, which
+	// planning neither fetches nor checks again. So one installed package
+	// that's broken only holds back changes that need it to change.
+	base := attempt{res: unchanged(p)}
 
 	// Returning to an earlier LockRevision restores what it installed,
 	// dependencies included, rather than resolving them again.
@@ -342,6 +339,7 @@ type planner struct {
 	xp        Crossplane
 	validator Validator
 	validated map[validation]memo[[]v1alpha1.SchemaChange]
+	packages  map[Key]Package
 	installed map[Key]v1alpha1.LockedPackage
 }
 

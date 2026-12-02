@@ -190,24 +190,25 @@ type result struct {
 	replaced map[Key]Key
 }
 
-// resolve the packages the control plane should run if it accepts the
-// supplied changes.
-func resolve(ctx context.Context, p *planner, accepted map[Key]bool) (result, error) { //nolint:gocognit // Long, but flat.
+// unchanged returns the installed packages as the active LockRevision records
+// them, less those someone deleted. It fetches nothing, so it can't fail.
+func unchanged(p *planner) result {
+	r := installedResolution(p)
+	r.prune()
+	return r.result()
+}
+
+// installedResolution returns a resolution of the installed packages, as the
+// active LockRevision records them. Planning doesn't fetch or check them
+// again, so one that's since become unfetchable, or whose Crossplane
+// constraint no longer fits, only holds back changes that need it to change.
+func installedResolution(p *planner) *resolution {
 	r := &resolution{p: p, nodes: map[Key]*node{}}
-
-	pkgs := map[Key]Package{}
-	for _, pkg := range p.in.Packages {
-		pkgs[pkg.Key()] = pkg
-	}
-
-	// Installed packages start as the active LockRevision records them.
-	// Planning doesn't fetch or check them again, so one that's since
-	// become unfetchable, or whose Crossplane constraint no longer fits,
-	// only holds back changes that need it to change.
 	for _, l := range p.in.Installed {
-		pkg, exists := pkgs[KeyOf(l)]
+		pkg, exists := p.packages[KeyOf(l)]
 		if !exists && l.InstalledBy == v1alpha1.InstalledByUser {
-			// Someone deleted a root.
+			// Someone deleted a root. A package that depended on it
+			// keeps its record until it changes.
 			continue
 		}
 		n := recorded(l)
@@ -218,51 +219,46 @@ func resolve(ctx context.Context, p *planner, accepted map[Key]bool) (result, er
 		// stays only if something depends on it.
 		n.existing = exists
 		r.nodes[n.key] = n
-		if exists && accepted[n.key] {
-			if err := r.change(ctx, n, pkg); err != nil {
-				return result{}, err
-			}
+	}
+	return r
+}
+
+// resolve the packages the control plane should run if it accepts the
+// supplied changes.
+func resolve(ctx context.Context, p *planner, accepted map[Key]bool) (result, error) {
+	r := installedResolution(p)
+	for _, l := range p.in.Installed {
+		n, ok := r.nodes[KeyOf(l)]
+		if !ok || !n.existing || !accepted[n.key] {
+			continue
+		}
+		if err := r.change(ctx, n, p.packages[n.key]); err != nil {
+			return result{}, err
 		}
 	}
 
-	// New roots start at their spec.
-	for _, k := range sortedKeys(pkgs) {
-		pkg := pkgs[k]
+	for _, k := range sortedKeys(p.packages) {
+		pkg := p.packages[k]
 		if _, ok := r.nodes[k]; ok || !accepted[k] || pkg.InstalledBy != v1alpha1.InstalledByUser {
 			continue
 		}
-		src, ver, err := ParseRef(pkg.Ref)
-		if err != nil {
+		if err := r.root(ctx, pkg); err != nil {
 			return result{}, err
 		}
-		ref := pkg.Ref
-		if d := PinnedDigest(pkg.Ref); d != "" {
-			ref = Ref(src, d)
-		}
-		c, err := r.get(ctx, k, ref, pkg.Settings.PackagePullSecrets)
-		if err != nil {
-			return result{}, err
-		}
-		n := &node{key: k, installedBy: pkg.InstalledBy, source: src, version: ver, settings: pkg.Settings, contents: c, fetched: true, constraints: map[Key]string{}, existing: true, versions: map[string]bool{ver: true}}
-		r.nodes[k] = n
-		r.queue = append(r.queue, k)
 	}
 
 	// Packages that aren't changing declare their constraints again, so a
-	// change can't move a dependency past them. One whose dependency is
-	// gone, for example because someone deleted a root it depends on, or
-	// that nothing resolved yet, resolves its dependencies again.
+	// change can't move a dependency past them. Planning doesn't resolve
+	// their dependencies again, even one nothing satisfies, because
+	// adoption couldn't link it or someone deleted what satisfied it. That
+	// would change packages no root asked to change. A package's
+	// dependencies resolve again when it changes.
 	for _, n := range r.sortedNodes() {
 		if slices.Contains(r.queue, n.key) || n.settings.SkipDependencyResolution {
 			continue
 		}
 		for _, d := range n.deps {
-			t, ok := r.nodes[SatisfiedBy(d)]
-			if d.SatisfiedBy == "" || !ok {
-				r.queue = append(r.queue, n.key)
-				break
-			}
-			if d.MatchedBy == v1alpha1.MatchedByRepository {
+			if t, ok := r.nodes[SatisfiedBy(d)]; ok && d.SatisfiedBy != "" && d.MatchedBy == v1alpha1.MatchedByRepository {
 				t.constraints[n.key] = d.Constraints
 			}
 		}
@@ -310,6 +306,25 @@ func recorded(l v1alpha1.LockedPackage) *node {
 		existing:    true,
 		versions:    map[string]bool{l.Version: true},
 	}
+}
+
+// root adds a new root, at its spec.
+func (r *resolution) root(ctx context.Context, pkg Package) error {
+	src, ver, err := ParseRef(pkg.Ref)
+	if err != nil {
+		return err
+	}
+	ref := pkg.Ref
+	if d := PinnedDigest(pkg.Ref); d != "" {
+		ref = Ref(src, d)
+	}
+	c, err := r.get(ctx, pkg.Key(), ref, pkg.Settings.PackagePullSecrets)
+	if err != nil {
+		return err
+	}
+	r.nodes[pkg.Key()] = &node{key: pkg.Key(), installedBy: pkg.InstalledBy, source: src, version: ver, settings: pkg.Settings, contents: c, fetched: true, constraints: map[Key]string{}, existing: true, versions: map[string]bool{ver: true}}
+	r.queue = append(r.queue, pkg.Key())
+	return nil
 }
 
 // change an installed package to its spec. A root may move to another

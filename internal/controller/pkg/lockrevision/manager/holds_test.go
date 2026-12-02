@@ -165,6 +165,20 @@ func TestFailedHolds(t *testing.T) {
 				holding: map[string]bool{"lock-2": true},
 			},
 		},
+		"OnlyPackageManagerChanges": {
+			reason: "A failed LockRevision whose only change is a package the package manager installed, which no root's change introduced, holds that package back, so it doesn't hold nothing.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lPlatform100), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lPlatform100, lCCNop030), failed("Provider crossplane-contrib-provider-nop: crashloop"), withFailures(ccNopFailed)),
+				},
+				pkgs: []v1.Package{pkgPlatform(platform + ":v1.0.0"), pkgCCNop(nop + ":v0.3.0")},
+			},
+			want: want{
+				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindProvider, Name: ccNop}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider crossplane-contrib-provider-nop: crashloop"}},
+				holding: map[string]bool{"lock-2": true},
+			},
+		},
 		"RecreatedPackageIsntHeld": {
 			reason: "A package created after the failed LockRevision is another package with the same name, for example one someone deleted while the LockRevision activated and created again. The failed LockRevision doesn't hold it back.",
 			args: args{
