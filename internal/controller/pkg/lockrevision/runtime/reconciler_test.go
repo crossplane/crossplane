@@ -508,17 +508,15 @@ func TestReconcile(t *testing.T) {
 			},
 		},
 		"ProviderHealthy": {
-			reason: "An active provider revision's runtime should run the digest the package manager pinned, at its resolved location, and be healthy once its Deployment is available. A runtime ImageConfig that no longer applies should be cleared.",
+			reason: "An active provider revision's runtime should run the digest the package manager pinned, at its resolved location, and be healthy once its Deployment is available. The runtime controller applies only the status it owns, not the revision controller's condition or fields.",
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
 					objects: []client.Object{
 						providerRevision(
 							withResolvedPackage("mirror.example.io/org/provider-a:v1.0.0"),
-							withImageConfigRefs(
-								v1.ImageConfigRef{Name: "rewrite-ic", Reason: v1.ImageConfigReasonRewrite},
-								v1.ImageConfigRef{Name: "stale-runtime-ic", Reason: v1.ImageConfigReasonRuntime},
-							),
+							withImageConfigRefs(v1.ImageConfigRef{Name: "rewrite-ic", Reason: v1.ImageConfigReasonRewrite}),
+							withConditions(v1.RevisionHealthy()),
 						),
 						defaultConfig,
 						core,
