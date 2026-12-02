@@ -30,6 +30,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
+	xpkgfake "github.com/crossplane/crossplane-runtime/v2/pkg/xpkg/fake"
+
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 )
@@ -86,7 +89,7 @@ func TestProviderReconcile(t *testing.T) {
 
 	type params struct {
 		cluster cluster
-		config  ImageConfigStore
+		config  xpkg.ConfigStore
 	}
 	type want struct {
 		result reconcile.Result
@@ -131,7 +134,7 @@ func TestProviderReconcile(t *testing.T) {
 			reason: "We should return an error if we can't look up the provider's runtime ImageConfig.",
 			params: params{
 				cluster: cluster{objects: []client.Object{provider(), revision, defaultConfig}},
-				config: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
 					return "", nil, errBoom
 				}},
 			},
@@ -172,7 +175,7 @@ func TestProviderReconcile(t *testing.T) {
 					secret("provider-a-tls-server", controlledByProvider),
 					secret("provider-a-tls-client", controlledByProvider),
 				}},
-				config: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
 					return "ic", &v1beta1.ImageRuntime{ConfigReference: &v1beta1.RuntimeConfigReference{Name: "from-image-config"}}, nil
 				}},
 			},
@@ -247,7 +250,7 @@ func TestProviderReconcile(t *testing.T) {
 			got := writes{}
 			config := tc.params.config
 			if config == nil {
-				config = NopImageConfigStore{}
+				config = noImageConfigs()
 			}
 			r := NewProviderReconciler(tc.params.cluster.client(&got),
 				WithProviderImageConfigStore(config),

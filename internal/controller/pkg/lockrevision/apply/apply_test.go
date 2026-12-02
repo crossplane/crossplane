@@ -503,6 +503,91 @@ func TestApply(t *testing.T) {
 	}
 }
 
+func TestApplyObject(t *testing.T) {
+	desired := func() *corev1.Service {
+		return &corev1.Service{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "provider-nop"},
+		}
+	}
+	// applied is what ApplyObject sends: the desired object, as
+	// unstructured.
+	applied := func() *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
+		u.SetAPIVersion("v1")
+		u.SetKind("Service")
+		u.SetNamespace(namespace)
+		u.SetName("provider-nop")
+		return u
+	}
+	// fromServer is what the API server returns: the applied object, with
+	// the fields it sets.
+	fromServer := desired()
+	fromServer.SetResourceVersion("42")
+	fromServer.Spec.ClusterIP = "10.0.0.1"
+
+	type want struct {
+		err     error
+		applied client.Object
+		opts    client.PatchOptions
+		object  client.Object
+	}
+
+	cases := map[string]struct {
+		reason string
+		patch  error
+		want   want
+	}{
+		"Applied": {
+			reason: "A typed object should be applied as the Applier's field owner, and updated with what the API server returns.",
+			want: want{
+				applied: applied(),
+				opts:    client.PatchOptions{FieldManager: "example.org/owner", Force: new(true)},
+				object:  fromServer,
+			},
+		},
+		"ApplyError": {
+			reason: "We should return an error if we can't apply the object.",
+			patch:  errBoom,
+			want: want{
+				err:     errors.Wrapf(errBoom, "cannot apply %s %s", "Service", "provider-nop"),
+				applied: applied(),
+				opts:    client.PatchOptions{FieldManager: "example.org/owner", Force: new(true)},
+				object:  desired(),
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := want{}
+			c := &test.MockClient{
+				MockGet: test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{}, "provider-nop")),
+				MockPatch: func(_ context.Context, obj client.Object, _ client.Patch, opts ...client.PatchOption) error {
+					got.applied = obj.DeepCopyObject().(client.Object)
+					got.opts.ApplyOptions(opts)
+					if tc.patch != nil {
+						return tc.patch
+					}
+					u, err := content.ToUnstructured(fromServer)
+					if err != nil {
+						return err
+					}
+					obj.(*unstructured.Unstructured).Object = u.Object
+					return nil
+				},
+				MockScheme: runtime.NewScheme,
+			}
+			o := desired()
+			got.err = New(c, namespace, WithFieldOwner("example.org/owner")).ApplyObject(context.Background(), o)
+			got.object = o
+			if diff := cmp.Diff(tc.want, got, test.EquateErrors(), cmp.AllowUnexported(want{})); diff != "" {
+				t.Errorf("\n%s\na.ApplyObject(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
 func TestGet(t *testing.T) {
 	s := runtime.NewScheme()
 	if err := extv1.AddToScheme(s); err != nil {

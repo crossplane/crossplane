@@ -35,8 +35,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
-	cevent "sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -98,23 +96,6 @@ func (fn FetcherFn) Fetch(ctx context.Context, ref string, pullSecrets ...string
 	return fn(ctx, ref, pullSecrets...)
 }
 
-// An ImageConfigStore finds the ImageConfig that chooses the runtime config of
-// a package.
-type ImageConfigStore interface {
-	// RuntimeConfigFor returns the name of the ImageConfig that chooses the
-	// runtime config of the supplied image, and what it chooses, if any
-	// ImageConfig does.
-	RuntimeConfigFor(ctx context.Context, image string) (imageConfig string, rc *v1beta1.ImageRuntime, err error)
-}
-
-// A NopImageConfigStore finds no ImageConfigs.
-type NopImageConfigStore struct{}
-
-// RuntimeConfigFor returns no ImageConfig.
-func (NopImageConfigStore) RuntimeConfigFor(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
-	return "", nil, nil
-}
-
 // A ReconcilerOption configures a Reconciler.
 type ReconcilerOption func(*Reconciler)
 
@@ -142,7 +123,7 @@ func WithVersioner(v version.Operations) ReconcilerOption {
 
 // WithImageConfigStore specifies where the Reconciler finds the ImageConfig
 // that chooses a revision's runtime config.
-func WithImageConfigStore(cs ImageConfigStore) ReconcilerOption {
+func WithImageConfigStore(cs xpkg.ConfigStore) ReconcilerOption {
 	return func(r *Reconciler) {
 		r.config = cs
 	}
@@ -153,7 +134,7 @@ type Reconciler struct {
 	client    client.Client
 	fetcher   Fetcher
 	versioner version.Operations
-	config    ImageConfigStore
+	config    xpkg.ConfigStore
 	newRev    func() v1.PackageRevision
 
 	conditions conditions.Manager
@@ -165,10 +146,12 @@ type Reconciler struct {
 // returns, which fetches their packages with the supplied Fetcher.
 func NewReconciler(c client.Client, f Fetcher, newRev func() v1.PackageRevision, opts ...ReconcilerOption) *Reconciler {
 	r := &Reconciler{
-		client:     c,
-		fetcher:    f,
-		versioner:  version.New(),
-		config:     NopImageConfigStore{},
+		client:    c,
+		fetcher:   f,
+		versioner: version.New(),
+		// ImageConfigs are cluster scoped, so the store needs no
+		// namespace.
+		config:     xpkg.NewImageConfigStore(c, ""),
 		newRev:     newRev,
 		conditions: conditions.ObservedGenerationPropagationManager{},
 		log:        logging.NewNopLogger(),
@@ -438,39 +421,10 @@ func Setup(mgr ctrl.Manager, f Fetcher, o controller.Options) error {
 		}
 		// ImageConfigs decide where a revision's package comes from.
 		b = b.Watches(&v1beta1.ImageConfig{}, pkgrevision.EnqueuePackageRevisionsForImageConfig(mgr.GetClient(), k.list, log))
-		// Creating a LockRevision can pin a revision to a digest. Its
-		// packages can't change.
-		b = b.Watches(&v1alpha1.LockRevision{}, handler.EnqueueRequestsFromMapFunc(lockedBy(k.pkgKind)), builder.WithPredicates(created()))
+		b = b.Watches(&v1alpha1.LockRevision{}, history.EnqueueLocked(k.pkgKind))
 		if err := b.WithOptions(o.ForControllerRuntime()).Complete(errors.WithSilentRequeueOnConflict(r)); err != nil {
 			return errors.Wrapf(err, "cannot set up the %s controller", name)
 		}
 	}
 	return nil
-}
-
-// lockedBy enqueues the revisions of the supplied kind of package a
-// LockRevision locks.
-func lockedBy(kind string) handler.MapFunc {
-	return func(_ context.Context, o client.Object) []reconcile.Request {
-		lr, ok := o.(*v1alpha1.LockRevision)
-		if !ok {
-			return nil
-		}
-		var out []reconcile.Request
-		for _, p := range lr.Spec.Packages {
-			if p.Kind == kind {
-				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Revision}})
-			}
-		}
-		return out
-	}
-}
-
-// created accepts only create events.
-func created() predicate.Predicate {
-	return predicate.Funcs{
-		UpdateFunc:  func(cevent.UpdateEvent) bool { return false },
-		DeleteFunc:  func(cevent.DeleteEvent) bool { return false },
-		GenericFunc: func(cevent.GenericEvent) bool { return false },
-	}
 }

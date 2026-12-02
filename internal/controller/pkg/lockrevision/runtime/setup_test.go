@@ -23,13 +23,14 @@ import (
 	"github.com/google/go-cmp/cmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
+	xpkgfake "github.com/crossplane/crossplane-runtime/v2/pkg/xpkg/fake"
+
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
-	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 )
 
@@ -87,41 +88,6 @@ func TestMRDActivationChanged(t *testing.T) {
 	}
 }
 
-func TestLockedBy(t *testing.T) {
-	lr := &v1alpha1.LockRevision{Spec: v1alpha1.LockRevisionSpec{Packages: []v1alpha1.LockedPackage{
-		{Kind: v1.ProviderKind, Name: "provider-a", Revision: "provider-a-1"},
-		{Kind: v1.FunctionKind, Name: "function-a", Revision: "function-a-1"},
-	}}}
-
-	cases := map[string]struct {
-		reason string
-		kind   string
-		obj    client.Object
-		want   []reconcile.Request
-	}{
-		"Providers": {
-			reason: "A LockRevision should enqueue the provider revisions it locks.",
-			kind:   v1.ProviderKind,
-			obj:    lr,
-			want:   []reconcile.Request{{NamespacedName: types.NamespacedName{Name: "provider-a-1"}}},
-		},
-		"NotALockRevision": {
-			reason: "Another object should enqueue nothing.",
-			kind:   v1.ProviderKind,
-			obj:    &v1.ProviderRevision{},
-		},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			got := lockedBy(tc.kind)(context.Background(), tc.obj)
-			if diff := cmp.Diff(tc.want, got); diff != "" {
-				t.Errorf("\n%s\nlockedBy(...): -want, +got:\n%s", tc.reason, diff)
-			}
-		})
-	}
-}
-
 func TestUsersOfRuntimeConfig(t *testing.T) {
 	users := func(context.Context) ([]ConfigUser, error) {
 		return []ConfigUser{
@@ -130,7 +96,7 @@ func TestUsersOfRuntimeConfig(t *testing.T) {
 			{Name: "image-config-1", Resolved: "xpkg.example.org/acme/provider-c:v1"},
 		}, nil
 	}
-	cs := &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, image string) (string, *v1beta1.ImageRuntime, error) {
+	cs := &xpkgfake.MockConfigStore{MockRuntimeConfigFor: func(_ context.Context, image string) (string, *v1beta1.ImageRuntime, error) {
 		if image == "xpkg.example.org/acme/provider-c:v1" {
 			return "ic", &v1beta1.ImageRuntime{ConfigReference: &v1beta1.RuntimeConfigReference{Name: "custom"}}, nil
 		}
@@ -139,7 +105,7 @@ func TestUsersOfRuntimeConfig(t *testing.T) {
 
 	cases := map[string]struct {
 		reason string
-		cs     ImageConfigStore
+		cs     xpkg.ConfigStore
 		drc    string
 		want   []reconcile.Request
 	}{
@@ -160,7 +126,7 @@ func TestUsersOfRuntimeConfig(t *testing.T) {
 		},
 		"ImageConfigError": {
 			reason: "A DeploymentRuntimeConfig should enqueue every user if it can't tell which it configures.",
-			cs: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+			cs: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
 				return "", nil, errBoom
 			}},
 			drc: "custom",

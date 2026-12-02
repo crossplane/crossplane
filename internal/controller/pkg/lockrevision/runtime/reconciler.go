@@ -46,6 +46,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
 
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
@@ -54,12 +55,9 @@ import (
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
-	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
-	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 	"github.com/crossplane/crossplane/v2/internal/initializer"
-	"github.com/crossplane/crossplane/v2/internal/ssa"
 )
 
 const (
@@ -82,24 +80,9 @@ const (
 	reasonStop event.Reason = "StopRuntime"
 )
 
-// An ImageConfigStore finds the ImageConfig that chooses the runtime config of
-// a package.
-type ImageConfigStore interface {
-	// RuntimeConfigFor returns the name of the ImageConfig that chooses the
-	// runtime config of the supplied image, and what it chooses, if any
-	// ImageConfig does.
-	RuntimeConfigFor(ctx context.Context, image string) (imageConfig string, rc *v1beta1.ImageRuntime, err error)
-}
-
-// A NopImageConfigStore finds no ImageConfigs.
-type NopImageConfigStore struct{}
-
-// RuntimeConfigFor returns no ImageConfig.
-func (NopImageConfigStore) RuntimeConfigFor(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
-	return "", nil, nil
-}
-
-// An Applier applies runtime objects.
+// An Applier applies runtime objects. Crossplane's other package manager
+// applies them as another field manager, so an Applier must take over an
+// existing object's fields, so applying can remove fields the other one set.
 type Applier interface {
 	// Apply the supplied object, and update it with the applied object.
 	Apply(ctx context.Context, o client.Object) error
@@ -111,62 +94,6 @@ type ApplyFn func(ctx context.Context, o client.Object) error
 // Apply the supplied object, and update it with the applied object.
 func (fn ApplyFn) Apply(ctx context.Context, o client.Object) error {
 	return fn(ctx, o)
-}
-
-// An APIApplier applies runtime objects with server-side apply, as FieldOwner.
-type APIApplier struct {
-	client   client.Client
-	upgrader ssa.ManagedFieldsUpgrader
-}
-
-// An APIApplierOption configures an APIApplier.
-type APIApplierOption func(a *APIApplier)
-
-// WithManagedFieldsUpgrader specifies how the APIApplier takes over the
-// fields of existing objects.
-func WithManagedFieldsUpgrader(u ssa.ManagedFieldsUpgrader) APIApplierOption {
-	return func(a *APIApplier) {
-		a.upgrader = u
-	}
-}
-
-// NewAPIApplier returns an Applier that applies runtime objects with
-// server-side apply.
-func NewAPIApplier(c client.Client, opts ...APIApplierOption) *APIApplier {
-	a := &APIApplier{client: c, upgrader: ssa.NewPatchingManagedFieldsUpgrader(c, ssa.ExactMatch(FieldOwner))}
-	for _, o := range opts {
-		o(a)
-	}
-	return a
-}
-
-// Apply the supplied object, and update it with the applied object. It first
-// takes over the fields of an existing object, so applying can remove fields
-// another writer set, and demotes its controller to an owner. Server-side
-// apply only removes owner references the applier owns, and the API server
-// rejects an object with two controllers.
-func (a *APIApplier) Apply(ctx context.Context, o client.Object) error {
-	u, err := content.ToUnstructured(o)
-	if err != nil {
-		return errors.Wrapf(err, "cannot read %s %s", o.GetObjectKind().GroupVersionKind().Kind, o.GetName())
-	}
-	live, err := apply.Get(ctx, a.client, u)
-	if resource.IgnoreNotFound(err) != nil {
-		return errors.Wrapf(err, "cannot get %s %s", u.GetKind(), u.GetName())
-	}
-	if err == nil {
-		if err := a.upgrader.Upgrade(ctx, live); err != nil {
-			return errors.Wrapf(err, "cannot take over the fields of %s %s", u.GetKind(), u.GetName())
-		}
-		if err := apply.Demote(ctx, a.client, live, metav1.GetControllerOf(o)); err != nil {
-			return err
-		}
-	}
-	//nolint:staticcheck // Applying with client.Apply needs typed apply configurations, which Crossplane's APIs don't have.
-	if err := a.client.Patch(ctx, u, client.Apply, client.FieldOwner(FieldOwner), client.ForceOwnership); err != nil {
-		return errors.Wrapf(err, "cannot apply %s %s", u.GetKind(), u.GetName())
-	}
-	return errors.Wrapf(runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, o), "cannot read applied %s %s", u.GetKind(), u.GetName())
 }
 
 // A ReconcilerOption configures a Reconciler.
@@ -187,7 +114,7 @@ func WithRecorder(er event.Recorder) ReconcilerOption {
 }
 
 // WithImageConfigStore specifies where the Reconciler finds ImageConfigs.
-func WithImageConfigStore(cs ImageConfigStore) ReconcilerOption {
+func WithImageConfigStore(cs xpkg.ConfigStore) ReconcilerOption {
 	return func(r *Reconciler) {
 		r.config = cs
 	}
@@ -221,7 +148,7 @@ type Reconciler struct {
 	newRev func() v1.PackageRevisionWithRuntime
 
 	pods   client.Reader
-	config ImageConfigStore
+	config xpkg.ConfigStore
 	apply  Applier
 
 	namespace      string
@@ -238,10 +165,12 @@ type Reconciler struct {
 // nothing.
 func NewReconciler(c client.Client, pods client.Reader, newRev func() v1.PackageRevisionWithRuntime, opts ...ReconcilerOption) *Reconciler {
 	r := &Reconciler{
-		client:         c,
-		newRev:         newRev,
-		pods:           pods,
-		config:         NopImageConfigStore{},
+		client: c,
+		newRev: newRev,
+		pods:   pods,
+		// ImageConfigs are cluster scoped, so the store needs no
+		// namespace.
+		config:         xpkg.NewImageConfigStore(c, ""),
 		apply:          ApplyFn(func(context.Context, client.Object) error { return nil }),
 		namespace:      "crossplane-system",
 		serviceAccount: "crossplane",
@@ -281,7 +210,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// A runtime config decides the names of a runtime's objects, so we need
 	// it to stop a runtime too.
-	rc, err := DeploymentRuntimeConfig(ctx, r.client, r.config, rev)
+	rc, err := DeploymentRuntimeConfig(ctx, r.client, r.config, rev.GetPackageRevisionRuntimeSpec().RuntimeConfigReference, rev.GetPackageRevisionStatus().ResolvedPackage)
 	inactive := rev.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive
 
 	if inactive {
@@ -384,7 +313,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	sa := deployment.ServiceAccount(rev, rc, r.namespace, core.ImagePullSecrets)
 	var d *appsv1.Deployment
 	awaiting := false
-	switch rev.(type) {
+	switch rev := rev.(type) {
 	case *v1.ProviderRevision:
 		// A provider that can start safely runs nothing until one of its
 		// MRDs is active.
@@ -423,7 +352,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			_ = ApplyStatus(ctx, r.client, rev)
 			return reconcile.Result{}, err
 		}
-		SetEndpoint(rev, svc)
+		rev.Status.Endpoint = fmt.Sprintf(deployment.ServiceEndpointFmt, svc.Name, svc.Namespace, deployment.GRPCPort)
 		d = deployment.FunctionDeployment(rev, rc, r.namespace, sa.Name, img, pullSecrets)
 	}
 
@@ -490,32 +419,31 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 // ConfigName returns the name of the DeploymentRuntimeConfig a package's
-// runtime uses, and of the ImageConfig that selects it, if any. An ImageConfig
-// that matches the resolved package overrides the runtime config the package
-// references.
-func ConfigName(ctx context.Context, cs ImageConfigStore, ref *v1.RuntimeConfigReference, resolved string) (name, imageConfig string, err error) {
-	name = "default"
+// runtime uses. An ImageConfig that matches the resolved package overrides the
+// runtime config the package references.
+func ConfigName(ctx context.Context, cs xpkg.ConfigStore, ref *v1.RuntimeConfigReference, resolved string) (string, error) {
+	name := "default"
 	if ref != nil && ref.Name != "" {
 		name = ref.Name
 	}
 	if resolved == "" {
-		return name, "", nil
+		return name, nil
 	}
-	cfg, ic, err := cs.RuntimeConfigFor(ctx, resolved)
+	_, ic, err := cs.RuntimeConfigFor(ctx, resolved)
 	if err != nil {
-		return "", "", errors.Wrapf(err, "cannot look up the runtime ImageConfig for %s", resolved)
+		return "", errors.Wrapf(err, "cannot look up the runtime ImageConfig for %s", resolved)
 	}
 	if ic == nil || ic.ConfigReference == nil {
-		return name, "", nil
+		return name, nil
 	}
-	return ic.ConfigReference.Name, cfg, nil
+	return ic.ConfigReference.Name, nil
 }
 
-// DeploymentRuntimeConfig returns the DeploymentRuntimeConfig a revision's
-// runtime uses. The revision controller records the ImageConfig that chose
-// it, if any.
-func DeploymentRuntimeConfig(ctx context.Context, c client.Reader, cs ImageConfigStore, rev v1.PackageRevisionWithRuntime) (*v1beta1.DeploymentRuntimeConfig, error) {
-	name, _, err := ConfigName(ctx, cs, rev.GetPackageRevisionRuntimeSpec().RuntimeConfigReference, rev.GetPackageRevisionStatus().ResolvedPackage)
+// DeploymentRuntimeConfig returns the DeploymentRuntimeConfig the runtime of a
+// package uses, given the runtime config it references and where it comes
+// from after ImageConfig rewriting.
+func DeploymentRuntimeConfig(ctx context.Context, c client.Reader, cs xpkg.ConfigStore, ref *v1.RuntimeConfigReference, resolved string) (*v1beta1.DeploymentRuntimeConfig, error) {
+	name, err := ConfigName(ctx, cs, ref, resolved)
 	if err != nil {
 		return nil, err
 	}
@@ -539,14 +467,6 @@ func NameSecrets(rev v1.PackageRevisionWithRuntime) {
 	st.TLSServerSecretName = v1.GetSecretNameWithSuffix(base, v1.TLSServerSecretNameSuffix)
 	if spec.TLSServerSecretName != nil {
 		st.TLSServerSecretName = spec.TLSServerSecretName
-	}
-}
-
-// SetEndpoint records the endpoint composite resources call a function
-// revision's runtime at, behind the supplied Service.
-func SetEndpoint(rev v1.PackageRevisionWithRuntime, svc *corev1.Service) {
-	if fr, ok := rev.(*v1.FunctionRevision); ok {
-		fr.Status.Endpoint = fmt.Sprintf(deployment.ServiceEndpointFmt, svc.Name, svc.Namespace, deployment.GRPCPort)
 	}
 }
 

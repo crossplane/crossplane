@@ -30,6 +30,7 @@ import (
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -55,6 +56,7 @@ const servicePort = 9443
 type Applier struct {
 	client    client.Client
 	upgrader  ssa.ManagedFieldsUpgrader
+	owner     string
 	namespace string
 }
 
@@ -62,10 +64,19 @@ type Applier struct {
 type Option func(a *Applier)
 
 // WithManagedFieldsUpgrader takes over the fields of existing objects with the
-// supplied upgrader. By default the Applier takes them over for FieldOwner.
+// supplied upgrader. By default the Applier takes them over for its field
+// owner.
 func WithManagedFieldsUpgrader(u ssa.ManagedFieldsUpgrader) Option {
 	return func(a *Applier) {
 		a.upgrader = u
+	}
+}
+
+// WithFieldOwner applies objects as the supplied field manager. By default the
+// Applier applies them as FieldOwner.
+func WithFieldOwner(owner string) Option {
+	return func(a *Applier) {
+		a.owner = owner
 	}
 }
 
@@ -74,13 +85,12 @@ func (a *Applier) Namespace() string { return a.namespace }
 
 // New returns an Applier that runs package runtimes in the supplied namespace.
 func New(c client.Client, namespace string, o ...Option) *Applier {
-	a := &Applier{
-		client:    c,
-		upgrader:  ssa.NewPatchingManagedFieldsUpgrader(c, ssa.ExactMatch(FieldOwner)),
-		namespace: namespace,
-	}
+	a := &Applier{client: c, owner: FieldOwner, namespace: namespace}
 	for _, fn := range o {
 		fn(a)
+	}
+	if a.upgrader == nil {
+		a.upgrader = ssa.NewPatchingManagedFieldsUpgrader(c, ssa.ExactMatch(a.owner))
 	}
 	return a
 }
@@ -214,25 +224,45 @@ func Get(ctx context.Context, c client.Client, o *unstructured.Unstructured) (cl
 
 // Apply an object with server-side apply. It first takes over fields an
 // earlier controller wrote with client-side apply or updates, so applying
-// can remove them.
+// can remove them, and demotes any other controller.
 func (a *Applier) Apply(ctx context.Context, o *unstructured.Unstructured) error {
+	_, err := a.apply(ctx, o)
+	return err
+}
+
+// ApplyObject applies an object as Apply does, and updates it with the
+// applied object.
+func (a *Applier) ApplyObject(ctx context.Context, o client.Object) error {
+	u, err := content.ToUnstructured(o)
+	if err != nil {
+		return errors.Wrapf(err, "cannot read %s %s", o.GetObjectKind().GroupVersionKind().Kind, o.GetName())
+	}
+	applied, err := a.apply(ctx, u)
+	if err != nil {
+		return err
+	}
+	return errors.Wrapf(runtime.DefaultUnstructuredConverter.FromUnstructured(applied.Object, o), "cannot read applied %s %s", u.GetKind(), u.GetName())
+}
+
+func (a *Applier) apply(ctx context.Context, o *unstructured.Unstructured) (*unstructured.Unstructured, error) {
 	live, err := Get(ctx, a.client, o)
 	if resource.IgnoreNotFound(err) != nil {
-		return errors.Wrapf(err, "cannot get %s %s", o.GetKind(), o.GetName())
+		return nil, errors.Wrapf(err, "cannot get %s %s", o.GetKind(), o.GetName())
 	}
 	if err == nil {
 		if err := a.upgrader.Upgrade(ctx, live); err != nil {
-			return errors.Wrapf(err, "cannot take over the fields of %s %s", o.GetKind(), o.GetName())
+			return nil, errors.Wrapf(err, "cannot take over the fields of %s %s", o.GetKind(), o.GetName())
 		}
 		if err := Demote(ctx, a.client, live, metav1.GetControllerOf(o)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	desired := o.DeepCopy()
 	desired.SetResourceVersion("")
 	desired.SetManagedFields(nil)
 	//nolint:staticcheck // Applying with client.Apply needs typed apply configurations, which Crossplane's APIs don't have.
-	return errors.Wrapf(a.client.Patch(ctx, desired, client.Apply, client.FieldOwner(FieldOwner), client.ForceOwnership), "cannot apply %s %s", o.GetKind(), o.GetName())
+	err = a.client.Patch(ctx, desired, client.Apply, client.FieldOwner(a.owner), client.ForceOwnership)
+	return desired, errors.Wrapf(err, "cannot apply %s %s", o.GetKind(), o.GetName())
 }
 
 // Demote makes an object's controller a plain owner, unless it's the supplied
@@ -260,7 +290,7 @@ func (a *Applier) DryRun(ctx context.Context, o *unstructured.Unstructured) erro
 	desired := o.DeepCopy()
 	desired.SetResourceVersion("")
 	//nolint:staticcheck // See Apply.
-	return a.client.Patch(ctx, desired, client.Apply, client.FieldOwner(FieldOwner), client.ForceOwnership, client.DryRunAll)
+	return a.client.Patch(ctx, desired, client.Apply, client.FieldOwner(a.owner), client.ForceOwnership, client.DryRunAll)
 }
 
 // Ready returns true once the API server serves the schema an applied CRD,

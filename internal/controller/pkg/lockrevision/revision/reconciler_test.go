@@ -40,6 +40,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 	verfake "github.com/crossplane/crossplane-runtime/v2/pkg/version/fake"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
+	xpkgfake "github.com/crossplane/crossplane-runtime/v2/pkg/xpkg/fake"
 
 	apiextensionsv1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
@@ -173,14 +174,10 @@ func NewMockListLockRevisionsFn(lrs ...v1alpha1.LockRevision) test.MockListFn {
 	}
 }
 
-// A MockImageConfigStore returns the supplied runtime ImageConfig.
-type MockImageConfigStore struct {
-	MockRuntimeConfigFor func(ctx context.Context, image string) (string, *v1beta1.ImageRuntime, error)
-}
-
-// RuntimeConfigFor calls MockRuntimeConfigFor.
-func (m *MockImageConfigStore) RuntimeConfigFor(ctx context.Context, image string) (string, *v1beta1.ImageRuntime, error) {
-	return m.MockRuntimeConfigFor(ctx, image)
+// noImageConfigs returns an ImageConfig store that finds no runtime
+// ImageConfig.
+func noImageConfigs() xpkg.ConfigStore {
+	return &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)}
 }
 
 func newProviderRevision() v1.PackageRevision { return &v1.ProviderRevision{} }
@@ -193,7 +190,7 @@ func TestReconcile(t *testing.T) {
 		client    *test.MockClient
 		fetcher   Fetcher
 		versioner *verfake.MockVersioner
-		config    ImageConfigStore
+		config    xpkg.ConfigStore
 	}
 	type want struct {
 		result        reconcile.Result
@@ -548,7 +545,7 @@ func TestReconcile(t *testing.T) {
 				versioner: &verfake.MockVersioner{
 					MockInConstraints: verfake.NewMockInConstraintsFn(true, nil),
 				},
-				config: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
 					return "runtime", &v1beta1.ImageRuntime{ConfigReference: &v1beta1.RuntimeConfigReference{Name: "custom"}}, nil
 				}},
 			},
@@ -1142,7 +1139,7 @@ func TestReconcile(t *testing.T) {
 			}
 			config := tc.params.config
 			if config == nil {
-				config = NopImageConfigStore{}
+				config = noImageConfigs()
 			}
 			r := NewReconciler(c, tc.params.fetcher, tc.params.newRev, WithVersioner(tc.params.versioner), WithImageConfigStore(config))
 

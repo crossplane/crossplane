@@ -45,6 +45,8 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
+	xpkgfake "github.com/crossplane/crossplane-runtime/v2/pkg/xpkg/fake"
 
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
@@ -393,14 +395,10 @@ func newCA(t *testing.T) (key, cert []byte) {
 		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-// A MockImageConfigStore returns the supplied runtime ImageConfig.
-type MockImageConfigStore struct {
-	MockRuntimeConfigFor func(ctx context.Context, image string) (string, *v1beta1.ImageRuntime, error)
-}
-
-// RuntimeConfigFor calls MockRuntimeConfigFor.
-func (m *MockImageConfigStore) RuntimeConfigFor(ctx context.Context, image string) (string, *v1beta1.ImageRuntime, error) {
-	return m.MockRuntimeConfigFor(ctx, image)
+// noImageConfigs returns an ImageConfig store that finds no runtime
+// ImageConfig.
+func noImageConfigs() xpkg.ConfigStore {
+	return &xpkgfake.MockConfigStore{MockRuntimeConfigFor: xpkgfake.NewMockRuntimeConfigForFn("", nil, nil)}
 }
 
 func TestReconcile(t *testing.T) {
@@ -461,7 +459,7 @@ func TestReconcile(t *testing.T) {
 	type params struct {
 		newRev  func() v1.PackageRevisionWithRuntime
 		cluster cluster
-		config  ImageConfigStore
+		config  xpkg.ConfigStore
 	}
 	type want struct {
 		result reconcile.Result
@@ -557,7 +555,7 @@ func TestReconcile(t *testing.T) {
 					},
 					deployment: available,
 				},
-				config: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
 					return "runtime-ic", &v1beta1.ImageRuntime{ConfigReference: &v1beta1.RuntimeConfigReference{Name: "custom"}}, nil
 				}},
 			},
@@ -592,7 +590,7 @@ func TestReconcile(t *testing.T) {
 			params: params{
 				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{objects: []client.Object{providerRevision(), defaultConfig, core, pinned}},
-				config: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+				config: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
 					return "", nil, errBoom
 				}},
 			},
@@ -1574,7 +1572,7 @@ func TestReconcile(t *testing.T) {
 			c := tc.params.cluster.client(&got)
 			config := tc.params.config
 			if config == nil {
-				config = NopImageConfigStore{}
+				config = noImageConfigs()
 			}
 			r := NewReconciler(c, c, tc.params.newRev,
 				WithImageConfigStore(config),
@@ -1655,17 +1653,16 @@ func TestImage(t *testing.T) {
 
 func TestConfigName(t *testing.T) {
 	type args struct {
-		cs       ImageConfigStore
+		cs       xpkg.ConfigStore
 		ref      *v1.RuntimeConfigReference
 		resolved string
 	}
 	type want struct {
-		name        string
-		imageConfig string
-		err         error
+		name string
+		err  error
 	}
 
-	runtimeIC := &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+	runtimeIC := &xpkgfake.MockConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
 		return "runtime-ic", &v1beta1.ImageRuntime{ConfigReference: &v1beta1.RuntimeConfigReference{Name: "from-ic"}}, nil
 	}}
 
@@ -1676,12 +1673,12 @@ func TestConfigName(t *testing.T) {
 	}{
 		"Default": {
 			reason: "A package that references no runtime config uses the default one.",
-			args:   args{cs: NopImageConfigStore{}, resolved: "xpkg.example.io/org/provider-a:v1.0.0"},
+			args:   args{cs: noImageConfigs(), resolved: "xpkg.example.io/org/provider-a:v1.0.0"},
 			want:   want{name: "default"},
 		},
 		"Referenced": {
 			reason: "A package uses the runtime config it references.",
-			args:   args{cs: NopImageConfigStore{}, ref: &v1.RuntimeConfigReference{Name: "custom"}, resolved: "xpkg.example.io/org/provider-a:v1.0.0"},
+			args:   args{cs: noImageConfigs(), ref: &v1.RuntimeConfigReference{Name: "custom"}, resolved: "xpkg.example.io/org/provider-a:v1.0.0"},
 			want:   want{name: "custom"},
 		},
 		"NotResolved": {
@@ -1692,12 +1689,12 @@ func TestConfigName(t *testing.T) {
 		"ImageConfig": {
 			reason: "An ImageConfig that matches a package's resolved source overrides the runtime config it references.",
 			args:   args{cs: runtimeIC, ref: &v1.RuntimeConfigReference{Name: "custom"}, resolved: "xpkg.example.io/org/provider-a:v1.0.0"},
-			want:   want{name: "from-ic", imageConfig: "runtime-ic"},
+			want:   want{name: "from-ic"},
 		},
 		"ImageConfigError": {
 			reason: "We should return an error if we can't look up ImageConfigs.",
 			args: args{
-				cs: &MockImageConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
+				cs: &xpkgfake.MockConfigStore{MockRuntimeConfigFor: func(_ context.Context, _ string) (string, *v1beta1.ImageRuntime, error) {
 					return "", nil, errBoom
 				}},
 				resolved: "xpkg.example.io/org/provider-a:v1.0.0",
@@ -1708,150 +1705,12 @@ func TestConfigName(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			name, ic, err := ConfigName(context.Background(), tc.args.cs, tc.args.ref, tc.args.resolved)
+			name, err := ConfigName(context.Background(), tc.args.cs, tc.args.ref, tc.args.resolved)
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nConfigName(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
 			if diff := cmp.Diff(tc.want.name, name); diff != "" {
 				t.Errorf("\n%s\nConfigName(...): -want name, +got name:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.want.imageConfig, ic); diff != "" {
-				t.Errorf("\n%s\nConfigName(...): -want ImageConfig, +got ImageConfig:\n%s", tc.reason, diff)
-			}
-		})
-	}
-}
-
-// A MockUpgrader takes over an object's fields.
-type MockUpgrader struct {
-	MockUpgrade func(ctx context.Context, obj client.Object) error
-}
-
-// Upgrade calls MockUpgrade.
-func (m *MockUpgrader) Upgrade(ctx context.Context, obj client.Object) error {
-	return m.MockUpgrade(ctx, obj)
-}
-
-func TestAPIApplierApply(t *testing.T) {
-	revision := metav1.OwnerReference{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision", Name: "rev-1", UID: "rev-uid", Controller: new(true)}
-	other := metav1.OwnerReference{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision", Name: "rev-0", UID: "rev-0-uid", Controller: new(true)}
-	demoted := other
-	demoted.Controller = new(false)
-
-	desired := func() *corev1.Service {
-		return &corev1.Service{
-			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: []metav1.OwnerReference{revision}},
-		}
-	}
-	live := func(refs ...metav1.OwnerReference) *corev1.Service {
-		return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rev-1", OwnerReferences: refs}}
-	}
-
-	// applied is what Apply sends: the desired object, as unstructured.
-	applied := func() *unstructured.Unstructured {
-		u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
-		u.SetAPIVersion("v1")
-		u.SetKind("Service")
-		u.SetNamespace(namespace)
-		u.SetName("rev-1")
-		u.SetOwnerReferences([]metav1.OwnerReference{revision})
-		return u
-	}
-
-	s := runtime.NewScheme()
-	if err := corev1.AddToScheme(s); err != nil {
-		t.Fatal(err)
-	}
-
-	type args struct {
-		live    *corev1.Service
-		get     error
-		upgrade error
-		update  error
-		patch   error
-	}
-	type want struct {
-		err      error
-		upgraded client.Object
-		updated  client.Object
-		applied  client.Object
-		opts     client.PatchOptions
-	}
-	applyOpts := client.PatchOptions{FieldManager: FieldOwner, Force: new(true)}
-
-	cases := map[string]struct {
-		reason string
-		args   args
-		want   want
-	}{
-		"Create": {
-			reason: "An object that doesn't exist yet is applied with server-side apply as the runtime field manager, forcing ownership.",
-			args:   args{get: kerrors.NewNotFound(schema.GroupResource{}, "rev-1")},
-			want:   want{applied: applied(), opts: applyOpts},
-		},
-		"GetError": {
-			reason: "We should return an error if we can't get the live object.",
-			args:   args{get: errBoom},
-			want:   want{err: cmpopts.AnyError},
-		},
-		"TakeOver": {
-			reason: "An existing object's fields are taken over before applying, so applying can remove fields another writer set.",
-			args:   args{live: live(revision)},
-			want:   want{upgraded: live(revision), applied: applied(), opts: applyOpts},
-		},
-		"TakeOverError": {
-			reason: "We should return an error if we can't take over an existing object's fields.",
-			args:   args{live: live(revision), upgrade: errBoom},
-			want:   want{err: cmpopts.AnyError, upgraded: live(revision)},
-		},
-		"DemoteOtherController": {
-			reason: "Another controller is demoted to an owner before applying, so the object never has two controllers.",
-			args:   args{live: live(other)},
-			want:   want{upgraded: live(other), updated: live(demoted), applied: applied(), opts: applyOpts},
-		},
-		"DemoteError": {
-			reason: "We should return an error if we can't demote another controller.",
-			args:   args{live: live(other), update: errBoom},
-			want:   want{err: cmpopts.AnyError, upgraded: live(other), updated: live(demoted)},
-		},
-		"ApplyError": {
-			reason: "We should return an error if we can't apply the object.",
-			args:   args{live: live(revision), patch: errBoom},
-			want:   want{err: cmpopts.AnyError, upgraded: live(revision), applied: applied(), opts: applyOpts},
-		},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			got := want{}
-			c := &test.MockClient{
-				MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
-					if tc.args.get != nil {
-						return tc.args.get
-					}
-					tc.args.live.DeepCopyInto(obj.(*corev1.Service))
-					return nil
-				},
-				MockUpdate: func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
-					got.updated = obj.DeepCopyObject().(client.Object)
-					return tc.args.update
-				},
-				MockPatch: func(_ context.Context, obj client.Object, _ client.Patch, opts ...client.PatchOption) error {
-					got.applied = obj.DeepCopyObject().(client.Object)
-					got.opts.ApplyOptions(opts)
-					return tc.args.patch
-				},
-				MockScheme: func() *runtime.Scheme { return s },
-			}
-			u := &MockUpgrader{MockUpgrade: func(_ context.Context, obj client.Object) error {
-				got.upgraded = obj.DeepCopyObject().(client.Object)
-				return tc.args.upgrade
-			}}
-
-			got.err = NewAPIApplier(c, WithManagedFieldsUpgrader(u)).Apply(context.Background(), desired())
-			if diff := cmp.Diff(tc.want, got, cmpopts.EquateErrors(), cmp.AllowUnexported(want{})); diff != "" {
-				t.Errorf("\n%s\na.Apply(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}

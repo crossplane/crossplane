@@ -31,9 +31,9 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
-	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
 	"github.com/crossplane/crossplane/v2/internal/initializer"
 )
@@ -42,22 +42,6 @@ import (
 const (
 	reasonRunShared event.Reason = "RunSharedRuntime"
 )
-
-// ProviderService returns the Service that fronts the webhooks of a provider's
-// runtime, which every revision of the provider shares. The runtime config the
-// provider's runtime uses, which an ImageConfig may choose, configures it, and
-// may name it.
-func ProviderService(ctx context.Context, c client.Reader, cs ImageConfigStore, namespace string, p *v1.Provider) (*corev1.Service, error) {
-	name, _, err := ConfigName(ctx, cs, p.Spec.RuntimeConfigReference, p.Status.ResolvedPackage)
-	if err != nil {
-		return nil, err
-	}
-	rc := &v1beta1.DeploymentRuntimeConfig{}
-	if err := c.Get(ctx, types.NamespacedName{Name: name}, rc); err != nil {
-		return nil, errors.Wrapf(err, "cannot get DeploymentRuntimeConfig %s", name)
-	}
-	return deployment.ProviderPackageService(p, rc, namespace), nil
-}
 
 // A ProviderReconcilerOption configures a ProviderReconciler.
 type ProviderReconcilerOption func(*ProviderReconciler)
@@ -78,7 +62,7 @@ func WithProviderRecorder(er event.Recorder) ProviderReconcilerOption {
 
 // WithProviderImageConfigStore specifies where the ProviderReconciler finds
 // ImageConfigs.
-func WithProviderImageConfigStore(cs ImageConfigStore) ProviderReconcilerOption {
+func WithProviderImageConfigStore(cs xpkg.ConfigStore) ProviderReconcilerOption {
 	return func(r *ProviderReconciler) {
 		r.config = cs
 	}
@@ -105,7 +89,7 @@ func WithProviderNamespace(n string) ProviderReconcilerOption {
 // LockRevision package manager points the Service at the revision that serves.
 type ProviderReconciler struct {
 	client    client.Client
-	config    ImageConfigStore
+	config    xpkg.ConfigStore
 	apply     Applier
 	namespace string
 
@@ -117,8 +101,10 @@ type ProviderReconciler struct {
 // nothing.
 func NewProviderReconciler(c client.Client, opts ...ProviderReconcilerOption) *ProviderReconciler {
 	r := &ProviderReconciler{
-		client:    c,
-		config:    NopImageConfigStore{},
+		client: c,
+		// ImageConfigs are cluster scoped, so the store needs no
+		// namespace.
+		config:    xpkg.NewImageConfigStore(c, ""),
 		apply:     ApplyFn(func(context.Context, client.Object) error { return nil }),
 		namespace: "crossplane-system",
 		log:       logging.NewNopLogger(),
@@ -161,14 +147,16 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 		return reconcile.Result{}, nil
 	}
 
-	// The Service has no selector. Activation points it at the revision
-	// that serves, with its own field manager.
-	svc, err := ProviderService(ctx, r.client, r.config, r.namespace, p)
+	// The runtime config the provider's runtime uses configures the Service,
+	// and may name it. The Service has no selector. Activation points it at
+	// the revision that serves, with its own field manager.
+	rc, err := DeploymentRuntimeConfig(ctx, r.client, r.config, p.Spec.RuntimeConfigReference, p.Status.ResolvedPackage)
 	if err != nil {
-		err = errors.Wrap(err, "cannot build provider Service")
+		err = errors.Wrap(err, "cannot get runtime config")
 		r.record.Event(p, event.Warning(reasonRunShared, err))
 		return reconcile.Result{}, err
 	}
+	svc := deployment.ProviderPackageService(p, rc, r.namespace)
 	if err := r.apply.Apply(ctx, svc); err != nil {
 		if kerrors.IsConflict(err) {
 			return reconcile.Result{}, err

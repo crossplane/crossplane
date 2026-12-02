@@ -42,6 +42,8 @@ import (
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
 )
 
 // Setup adds controllers that run provider and function runtimes, and a
@@ -50,6 +52,7 @@ import (
 func Setup(mgr ctrl.Manager, o controller.Options) error {
 	c := mgr.GetClient()
 	cs := xpkg.NewImageConfigStore(c, o.Namespace)
+	a := ApplyFn(apply.New(c, o.Namespace, apply.WithFieldOwner(FieldOwner)).ApplyObject)
 	providers := o.PackageRuntime.For(v1.ProviderKind) == controller.PackageRuntimeDeployment
 	functions := o.PackageRuntime.For(v1.FunctionKind) == controller.PackageRuntimeDeployment
 
@@ -71,7 +74,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		name := "lockrevision/runtime/" + k.name
 		r := NewReconciler(c, mgr.GetAPIReader(), k.newRev,
 			WithImageConfigStore(cs),
-			WithApplier(NewAPIApplier(c)),
+			WithApplier(a),
 			WithNamespace(o.Namespace),
 			WithServiceAccount(o.ServiceAccount),
 			WithLogger(o.Logger.WithValues("controller", name)),
@@ -105,7 +108,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 			Owns(&corev1.ServiceAccount{}).
 			Watches(&v1beta1.DeploymentRuntimeConfig{}, handler.EnqueueRequestsFromMapFunc(UsersOfRuntimeConfig(cs, revisions))).
 			Watches(&v1beta1.ImageConfig{}, handler.EnqueueRequestsFromMapFunc(UsersOfImageConfig(revisions))).
-			Watches(&v1alpha1.LockRevision{}, handler.EnqueueRequestsFromMapFunc(lockedBy(k.pkgKind)), builder.WithPredicates(created()))
+			Watches(&v1alpha1.LockRevision{}, history.EnqueueLocked(k.pkgKind))
 		if k.name == "providerrevision" {
 			// A safe-start provider's runtime scales up when the first MRD
 			// its revision controls activates.
@@ -124,7 +127,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 	name := "lockrevision/runtime/provider"
 	r := NewProviderReconciler(c,
 		WithProviderImageConfigStore(cs),
-		WithProviderApplier(NewAPIApplier(c)),
+		WithProviderApplier(a),
 		WithProviderNamespace(o.Namespace),
 		WithProviderLogger(o.Logger.WithValues("controller", name)),
 		WithProviderRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)))
@@ -179,7 +182,7 @@ type ConfigUser struct {
 // supplied users of a DeploymentRuntimeConfig, either because they reference
 // it, or because an ImageConfig chooses it for their package. It returns
 // requests for all of them if it can't tell.
-func UsersOfRuntimeConfig(cs ImageConfigStore, list func(ctx context.Context) ([]ConfigUser, error)) handler.MapFunc {
+func UsersOfRuntimeConfig(cs xpkg.ConfigStore, list func(ctx context.Context) ([]ConfigUser, error)) handler.MapFunc {
 	return func(ctx context.Context, o client.Object) []reconcile.Request {
 		users, err := list(ctx)
 		if err != nil {
@@ -187,7 +190,7 @@ func UsersOfRuntimeConfig(cs ImageConfigStore, list func(ctx context.Context) ([
 		}
 		var out []reconcile.Request
 		for _, u := range users {
-			name, _, err := ConfigName(ctx, cs, u.RuntimeConfig, u.Resolved)
+			name, err := ConfigName(ctx, cs, u.RuntimeConfig, u.Resolved)
 			if err == nil && name != o.GetName() {
 				continue
 			}
@@ -242,33 +245,5 @@ func mrdActivationChanged() predicate.Predicate {
 			}
 			return o.Spec.State != n.Spec.State
 		},
-	}
-}
-
-// lockedBy enqueues the revisions of the supplied kind of package a
-// LockRevision locks.
-func lockedBy(kind string) handler.MapFunc {
-	return func(_ context.Context, o client.Object) []reconcile.Request {
-		lr, ok := o.(*v1alpha1.LockRevision)
-		if !ok {
-			return nil
-		}
-		var out []reconcile.Request
-		for _, p := range lr.Spec.Packages {
-			if p.Kind == kind {
-				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Revision}})
-			}
-		}
-		return out
-	}
-}
-
-// created accepts only create events. A LockRevision's packages can't change,
-// so only creating one can pin a revision to a digest.
-func created() predicate.Predicate {
-	return predicate.Funcs{
-		UpdateFunc:  func(cevent.UpdateEvent) bool { return false },
-		DeleteFunc:  func(cevent.DeleteEvent) bool { return false },
-		GenericFunc: func(cevent.GenericEvent) bool { return false },
 	}
 }
