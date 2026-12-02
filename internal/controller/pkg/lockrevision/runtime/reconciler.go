@@ -160,8 +160,9 @@ type Reconciler struct {
 }
 
 // NewReconciler returns a Reconciler of the kind of package revision newRev
-// returns. It reads runtimes' pods through the supplied reader, which shouldn't
-// be a cache: that would cache every pod in the cluster. By default it applies
+// returns. It lists runtimes' pods in its namespace through the supplied
+// reader, which shouldn't be a cache: that would watch every pod in the
+// cluster, which Crossplane may not be allowed to list. By default it applies
 // nothing.
 func NewReconciler(c client.Client, pods client.Reader, newRev func() v1.PackageRevisionWithRuntime, opts ...ReconcilerOption) *Reconciler {
 	r := &Reconciler{
