@@ -49,6 +49,13 @@ func TestEnqueueLocked(t *testing.T) {
 			},
 			want: []reconcile.Request{{NamespacedName: types.NamespacedName{Name: "provider-a-1"}}},
 		},
+		"Deleted": {
+			reason: "Deleting a LockRevision should enqueue the revisions of the kind of package it locked, which may now install another digest.",
+			send: func(ctx context.Context, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+				EnqueueLocked(v1.ProviderKind).Delete(ctx, event.DeleteEvent{Object: lr}, q)
+			},
+			want: []reconcile.Request{{NamespacedName: types.NamespacedName{Name: "provider-a-1"}}},
+		},
 		"Updated": {
 			reason: "Updating a LockRevision can't change what it locks, so it should enqueue nothing.",
 			send: func(ctx context.Context, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {

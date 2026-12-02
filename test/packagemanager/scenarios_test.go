@@ -7756,8 +7756,8 @@ revisions:
   package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
   desiredState: Active
   conditions:
-  - {type: RevisionHealthy, status: "False", reason: UnhealthyPackageRevision}
-  - {type: RuntimeHealthy, status: "False", reason: UnhealthyPackageRevision}
+  - {type: RevisionHealthy, status: Unknown, reason: UnknownPackageRevisionHealth}
+  - {type: RuntimeHealthy, status: Unknown, reason: UnknownPackageRevisionHealth}
 controllers:
 - {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0}
 - {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0}

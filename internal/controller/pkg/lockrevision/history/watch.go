@@ -30,8 +30,9 @@ import (
 )
 
 // EnqueueLocked enqueues the revisions of the supplied kind of package that a
-// LockRevision locks, when the LockRevision is created. A LockRevision's
-// packages can't change, so only creating one can pin a revision to a digest.
+// LockRevision locks, when the LockRevision is created or deleted. A
+// LockRevision's packages can't change, so only creating or deleting one
+// changes the digest a revision installs.
 func EnqueueLocked(kind string) handler.EventHandler {
 	enqueue := func(o client.Object, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 		lr, ok := o.(*v1alpha1.LockRevision)
@@ -46,6 +47,9 @@ func EnqueueLocked(kind string) handler.EventHandler {
 	}
 	return handler.Funcs{
 		CreateFunc: func(_ context.Context, e event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueue(e.Object, q)
+		},
+		DeleteFunc: func(_ context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 			enqueue(e.Object, q)
 		},
 	}
