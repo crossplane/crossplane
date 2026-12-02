@@ -97,12 +97,17 @@ func NewMockGetObjectsFn(objs ...client.Object) test.MockGetFn {
 }
 
 // NewMockListObjectsFn returns a MockListFn that lists the metadata of the
-// supplied objects whose apiVersion and kind match a metadata list.
+// supplied objects whose apiVersion and kind match a metadata list. Telling
+// whether an API holds objects needs at most one, so it refuses a list that
+// isn't limited to one.
 func NewMockListObjectsFn(objs ...*unstructured.Unstructured) test.MockListFn {
-	return func(_ context.Context, l client.ObjectList, _ ...client.ListOption) error {
+	return func(_ context.Context, l client.ObjectList, opts ...client.ListOption) error {
 		ml, ok := l.(*metav1.PartialObjectMetadataList)
 		if !ok {
 			return errors.Errorf("listed %T, not metadata", l)
+		}
+		if lo := (&client.ListOptions{}).ApplyOptions(opts); lo.Limit != 1 {
+			return errors.Errorf("listed up to %d objects, not 1", lo.Limit)
 		}
 		for _, o := range objs {
 			if o.GetAPIVersion() == ml.APIVersion && o.GetKind()+"List" == ml.Kind {
