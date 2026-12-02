@@ -346,11 +346,22 @@ func runtimeStandby() xpv2.Condition {
 	return v1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over").WithObservedGeneration(1)
 }
 
-// service returns a provider's Service, selecting the supplied labels.
+// service returns the Service of the provider with the supplied name, selecting
+// the supplied labels.
 func service(name string, selector map[string]string) *corev1.Service {
+	return namedService(name, name, selector)
+}
+
+// namedService returns a Service with the supplied name, which the supplied
+// provider controls.
+func namedService(name, provider string, selector map[string]string) *corev1.Service {
 	return &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
-		Spec:       corev1.ServiceSpec{Selector: selector},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:       ns,
+			Name:            name,
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: v1.SchemeGroupVersion.String(), Kind: v1.ProviderKind, Name: provider, UID: types.UID(provider), Controller: new(true)}},
+		},
+		Spec: corev1.ServiceSpec{Selector: selector},
 	}
 }
 
@@ -464,33 +475,6 @@ func newScheme() *runtime.Scheme {
 // newClient returns a fake API server that stores the supplied objects, and a
 // client of it that the supplied functions intercept.
 func newClient(fns interceptor.Funcs, objs ...client.Object) (client.WithWatch, client.Client) {
-	// Activation finds a provider's Service by building it from the
-	// provider and its runtime config. Every Service a test supplies
-	// belongs to a provider that uses the default runtime config.
-	providers := map[string]bool{}
-	configured := false
-	for _, o := range objs {
-		switch o.(type) {
-		case *v1.Provider:
-			providers[o.GetName()] = true
-		case *v1beta1.DeploymentRuntimeConfig:
-			configured = configured || o.GetName() == "default"
-		}
-	}
-	for _, o := range objs {
-		if _, ok := o.(*corev1.Service); !ok {
-			continue
-		}
-		if !providers[o.GetName()] {
-			objs = append(objs, provider(o.GetName()))
-			providers[o.GetName()] = true
-		}
-		if !configured {
-			objs = append(objs, runtimeConfig("default", nil))
-			configured = true
-		}
-	}
-
 	server := fake.NewClientBuilder().
 		WithScheme(newScheme()).
 		WithObjects(objs...).
@@ -1356,6 +1340,40 @@ func TestReconcile(t *testing.T) {
 					lockRevision("lock-1", 1, withPackages(providerA1), withActive(v1alpha1.Committed(), t0.Add(-time.Hour)), withPhase(v1alpha1.PhaseDone)),
 					lockRevision("lock-2", 2, withPackages(providerA2), withFinalizers(fin), withActive(v1alpha1.Activating(), t0.Add(-11*time.Minute)), withPhase(v1alpha1.PhaseHandOff), withPrevious("lock-1")),
 					provider("provider-a"),
+					providerRevision("provider-a-1", v1.PackageRevisionInactive, validated(), runtimeStopped()),
+					providerRevision("provider-a-2", v1.PackageRevisionActive, validated(), runtimeUnhealthy("crashloop")),
+					service("provider-a", selecting("provider-a-2")),
+				},
+				packages: map[string]*content.Package{refA1: pkg(v1Only()), refA2: pkg(v1AndV2())},
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]*v1alpha1.LockRevision{
+						"lock-1": lockRevision("lock-1", 1, withPackages(providerA1), withActive(v1alpha1.Committed(), t0.Add(-time.Hour)), withPhase(v1alpha1.PhaseDone)),
+						"lock-2": lockRevision("lock-2", 2, withPackages(providerA2),
+							withActive(v1alpha1.Failed().WithMessage(`Provider provider-a: Package runtime health is "False" with message: crashloop`), t0),
+							withPhase(v1alpha1.PhaseHandOff), withPrevious("lock-1"),
+							withFailures(v1alpha1.PackageFailure{Kind: plan.KindProvider, Name: "provider-a", Message: `Package runtime health is "False" with message: crashloop`})),
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{"provider-a-1": v1.PackageRevisionActive, "provider-a-2": v1.PackageRevisionInactive},
+					Selectors:     map[string]map[string]string{"provider-a": selecting("provider-a-1")},
+					Applied:       []applied{{Kind: "CustomResourceDefinition", Name: "widgets.example.org", Controller: "provider-a-1", Owner: "provider-a", Versions: []string{"v1"}}},
+					Events:        []event.Event{event.Warning("Activate", errors.New(`Provider provider-a: Package runtime health is "False" with message: crashloop`))},
+				},
+			},
+		},
+		"DeadlineAbortsWithMissingRuntimeConfig": {
+			reason: "Aborting mustn't depend on the runtime config the failing change references. A provider whose runtime config doesn't exist still aborts, and its Service points back at the old runtime.",
+			args: args{
+				lr: "lock-2",
+				objects: []client.Object{
+					lockRevision("lock-1", 1, withPackages(providerA1), withActive(v1alpha1.Committed(), t0.Add(-time.Hour)), withPhase(v1alpha1.PhaseDone)),
+					lockRevision("lock-2", 2, withPackages(providerA2), withFinalizers(fin), withActive(v1alpha1.Activating(), t0.Add(-11*time.Minute)), withPhase(v1alpha1.PhaseHandOff), withPrevious("lock-1")),
+					func() *v1.Provider {
+						p := provider("provider-a")
+						p.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "does-not-exist"}
+						return p
+					}(),
 					providerRevision("provider-a-1", v1.PackageRevisionInactive, validated(), runtimeStopped()),
 					providerRevision("provider-a-2", v1.PackageRevisionActive, validated(), runtimeUnhealthy("crashloop")),
 					service("provider-a", selecting("provider-a-2")),

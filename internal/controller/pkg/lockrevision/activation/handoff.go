@@ -22,8 +22,10 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -212,34 +214,43 @@ func (r *Reconciler) safeHandoff(ctx context.Context, from, to v1.PackageRevisio
 	return true
 }
 
-// selectRevision points a provider's Service at a revision's runtime. The
-// runtime controller creates the Service, and owns everything but its
-// selector.
+// selectRevision points the Services a provider controls at a revision's
+// runtime. The runtime controller creates them, and owns everything but their
+// selectors. We find them by their controller rather than by the name the
+// provider's runtime config gives them, because that config may be the change
+// that's failing, and aborting mustn't depend on it.
 func (r *Reconciler) selectRevision(ctx context.Context, pkg, rev string) error {
-	p := &v1.Provider{}
-	if err := r.client.Get(ctx, types.NamespacedName{Name: pkg}, p); err != nil {
-		return errors.Wrapf(err, "cannot get Provider %s", pkg)
+	l := &corev1.ServiceList{}
+	if err := r.client.List(ctx, l, client.InNamespace(r.apply.Namespace())); err != nil {
+		return errors.Wrapf(err, "cannot list the Services of %s", pkg)
 	}
-	want, err := runtime.ProviderService(ctx, r.client, r.config, r.apply.Namespace(), p)
-	if err != nil {
-		return errors.Wrapf(err, "cannot determine the Service of %s", pkg)
+	found := false
+	for _, svc := range l.Items {
+		ref := metav1.GetControllerOf(&svc)
+		if ref == nil || ref.Name != pkg || schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind).GroupKind() != v1.ProviderGroupVersionKind.GroupKind() {
+			continue
+		}
+		found = true
+		if svc.Spec.Selector[v1.LabelRevision] == rev && len(svc.Spec.Selector) == 1 {
+			continue
+		}
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "Service",
+			"metadata":   map[string]any{"namespace": svc.GetNamespace(), "name": svc.GetName()},
+			"spec":       map[string]any{"selector": map[string]any{v1.LabelRevision: rev}},
+		}}
+		//nolint:staticcheck // See Applier.Apply.
+		if err := r.client.Patch(ctx, u, client.Apply, client.FieldOwner(apply.FieldOwner), client.ForceOwnership); err != nil {
+			return errors.Wrapf(err, "cannot point Service %s of %s at %s", svc.GetName(), pkg, rev)
+		}
 	}
-	svc := &corev1.Service{}
-	if err := r.client.Get(ctx, types.NamespacedName{Namespace: want.GetNamespace(), Name: want.GetName()}, svc); err != nil {
-		// The runtime controller may not have created it yet.
-		return errors.Wrapf(err, "cannot get the Service of %s", pkg)
+	if !found {
+		// The runtime controller may not have created it yet, or the
+		// provider is gone.
+		return errors.Wrapf(kerrors.NewNotFound(corev1.Resource("services"), pkg), "cannot find the Service of %s", pkg)
 	}
-	if svc.Spec.Selector[v1.LabelRevision] == rev && len(svc.Spec.Selector) == 1 {
-		return nil
-	}
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Service",
-		"metadata":   map[string]any{"namespace": svc.GetNamespace(), "name": svc.GetName()},
-		"spec":       map[string]any{"selector": map[string]any{v1.LabelRevision: rev}},
-	}}
-	//nolint:staticcheck // See Applier.Apply.
-	return errors.Wrapf(r.client.Patch(ctx, u, client.Apply, client.FieldOwner(apply.FieldOwner), client.ForceOwnership), "cannot point the Service of %s at %s", pkg, rev)
+	return nil
 }
 
 func metav1IsControlledBy(o, owner metav1.Object) bool {

@@ -23,6 +23,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	corev1 "k8s.io/api/core/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -367,7 +369,7 @@ func TestHandOff(t *testing.T) {
 				changes: []*change{{key: plan.KeyOf(providerA2), to: providerA2}},
 			},
 			want: want{
-				err:     errors.Wrap(errors.New(`services "provider-a" not found`), "cannot get the Service of provider-a"),
+				err:     errors.Wrap(kerrors.NewNotFound(corev1.Resource("services"), "provider-a"), "cannot find the Service of provider-a"),
 				desired: map[string]v1.PackageRevisionDesiredState{"provider-a-2": v1.PackageRevisionActive},
 			},
 		},
@@ -474,7 +476,7 @@ func TestHandOverAll(t *testing.T) {
 				},
 			},
 			want: want{
-				err:     errors.Wrap(errors.New(`services "provider-a" not found`), "cannot get the Service of provider-a"),
+				err:     errors.Wrap(kerrors.NewNotFound(corev1.Resource("services"), "provider-a"), "cannot find the Service of provider-a"),
 				desired: map[string]v1.PackageRevisionDesiredState{"provider-a-2": v1.PackageRevisionActive},
 			},
 		},
@@ -786,27 +788,26 @@ func TestSelectRevision(t *testing.T) {
 			},
 			want: want{selectors: map[string]map[string]string{"provider-a": selecting("provider-a-2")}},
 		},
-		"RuntimeConfigNamesService": {
-			reason: "We should point the Service the provider's runtime config names at the supplied revision.",
+		"CustomNamedService": {
+			reason: "We should point a Service the provider controls at the supplied revision, whatever its runtime config names it.",
 			args: args{
-				objects: []client.Object{
-					func() *v1.Provider {
-						p := provider("provider-a")
-						p.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "custom"}
-						return p
-					}(),
-					&v1beta1.DeploymentRuntimeConfig{
-						ObjectMeta: metav1.ObjectMeta{Name: "custom"},
-						Spec: v1beta1.DeploymentRuntimeConfigSpec{ServiceTemplate: &v1beta1.ServiceTemplate{
-							Metadata: &v1beta1.ObjectMeta{Name: new("webhooks")},
-						}},
-					},
-					service("webhooks", selecting("provider-a-1")),
-				},
-				pkg: "provider-a",
-				rev: "provider-a-2",
+				objects: []client.Object{namedService("webhooks", "provider-a", selecting("provider-a-1"))},
+				pkg:     "provider-a",
+				rev:     "provider-a-2",
 			},
 			want: want{selectors: map[string]map[string]string{"webhooks": selecting("provider-a-2")}},
+		},
+		"OtherProvidersService": {
+			reason: "We shouldn't touch a Service another provider controls, even if it's named after this one.",
+			args: args{
+				objects: []client.Object{namedService("provider-a", "provider-b", selecting("provider-b-1"))},
+				pkg:     "provider-a",
+				rev:     "provider-a-2",
+			},
+			want: want{
+				err:       errors.Wrap(kerrors.NewNotFound(corev1.Resource("services"), "provider-a"), "cannot find the Service of provider-a"),
+				selectors: map[string]map[string]string{"provider-a": selecting("provider-b-1")},
+			},
 		},
 		"SelectsOnlyRevision": {
 			reason: "The Service should select only the revision's pods.",
@@ -830,13 +831,13 @@ func TestSelectRevision(t *testing.T) {
 			want: want{selectors: map[string]map[string]string{"provider-a": selecting("provider-a-2")}},
 		},
 		"NoService": {
-			reason: "We should return an error if the runtime controller hasn't created the Service yet.",
+			reason: "We should return a not found error if the runtime controller hasn't created the Service yet.",
 			args: args{
-				objects: []client.Object{provider("provider-a"), runtimeConfig("default", nil)},
+				objects: []client.Object{provider("provider-a")},
 				pkg:     "provider-a",
 				rev:     "provider-a-2",
 			},
-			want: want{err: errors.Wrap(errors.New(`services "provider-a" not found`), "cannot get the Service of provider-a")},
+			want: want{err: errors.Wrap(kerrors.NewNotFound(corev1.Resource("services"), "provider-a"), "cannot find the Service of provider-a")},
 		},
 		"PatchError": {
 			reason: "We should return an error if we can't point the Service at the revision.",
@@ -849,7 +850,7 @@ func TestSelectRevision(t *testing.T) {
 				rev: "provider-a-2",
 			},
 			want: want{
-				err:       errors.Wrap(errBoom, "cannot point the Service of provider-a at provider-a-2"),
+				err:       errors.Wrap(errBoom, "cannot point Service provider-a of provider-a at provider-a-2"),
 				selectors: map[string]map[string]string{"provider-a": selecting("provider-a-1")},
 			},
 		},
