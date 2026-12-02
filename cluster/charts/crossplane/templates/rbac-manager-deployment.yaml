@@ -91,6 +91,9 @@ spec:
         args:
         - rbac
         - start
+        {{- if .Values.lockRevisions.enabled }}
+        - --enable-lock-revisions
+        {{- end }}
         {{- range $arg := .Values.rbacManager.args }}
         - {{ $arg }}
         {{- end }}

@@ -151,6 +151,9 @@ spec:
         args:
         - core
         - start
+        {{- if .Values.lockRevisions.enabled }}
+        - --enable-lock-revisions
+        {{- end }}
         {{- range $arg := .Values.args }}
         - {{ $arg }}
         {{- end }}

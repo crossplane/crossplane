@@ -51,8 +51,9 @@ func init() {
 	environment.AddTestSuite(SuiteLockRevisions,
 		config.WithHelmInstallOpts(
 			helm.WithArgs(
-				"--set args={--debug,--enable-lock-revisions,--package-activation-deadline=5m}",
-				"--set rbacManager.args={--debug,--enable-lock-revisions}",
+				"--set lockRevisions.enabled=true",
+				"--set args={--debug,--package-activation-deadline=5m}",
+				"--set rbacManager.args={--debug}",
 			),
 		),
 		config.WithLabelsToSelect(features.Labels{

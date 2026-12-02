@@ -707,7 +707,7 @@ This table lists every API change:
 | LockRevision | New, `pkg.crossplane.io/v1alpha1`, cluster scoped. See below. |
 | Package metadata | No schema change. New provider capability, `SafeHandoff`. |
 | Composite resources | Call the newest active function revision that reports `Healthy`. |
-| Feature flags | New alpha flag, `--enable-lock-revisions`, for both core Crossplane and the RBAC manager. New `--package-activation-deadline` flag. The dependency upgrade and downgrade flags and provider deletion protection have no effect with LockRevisions. |
+| Feature flags | New alpha flag, `--enable-lock-revisions`, for both core Crossplane and the RBAC manager. The Helm chart's `lockRevisions.enabled` value sets it for both. New `--package-activation-deadline` flag. The dependency upgrade and downgrade flags and provider deletion protection have no effect with LockRevisions. |
 
 A LockRevision has these fields. Every field of the spec except
 `desiredState` is immutable.
