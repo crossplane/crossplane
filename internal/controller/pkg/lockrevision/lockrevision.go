@@ -72,7 +72,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		manager.WithPollInterval(o.PollInterval),
 		manager.WithLogger(ml),
 		manager.WithRecorder(mr))
-	ad := adoption.NewAdopter(mgr.GetClient(), reg, pl, adoption.WithLogger(ml), adoption.WithRecorder(mr))
+	ad := adoption.NewAdopter(mgr.GetClient(), reg, adoption.WithLogger(ml), adoption.WithRecorder(mr))
 	if err := manager.Setup(mgr, m, ad.Adopt, ro); err != nil {
 		return errors.Wrap(err, "cannot set up the package manager controller")
 	}

@@ -35,7 +35,6 @@ import (
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
-	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/manager"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
 
@@ -110,7 +109,7 @@ func TestLock(t *testing.T) {
 		want   want
 	}{
 		"RootAndDependency": {
-			reason: "A package with the derived name that another running package depends on was installed by the package manager. Each keeps the revision it runs, with its settings, and pins the digest its tag resolves to. Nothing resolves dependencies yet.",
+			reason: "A package with the derived name that another running package depends on was installed by the package manager. Each keeps the revision it runs, with its settings, and pins the digest its tag resolves to. The dependency is linked to the package that satisfies it.",
 			args: args{running: []Running{
 				{Kind: plan.KindProvider, Name: "crossplane-contrib-provider-nop", Ref: nop + ":v0.2.1", Revision: "crossplane-contrib-provider-nop-0123456789ab", Settings: runtimeDefaults, Controls: true},
 				{Kind: plan.KindConfiguration, Name: "depends-on-provider-nop", Ref: dependsOnNop + ":v0.2.1", Revision: "depends-on-provider-nop-0123456789ab", Settings: configDefaults, Controls: true},
@@ -118,7 +117,7 @@ func TestLock(t *testing.T) {
 			want: want{pkgs: []v1alpha1.LockedPackage{
 				{
 					APIVersion: plan.APIVersion, Kind: plan.KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: "depends-on-provider-nop-0123456789ab", Settings: configDefaults,
-					Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(plan.KindProvider), Constraints: "v0.2.1"}},
+					Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(plan.KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied}},
 				},
 				{APIVersion: plan.APIVersion, Kind: plan.KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "crossplane-contrib-provider-nop-0123456789ab", Settings: runtimeDefaults, APIs: nopAPIs},
 			}},
@@ -311,7 +310,7 @@ func TestAdoptOnce(t *testing.T) {
 	lNop := v1alpha1.LockedPackage{APIVersion: plan.APIVersion, Kind: plan.KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "crossplane-contrib-provider-nop-0123456789ab", Settings: runtimeDefaults, APIs: nopAPIs}
 	lCfg := v1alpha1.LockedPackage{
 		APIVersion: plan.APIVersion, Kind: plan.KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: "depends-on-provider-nop-0123456789ab", Settings: configDefaults,
-		Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(plan.KindProvider), Constraints: "v0.2.1"}},
+		Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(plan.KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied}},
 	}
 	committed := func(name string, rev int64, pkgs ...v1alpha1.LockedPackage) v1alpha1.LockRevision {
 		lr := v1alpha1.LockRevision{Spec: v1alpha1.LockRevisionSpec{Revision: rev, DesiredState: v1alpha1.LockRevisionActive, Packages: pkgs}}
@@ -433,10 +432,7 @@ func TestAdoptOnce(t *testing.T) {
 					return nil
 				},
 			}
-			// Resolving dependencies would satisfy the configuration's,
-			// but here it changes nothing, so adoption locks what runs.
-			p := manager.PlannerFn(func(_ context.Context, in plan.Input) plan.Plan { return plan.Plan{Packages: in.Installed} })
-			err := NewAdopter(c, reg(), p).AdoptOnce(t.Context())
+			err := NewAdopter(c, reg()).AdoptOnce(t.Context())
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nAdoptOnce(...): -want error, +got error:\n%s", tc.reason, diff)
 			}

@@ -123,6 +123,36 @@ func LockDependency(d pkgmetav1.Dependency) (v1alpha1.LockedDependency, error) {
 	return lockedDependency(dep), nil
 }
 
+// Link each unresolved dependency of a set of packages to the package in the
+// set that satisfies it, if one does: the one of its kind from its repository,
+// whose version meets its constraints. A Function must also have the name the
+// package manager derives for it. Link fetches nothing, so it doesn't match a
+// dependency by API. It leaves a dependency nothing satisfies unresolved, and
+// planning leaves it so until the package that declares it changes.
+func Link(pkgs []v1alpha1.LockedPackage) []v1alpha1.LockedPackage {
+	out := slices.Clone(pkgs)
+	for i := range out {
+		if out[i].Settings.SkipDependencyResolution {
+			continue
+		}
+		out[i].Dependencies = slices.Clone(out[i].Dependencies)
+		for j, d := range out[i].Dependencies {
+			if d.SatisfiedBy != "" {
+				continue
+			}
+			for _, l := range pkgs {
+				if l.Kind != SatisfiedBy(d).Kind || Repository(l.Source) != Repository(d.Package) || l.Kind == KindFunction && l.Name != DerivedName(d.Package) {
+					continue
+				}
+				if ok, check, err := satisfies(recorded(l), d.Constraints); err == nil && ok {
+					out[i].Dependencies[j].SatisfiedBy, out[i].Dependencies[j].MatchedBy, out[i].Dependencies[j].ConstraintCheck = l.Name, v1alpha1.MatchedByRepository, check
+				}
+			}
+		}
+	}
+	return out
+}
+
 func lockedDependency(dep dependency) v1alpha1.LockedDependency {
 	ld := v1alpha1.LockedDependency{Package: dep.source, Constraints: dep.constraints}
 	switch {

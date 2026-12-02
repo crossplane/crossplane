@@ -1984,3 +1984,74 @@ func removesFieldFrom(from, to string) ValidatorFn {
 		return []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaFieldRemoved, API: "providerconfigs.aws.upbound.io", Version: "v1beta1", Field: "spec.old"}}, nil
 	}
 }
+
+func TestLink(t *testing.T) {
+	type args struct {
+		pkgs []v1alpha1.LockedPackage
+	}
+	type want struct {
+		pkgs []v1alpha1.LockedPackage
+	}
+
+	nop021 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "provider-nop-adopted", Settings: runtimeDefaults}
+	fnDummy := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.0", Digest: dDummy040, Revision: "function-dummy-adopted", Settings: runtimeDefaults}
+	ccDummy := fnDummy
+	ccDummy.Name = DerivedName(dummy)
+	dependent := func(s v1alpha1.PackageSettings, deps ...v1alpha1.LockedDependency) v1alpha1.LockedPackage {
+		return v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: "platform-adopted", Settings: s, Dependencies: deps}
+	}
+	onNop := func(constraints string) v1alpha1.LockedDependency {
+		return v1alpha1.LockedDependency{Package: nop, Type: new(KindProvider), Constraints: constraints}
+	}
+	onDummy := v1alpha1.LockedDependency{Package: dummy, Type: new(KindFunction), Constraints: "v0.4.0"}
+	linked := func(d v1alpha1.LockedDependency, by string) v1alpha1.LockedDependency {
+		d.SatisfiedBy, d.MatchedBy, d.ConstraintCheck = by, v1alpha1.MatchedByRepository, v1alpha1.ConstraintSatisfied
+		return d
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"Satisfied": {
+			reason: "A dependency is linked to the package of its kind from its repository whose version meets its constraints.",
+			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onNop(">=v0.2.0")), nop021}},
+			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, linked(onNop(">=v0.2.0"), "provider-nop")), nop021}},
+		},
+		"ConstraintNotMet": {
+			reason: "A dependency the package from its repository doesn't satisfy stays unresolved, rather than recording a version it doesn't accept.",
+			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onNop(">=v0.3.0")), nop021}},
+			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onNop(">=v0.3.0")), nop021}},
+		},
+		"NothingFromItsRepository": {
+			reason: "A dependency nothing from its repository satisfies stays unresolved. Link doesn't fetch the dependency to match it by API.",
+			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onNop(">=v0.2.0"))}},
+			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onNop(">=v0.2.0"))}},
+		},
+		"AnotherKind": {
+			reason: "Only a package of the dependency's kind satisfies it, even from the dependency's repository.",
+			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, v1alpha1.LockedDependency{Package: dummy, Type: new(KindProvider), Constraints: "v0.4.0"}), ccDummy}},
+			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, v1alpha1.LockedDependency{Package: dummy, Type: new(KindProvider), Constraints: "v0.4.0"}), ccDummy}},
+		},
+		"FunctionWithAnotherName": {
+			reason: "Compositions refer to functions by name, so only a Function with the derived name satisfies a dependency on one.",
+			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onDummy), fnDummy}},
+			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onDummy), fnDummy}},
+		},
+		"SkipsDependencyResolution": {
+			reason: "A package that skips dependency resolution keeps its dependencies unresolved.",
+			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", SkipDependencyResolution: true}, onNop(">=v0.2.0")), nop021}},
+			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", SkipDependencyResolution: true}, onNop(">=v0.2.0")), nop021}},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := Link(tc.args.pkgs)
+			if diff := cmp.Diff(tc.want.pkgs, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nLink(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}

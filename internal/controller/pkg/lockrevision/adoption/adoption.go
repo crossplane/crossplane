@@ -96,7 +96,8 @@ type Running struct {
 // manager would derive for it, and another running package depends on it.
 // Where two running packages come from the same repository, or define the same
 // APIs, only the one whose revision controls its objects is locked. Planning
-// reports a conflict for the other.
+// reports a conflict for the other. Each dependency is linked to the locked
+// package from its repository that satisfies it, if one does.
 func Lock(ctx context.Context, running []Running, reg plan.Registry) ([]v1alpha1.LockedPackage, map[plan.Key]error) {
 	running = slices.Clone(running)
 	slices.SortFunc(running, func(a, b Running) int {
@@ -185,7 +186,7 @@ func Lock(ctx context.Context, running []Running, reg plan.Registry) ([]v1alpha1
 			out = append(out, l)
 		}
 	}
-	return out, skipped
+	return plan.Link(out), skipped
 }
 
 func overlaps(a, b []string) bool {
@@ -196,7 +197,6 @@ func overlaps(a, b []string) bool {
 type Adopter struct {
 	client   client.Client
 	registry plan.Registry
-	planner  manager.Planner
 
 	log    logging.Logger
 	record event.Recorder
@@ -216,9 +216,9 @@ func WithRecorder(r event.Recorder) Option {
 }
 
 // NewAdopter returns an Adopter that fetches packages from the supplied
-// registry, and resolves their dependencies with the supplied planner.
-func NewAdopter(c client.Client, r plan.Registry, p manager.Planner, opts ...Option) *Adopter {
-	a := &Adopter{client: c, registry: r, planner: p, log: logging.NewNopLogger(), record: event.NewNopRecorder()}
+// registry.
+func NewAdopter(c client.Client, r plan.Registry, opts ...Option) *Adopter {
+	a := &Adopter{client: c, registry: r, log: logging.NewNopLogger(), record: event.NewNopRecorder()}
 	for _, o := range opts {
 		o(a)
 	}
@@ -283,24 +283,6 @@ func (a *Adopter) AdoptOnce(ctx context.Context) error {
 		if _, ok := installed[plan.KeyOf(l)]; ok {
 			locked[i].InstalledBy = manager.InstalledBy(cp.Package(plan.KeyOf(l)))
 		}
-	}
-
-	// Resolve every dependency as planning will, without changing any
-	// package. Otherwise the first plan would differ from the adopted
-	// LockRevision though nothing changed. If resolving would change a
-	// revision, adoption locks what runs, and planning makes the change
-	// later, handing each runtime over.
-	pkgs := manager.Plannable(cp.Packages)
-	for i := range pkgs {
-		pkgs[i].Frozen = true
-		for _, l := range locked {
-			if plan.KeyOf(l) == pkgs[i].Key() {
-				pkgs[i].InstalledBy = l.InstalledBy
-			}
-		}
-	}
-	if p := a.planner.Plan(ctx, plan.Input{Packages: pkgs, Installed: locked}); sameRevisions(locked, p.Packages) {
-		locked = p.Packages
 	}
 
 	if active != nil && jsonEqual(active.Spec.Packages, locked) {
@@ -463,24 +445,6 @@ func settingsOf(r v1.PackageRevision) v1alpha1.PackageSettings {
 		}
 	}
 	return s
-}
-
-// sameRevisions returns true if two sets of packages lock the same packages at
-// the same revisions.
-func sameRevisions(a, b []v1alpha1.LockedPackage) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	revs := map[plan.Key]string{}
-	for _, l := range a {
-		revs[plan.KeyOf(l)] = l.Revision
-	}
-	for _, l := range b {
-		if r, ok := revs[plan.KeyOf(l)]; !ok || r != l.Revision {
-			return false
-		}
-	}
-	return true
 }
 
 // apis returns the APIs a revision records that it installed.
