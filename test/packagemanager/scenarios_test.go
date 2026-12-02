@@ -8821,17 +8821,23 @@ lockRevisions:
 		ReadyFor:           30 * time.Second,
 		ActivationDeadline: 54 * time.Second,
 		Steps: []Step{
-			// Install no more runtimes at once than activation hands over
-			// together. Install the family provider with the first member,
-			// so the member's dependency on it is already satisfied.
-			ApplyTogether(`
+			// Install the family provider before its members, so each
+			// member's dependency on it is already satisfied. The current
+			// package manager installs a second family provider if it
+			// resolves a member's dependencies before the family provider
+			// installed alongside it is in the Lock.
+			Apply(`
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:
   name: provider-family-aws
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
----
+`),
+			Settle{Quiet: 45 * time.Second},
+			// Install no more runtimes at once than activation hands over
+			// together.
+			Apply(`
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:
