@@ -185,7 +185,17 @@ func Lock(ctx context.Context, running []Running, reg plan.Registry) ([]v1alpha1
 			out = append(out, l)
 		}
 	}
-	return plan.Link(ctx, reg, out), skipped
+	return plan.Link(ctx, reg, packages(running), out), skipped
+}
+
+// packages returns the running packages as planning sees them. Planning
+// fetches a dependency with the pull secrets of the packages from its source.
+func packages(running []Running) []plan.Package {
+	out := make([]plan.Package, 0, len(running))
+	for _, r := range running {
+		out = append(out, plan.Package{Kind: r.Kind, Name: r.Name, Ref: r.Ref, Settings: r.Settings})
+	}
+	return out
 }
 
 func overlaps(a, b []string) bool {

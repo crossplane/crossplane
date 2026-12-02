@@ -129,12 +129,13 @@ func LockDependency(d pkgmetav1.Dependency) (v1alpha1.LockedDependency, error) {
 // repository, if that package's version meets its constraints. A Function must
 // also have the name the package manager derives for it. If nothing of its
 // kind comes from its repository, Link fetches the version planning would
-// install, and links the dependency to a package of its kind that defines
-// every API that version does. Link leaves a dependency it can't satisfy
-// unresolved, and planning leaves it so until the package that declares it
-// changes.
-func Link(ctx context.Context, reg Registry, pkgs []v1alpha1.LockedPackage) []v1alpha1.LockedPackage {
-	r := &resolution{p: &planner{reg: memoize(reg)}, nodes: map[Key]*node{}}
+// install, with the pull secrets of the control plane's packages from the
+// dependency's source, and links a dependency other than a Function to a
+// package of its kind that defines every API that version does. Link leaves a
+// dependency it can't satisfy unresolved, including one it can't fetch, and
+// planning leaves it so until the package that declares it changes.
+func Link(ctx context.Context, reg Registry, cp []Package, pkgs []v1alpha1.LockedPackage) []v1alpha1.LockedPackage {
+	r := &resolution{p: &planner{reg: memoize(reg), in: Input{Packages: cp}}, nodes: map[Key]*node{}}
 	for _, l := range pkgs {
 		r.nodes[KeyOf(l)] = recorded(l)
 	}
@@ -167,6 +168,10 @@ func (r *resolution) linked(ctx context.Context, d v1alpha1.LockedDependency) v1
 		if ok, check, err := satisfies(n, dep.constraints); err == nil && ok {
 			d.SatisfiedBy, d.MatchedBy, d.ConstraintCheck = n.key.Name, v1alpha1.MatchedByRepository, check
 		}
+		return d
+	}
+	if dep.kind == KindFunction {
+		// Compositions refer to functions by name.
 		return d
 	}
 	_, c, err := r.fetch(ctx, dep)

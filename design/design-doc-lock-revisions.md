@@ -696,14 +696,16 @@ can remove the label from any package it gets wrong. Where the cluster already
 has two copies of a provider, adoption locks the copy that controls the CRDs,
 and the other copy reports a conflict. Adoption links each dependency to the
 locked package that satisfies it, as planning would: the package from the
-dependency's repository, or, if there's none, one that defines every API the
-dependency does. It leaves a dependency nothing locked satisfies unresolved, and
-planning resolves it once the package that declares it changes. Until a root
-changes, the package manager leaves packages as they are, though each runtime
-restarts once to run its pinned digest. Each time Crossplane starts with the
-flag on, the package manager also locks any revision the existing controllers
-activated while the flag was off. It doesn't plan until it has locked what the
-control plane runs. While it can't, the Lock's `Synced` condition says why.
+dependency's repository, or, if there's none and the dependency isn't a
+function, one that defines every API the dependency does. It leaves a
+dependency unresolved if nothing locked satisfies it, or if it can't fetch the
+dependency to learn its APIs, and planning resolves it once the package that
+declares it changes. Until a root changes, the package manager leaves packages
+as they are, though each runtime restarts once to run its pinned digest. Each
+time Crossplane starts with the flag on, the package manager also locks any
+revision the existing controllers activated while the flag was off. It doesn't
+plan until it has locked what the control plane runs. While it can't, the
+Lock's `Synced` condition says why.
 
 Turning the flag off returns control to the existing controllers, which find the
 Lock they expect. Their revision names differ, so they replace each revision

@@ -161,11 +161,14 @@ type fakeRegistry struct {
 	refs map[string]Contents
 	tags map[string][]string
 	fail map[string]bool
+
+	// secrets are the pull secrets sources need.
+	secrets map[string]string
 }
 
-func (r fakeRegistry) Get(_ context.Context, ref string, _ ...string) (Contents, error) {
+func (r fakeRegistry) Get(_ context.Context, ref string, pullSecrets ...string) (Contents, error) {
 	src, _, _ := ParseRef(ref)
-	if r.fail[src] {
+	if s, ok := r.secrets[src]; r.fail[src] || ok && !slices.Contains(pullSecrets, s) {
 		return Contents{}, errors.Errorf("%s: 403 Forbidden", ref)
 	}
 	c, ok := r.refs[ref]
@@ -175,8 +178,8 @@ func (r fakeRegistry) Get(_ context.Context, ref string, _ ...string) (Contents,
 	return c, nil
 }
 
-func (r fakeRegistry) Versions(_ context.Context, source string, _ ...string) ([]string, error) {
-	if r.fail[source] {
+func (r fakeRegistry) Versions(_ context.Context, source string, pullSecrets ...string) ([]string, error) {
+	if s, ok := r.secrets[source]; r.fail[source] || ok && !slices.Contains(pullSecrets, s) {
 		return nil, errors.Errorf("%s: 403 Forbidden", source)
 	}
 	return r.tags[source], nil
@@ -2197,6 +2200,7 @@ func removesFieldFrom(from, to string) ValidatorFn {
 
 func TestLink(t *testing.T) {
 	type args struct {
+		cp   []Package
 		pkgs []v1alpha1.LockedPackage
 
 		// reg defaults to registry().
@@ -2207,7 +2211,15 @@ func TestLink(t *testing.T) {
 	}
 
 	nop021 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "provider-nop-adopted", Settings: runtimeDefaults, APIs: nopAPIs}
-	fnDummy := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.0", Digest: dDummy040, Revision: "function-dummy-adopted", Settings: runtimeDefaults}
+	// function-dummy has an input CRD.
+	dummyAPIs := []string{"inputs.dummy.fn.crossplane.io"}
+	withInput := registry()
+	for _, ref := range []string{dummy + ":v0.4.0", dummy + "@" + dDummy040} {
+		c := withInput.refs[ref]
+		c.APIs = dummyAPIs
+		withInput.refs[ref] = c
+	}
+	fnDummy := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.0", Digest: dDummy040, Revision: "function-dummy-adopted", Settings: runtimeDefaults, APIs: dummyAPIs}
 	ccDummy := fnDummy
 	ccDummy.Name = DerivedName(dummy)
 	dependent := func(s v1alpha1.PackageSettings, deps ...v1alpha1.LockedDependency) v1alpha1.LockedPackage {
@@ -2248,6 +2260,15 @@ func TestLink(t *testing.T) {
 			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onFamily), upFamily}},
 			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, byAPI(onFamily, "upbound-provider-family-aws")), upFamily}},
 		},
+		"FetchesWithPullSecrets": {
+			reason: "Link fetches a dependency with the pull secrets of the control plane's packages from its source, as planning does, including one adoption doesn't lock.",
+			args: args{
+				cp:   []Package{{Kind: KindProvider, Name: "provider-family-aws", Ref: familyAWS + ":v2.9.0", InstalledBy: v1alpha1.InstalledByUser, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "default", PackagePullSecrets: []string{"creds"}}}},
+				pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onFamily), upFamily},
+				reg:  fakeRegistry{refs: registry().refs, tags: registry().tags, secrets: map[string]string{familyAWS: "creds"}},
+			},
+			want: want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, byAPI(onFamily, "upbound-provider-family-aws")), upFamily}},
+		},
 		"Unfetchable": {
 			reason: "A dependency Link can't fetch, to learn which APIs it defines, stays unresolved.",
 			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onFamily), upFamily}, reg: without(registry(), familyAWS+":v2.9.0")},
@@ -2264,8 +2285,8 @@ func TestLink(t *testing.T) {
 			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, v1alpha1.LockedDependency{Package: dummy, Type: new(KindProvider), Constraints: "v0.4.0"}), ccDummy}},
 		},
 		"FunctionWithAnotherName": {
-			reason: "Compositions refer to functions by name, so only a Function with the derived name satisfies a dependency on one.",
-			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onDummy), fnDummy}},
+			reason: "Compositions refer to functions by name, so only a Function with the derived name satisfies a dependency on one, even one that defines the same APIs.",
+			args:   args{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onDummy), fnDummy}, reg: withInput},
 			want:   want{pkgs: []v1alpha1.LockedPackage{dependent(configDefaults, onDummy), fnDummy}},
 		},
 		"SkipsDependencyResolution": {
@@ -2281,7 +2302,7 @@ func TestLink(t *testing.T) {
 			if tc.args.reg != nil {
 				reg = tc.args.reg
 			}
-			got := Link(t.Context(), reg, tc.args.pkgs)
+			got := Link(t.Context(), reg, tc.args.cp, tc.args.pkgs)
 			if diff := cmp.Diff(tc.want.pkgs, got, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nLink(...): -want, +got:\n%s", tc.reason, diff)
 			}
