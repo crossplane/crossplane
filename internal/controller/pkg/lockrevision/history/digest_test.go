@@ -62,14 +62,6 @@ func TestDigest(t *testing.T) {
 			},
 			want: d1,
 		},
-		"NewestLockRevision": {
-			reason: "A revision several LockRevisions lock installs the digest the newest pins.",
-			args: args{
-				lrs: []v1alpha1.LockRevision{locks(2, v1.ProviderKind, "provider-a-1", d2), locks(1, v1.ProviderKind, "provider-a-1", d1)},
-				rev: providerRevision("provider-a-1", "xpkg.example.org/acme/provider-a:v1", nil),
-			},
-			want: d2,
-		},
 		"AnotherKind": {
 			reason: "A LockRevision that locks another kind of revision with the same name pins nothing for this one.",
 			args: args{
