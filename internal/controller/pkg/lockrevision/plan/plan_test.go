@@ -138,6 +138,8 @@ const (
 	rCCNopCustom021   = "crossplane-contrib-provider-nop-01a7462d8603"
 )
 
+var errBoom = errors.New("boom")
+
 var (
 	nopAPIs     = []string{"nopresources.nop.crossplane.io"}
 	accountAPIs = []string{"regions.account.aws.upbound.io"}
@@ -292,6 +294,25 @@ func TestPlan(t *testing.T) {
 	type want struct {
 		plan Plan
 	}
+
+	// Packages as LockRevisions lock them, for the rollback cases.
+	always := v1alpha1.PackageSettings{PackagePullPolicy: "Always", RuntimeConfigName: "default"}
+	nopAt031 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs}
+	nopAt040 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs}
+	nopAlwaysAt031 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNopAlways031, Settings: always, APIs: nopAPIs}
+	nopAlwaysAt040 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNopAlways040, Settings: always, APIs: nopAPIs}
+	dummyAt040 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.0", Digest: dDummy040, Revision: "function-dummy-040", Settings: runtimeDefaults}
+	dummyAt041 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults}
+	platformDep := func(constraints string) []v1alpha1.LockedDependency {
+		return []v1alpha1.LockedDependency{{Package: nop, Type: new(KindProvider), Constraints: constraints, SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied}}
+	}
+	platformAt100 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.0.0", Digest: dPlatform100, Revision: rPlatform100, Settings: configDefaults, Dependencies: platformDep(">=v0.3.0")}
+	platformAt110 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindConfiguration, Name: "platform", InstalledBy: v1alpha1.InstalledByUser, Source: platform, Version: "v1.1.0", Digest: dPlatform110, Revision: rPlatform110, Settings: configDefaults, Dependencies: platformDep(">=v0.3.1")}
+	ccNopAt031 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rCCNop031, Settings: runtimeDefaults, APIs: nopAPIs}
+	ccNopCustomAt031 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: "crossplane-contrib-provider-nop-custom", Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "custom"}, APIs: nopAPIs}
+	ccFamilyAt290 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "crossplane-contrib-provider-family-aws", InstalledBy: v1alpha1.InstalledByPackageManager, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: rCCFamilyUp290, Settings: runtimeDefaults, APIs: familyAPIs}
+	nopUnfetchable := Hold{Reason: HoldUnpacking, Message: "cannot fetch Provider provider-nop: " + nop + ":v0.3.1: not found"}
+	platformUnfetchable := Hold{Reason: HoldUnpacking, Message: "cannot fetch Configuration platform: " + platform + ":v1.0.0: not found"}
 
 	// Revision names are part of the package manager's contract. Changing
 	// how they're derived would restart every runtime when Crossplane
@@ -1699,6 +1720,86 @@ func TestPlan(t *testing.T) {
 					},
 				},
 			}},
+		},
+		"RollbackKeepsDeletedRootDeleted": {
+			reason: "Changes don't return to an earlier LockRevision that installed a root someone has since deleted. Returning would install it again.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.3.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{nopAt040},
+				Earlier:   [][]v1alpha1.LockedPackage{{nopAt031, dummyAt040}},
+			}, reg: without(registry(), nop+":v0.3.1")},
+			want: want{plan: Plan{Packages: []v1alpha1.LockedPackage{nopAt040}, Held: map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: nopUnfetchable}}},
+		},
+		"RollbackKeepsOtherRoots": {
+			reason: "Changes don't return to an earlier LockRevision that installed another root at another revision. Returning would change a root nobody changed.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.3.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+					{Kind: KindFunction, Name: "function-dummy", Ref: dummy + ":v0.4.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{dummyAt041, nopAt040},
+				Earlier:   [][]v1alpha1.LockedPackage{{dummyAt040, nopAt031}},
+			}, reg: without(registry(), nop+":v0.3.1")},
+			want: want{plan: Plan{Packages: []v1alpha1.LockedPackage{dummyAt041, nopAt040}, Held: map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: nopUnfetchable}}},
+		},
+		"RollbackKeepsDependencySettings": {
+			reason: "Changes don't return to an earlier LockRevision that installed a dependency with other settings. Returning would undo a user's edit to them.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindConfiguration, Name: "platform", Ref: platform + ":v1.0.0", InstalledBy: v1alpha1.InstalledByUser, Settings: configDefaults},
+					{Kind: KindProvider, Name: "crossplane-contrib-provider-nop", Ref: nop + ":v0.3.1", InstalledBy: v1alpha1.InstalledByPackageManager, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "custom"}},
+				},
+				Installed: []v1alpha1.LockedPackage{platformAt110, ccNopCustomAt031},
+				Earlier:   [][]v1alpha1.LockedPackage{{platformAt100, ccNopAt031}},
+			}, reg: without(registry(), platform+":v1.0.0")},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{platformAt110, ccNopCustomAt031},
+				Held:     map[Key]Hold{{Kind: KindConfiguration, Name: "platform"}: platformUnfetchable},
+			}},
+		},
+		"RollbackFollowsAlwaysTag": {
+			reason: "A root whose pull policy is Always doesn't return to the digest an earlier LockRevision pinned. Its tag may have moved since.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.3.1", InstalledBy: v1alpha1.InstalledByUser, Settings: always},
+				},
+				Installed: []v1alpha1.LockedPackage{nopAlwaysAt040},
+				Earlier:   [][]v1alpha1.LockedPackage{{nopAlwaysAt031}},
+			}, reg: without(registry(), nop+":v0.3.1")},
+			want: want{plan: Plan{Packages: []v1alpha1.LockedPackage{nopAlwaysAt040}, Held: map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: nopUnfetchable}}},
+		},
+		"RollbackChecksCrossplaneConstraints": {
+			reason: "Changes don't return to an earlier LockRevision whose packages this Crossplane's version excludes. Planning resolves them instead.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.3.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{nopAt040},
+				Earlier:   [][]v1alpha1.LockedPackage{{ccFamilyAt290, nopAt031}},
+			}, reg: without(registry(), nop+":v0.3.1"), xp: crossplane("v1.11.0")},
+			want: want{plan: Plan{Packages: []v1alpha1.LockedPackage{nopAt040}, Held: map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: nopUnfetchable}}},
+		},
+		"RollbackIsValidated": {
+			reason: "Changes don't return to an earlier LockRevision whose packages the API server would reject. Planning resolves them instead.",
+			args: args{
+				in: Input{
+					Packages: []Package{
+						{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.3.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+					},
+					Installed: []v1alpha1.LockedPackage{nopAt040},
+					Earlier:   [][]v1alpha1.LockedPackage{{nopAt031}},
+				},
+				reg: without(registry(), nop+":v0.3.1"),
+				v: ValidatorFn(func(_ context.Context, _ Key, _, to *Contents) ([]v1alpha1.SchemaChange, error) {
+					if to.Digest == dNop031 {
+						return nil, errBoom
+					}
+					return nil, nil
+				}),
+			},
+			want: want{plan: Plan{Packages: []v1alpha1.LockedPackage{nopAt040}, Held: map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: nopUnfetchable}}},
 		},
 		"DeletingRootIsntRollback": {
 			reason: "Deleting a root doesn't return to the LockRevision from before someone created it. Its dependencies stay at the versions it needed.",
