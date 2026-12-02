@@ -247,7 +247,7 @@ func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
 
 	out := Plan{Held: map[Key]Hold{}}
 	var auto, manual []Key
-	tried := map[Key]bool{}
+	changing := map[Key]bool{}
 	for _, pkg := range in.Packages {
 		l, ok := p.installed[pkg.Key()]
 		if !p.changed(ctx, pkg, l, ok) {
@@ -257,7 +257,7 @@ func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
 			out.Held[pkg.Key()] = h
 			continue
 		}
-		tried[pkg.Key()] = true
+		changing[pkg.Key()] = true
 		if pkg.Manual {
 			manual = append(manual, pkg.Key())
 			continue
@@ -273,7 +273,7 @@ func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
 
 	// Returning to an earlier LockRevision restores what it installed,
 	// dependencies included, rather than resolving them again.
-	if r, ok := p.rollback(ctx, base, tried); ok {
+	if r, ok := p.rollback(ctx, base, changing); ok {
 		out.Packages = r.Packages
 		out.Changes = r.Changes
 		out.Approval = r.Approval
@@ -296,12 +296,12 @@ func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
 		return out
 	}
 	out.Approval = b.res.packages
-	out.ApprovalChanges = needsApproval(in, changes(a.res.packages, b.res.packages, b.res.replaced, b.sc))
+	out.ApprovalChanges = markApproval(in, changes(a.res.packages, b.res.packages, b.res.replaced, b.sc))
 	return out
 }
 
-// needsApproval says why each change that needs approval needs it.
-func needsApproval(in Input, cs []v1alpha1.PackageChange) []v1alpha1.PackageChange {
+// markApproval says why each change that needs approval needs it.
+func markApproval(in Input, cs []v1alpha1.PackageChange) []v1alpha1.PackageChange {
 	manual := map[Key]bool{}
 	for _, p := range in.Packages {
 		manual[p.Key()] = p.Manual

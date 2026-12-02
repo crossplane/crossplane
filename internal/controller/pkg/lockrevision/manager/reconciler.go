@@ -202,14 +202,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// report them while we aren't planning, and retry them with backoff.
 	pkgs := Plannable(cp.Packages)
 	holds, holding := FailedHolds(cp.LockRevisions, cp.Packages)
-	tried := maps.Clone(holds)
+	withheld := maps.Clone(holds)
 	for k, th := range r.holds.Holds(pkgs) {
 		if _, ok := holds[k]; ok {
 			continue
 		}
 		holds[k] = th.Hold
 		if !th.Due {
-			tried[k] = th.Hold
+			withheld[k] = th.Hold
 		}
 	}
 
@@ -225,7 +225,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		in := plan.Input{
 			Packages:  pkgs,
 			Installed: installed(active),
-			Holds:     tried,
+			Holds:     withheld,
 			Earlier:   Earlier(cp.LockRevisions),
 		}
 		p := r.planner.Plan(ctx, in)
@@ -233,7 +233,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// Remember what planning held back, and forget what it made.
 		// Planning didn't try what it was told to hold.
 		for _, pkg := range pkgs {
-			if _, ok := tried[pkg.Key()]; ok {
+			if _, ok := withheld[pkg.Key()]; ok {
 				continue
 			}
 			if h, ok := p.Held[pkg.Key()]; ok {
@@ -317,7 +317,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// The Lock mirrors the active LockRevision, in the format today's tools
 	// read.
 	want := LockPackages(history.Active(cp.LockRevisions))
-	if !jsonEqual(lock.Packages, want) {
+	if !JSONEqual(lock.Packages, want) {
 		lock.Packages = want
 		if err := r.client.Update(ctx, lock, client.FieldOwner(FieldOwner)); err != nil {
 			return reconcile.Result{}, fail(lock, reasonLock, errors.Wrap(err, "cannot update Lock"))
@@ -408,12 +408,12 @@ func LockRevisions(all []v1alpha1.LockRevision, p plan.Plan) (create, del []v1al
 	rev := history.MaxRevision(all)
 
 	for _, lr := range all {
-		if history.IsFailed(&lr) && !meta.WasDeleted(&lr) && lr.Spec.Base == base && jsonEqual(lr.Spec.Packages, p.Packages) {
+		if history.IsFailed(&lr) && !meta.WasDeleted(&lr) && lr.Spec.Base == base && JSONEqual(lr.Spec.Packages, p.Packages) {
 			return nil, nil
 		}
 	}
 
-	if !jsonEqual(p.Packages, installed(active)) {
+	if !JSONEqual(p.Packages, installed(active)) {
 		rev++
 		lr := newLockRevision(rev, base, v1alpha1.LockRevisionActive, p.Packages, p.Changes)
 		create = append(create, lr)
@@ -423,14 +423,14 @@ func LockRevisions(all []v1alpha1.LockRevision, p plan.Plan) (create, del []v1al
 	keep := ""
 	if p.Approval != nil {
 		for _, lr := range unstarted {
-			if lr.Spec.Base == base && jsonEqual(lr.Spec.Packages, p.Approval) {
+			if lr.Spec.Base == base && JSONEqual(lr.Spec.Packages, p.Approval) {
 				keep = lr.GetName()
 			}
 		}
 		if keep == "" {
 			ds := v1alpha1.LockRevisionInactive
 			for _, lr := range unstarted {
-				if lr.Spec.DesiredState == v1alpha1.LockRevisionActive && jsonEqual(needsApproval(lr.Spec.Changes), needsApproval(p.ApprovalChanges)) {
+				if lr.Spec.DesiredState == v1alpha1.LockRevisionActive && JSONEqual(needsApproval(lr.Spec.Changes), needsApproval(p.ApprovalChanges)) {
 					ds = v1alpha1.LockRevisionActive
 				}
 			}
@@ -473,9 +473,9 @@ func needsApproval(cs []v1alpha1.PackageChange) []v1alpha1.PackageChange {
 	return out
 }
 
-// jsonEqual returns true if two values have the same JSON encoding. API
+// JSONEqual returns true if two values have the same JSON encoding. API
 // objects omit empty fields, so it treats nil and empty as equal.
-func jsonEqual(a, b any) bool {
+func JSONEqual(a, b any) bool {
 	ja, _ := json.Marshal(a) //nolint:errchkjson // Can't fail; the types are plain API data.
 	jb, _ := json.Marshal(b) //nolint:errchkjson // Can't fail; the types are plain API data.
 	return bytes.Equal(ja, jb) || empty(ja) && empty(jb)

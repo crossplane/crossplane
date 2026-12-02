@@ -34,12 +34,12 @@ import (
 // and needs approval, like any other change. If it isn't valid, planning
 // resolves the changes instead. That never downgrades a dependency, so it may
 // succeed where returning can't.
-func (p *planner) rollback(ctx context.Context, base attempt, tried map[Key]bool) (Plan, bool) {
+func (p *planner) rollback(ctx context.Context, base attempt, changing map[Key]bool) (Plan, bool) {
 	for _, earlier := range p.in.Earlier {
-		if !p.returnsTo(earlier, tried) {
+		if !p.returnsTo(earlier, changing) {
 			continue
 		}
-		out, err := p.returnTo(ctx, base, earlier, tried)
+		out, err := p.returnTo(ctx, base, earlier, changing)
 		return out, err == nil
 	}
 	return Plan{}, false
@@ -51,7 +51,7 @@ func (p *planner) rollback(ctx context.Context, base attempt, tried map[Key]bool
 // back, must have the revision there that it has now. The earlier set must
 // have no other roots. Deleting a root isn't returning to the set from before
 // someone created it, so at least one root must change.
-func (p *planner) returnsTo(earlier []v1alpha1.LockedPackage, tried map[Key]bool) bool {
+func (p *planner) returnsTo(earlier []v1alpha1.LockedPackage, changing map[Key]bool) bool {
 	byKey := map[Key]v1alpha1.LockedPackage{}
 	roots := 0
 	for _, l := range earlier {
@@ -67,7 +67,7 @@ func (p *planner) returnsTo(earlier []v1alpha1.LockedPackage, tried map[Key]bool
 		if pkg.InstalledBy != v1alpha1.InstalledByUser {
 			// Returning doesn't undo an edit to the settings of a
 			// package the package manager installed.
-			if tried[pkg.Key()] || ok && !SameSettings(l.Settings, pkg.Settings) {
+			if changing[pkg.Key()] || ok && !SameSettings(l.Settings, pkg.Settings) {
 				return false
 			}
 			continue
@@ -76,7 +76,7 @@ func (p *planner) returnsTo(earlier []v1alpha1.LockedPackage, tried map[Key]bool
 		if !ok {
 			return false
 		}
-		if tried[pkg.Key()] {
+		if changing[pkg.Key()] {
 			// A root whose pull policy is Always follows its tag, which
 			// may have moved since.
 			if pkg.Settings.PackagePullPolicy == corev1.PullAlways || !Installs(l, pkg) {
@@ -93,7 +93,7 @@ func (p *planner) returnsTo(earlier []v1alpha1.LockedPackage, tried map[Key]bool
 }
 
 // returnTo returns a plan that returns to an earlier set of packages.
-func (p *planner) returnTo(ctx context.Context, base attempt, earlier []v1alpha1.LockedPackage, tried map[Key]bool) (Plan, error) {
+func (p *planner) returnTo(ctx context.Context, base attempt, earlier []v1alpha1.LockedPackage, changing map[Key]bool) (Plan, error) {
 	to := slices.Clone(earlier)
 	replaced := replacements(p.in.Installed, to)
 
@@ -120,18 +120,18 @@ func (p *planner) returnTo(ctx context.Context, base attempt, earlier []v1alpha1
 		return Plan{}, err
 	}
 
-	keys := sortedKeys(tried)
+	keys := sortedKeys(changing)
 	a := attempt{keys: keys, res: result{packages: to, replaced: replaced}, sc: sc}
 	cs := changes(p.in.Installed, to, replaced, sc)
 
 	approve := unapprovedBreaking(p.in, base, a, keys)
 	for _, pkg := range p.in.Packages {
-		approve = approve || tried[pkg.Key()] && pkg.Manual
+		approve = approve || changing[pkg.Key()] && pkg.Manual
 	}
 	if !approve {
 		return Plan{Packages: to, Changes: cs}, nil
 	}
-	return Plan{Packages: slices.Clone(p.in.Installed), Approval: to, ApprovalChanges: needsApproval(p.in, cs)}, nil
+	return Plan{Packages: slices.Clone(p.in.Installed), Approval: to, ApprovalChanges: markApproval(p.in, cs)}, nil
 }
 
 // replacements returns the packages the package manager installed that a set

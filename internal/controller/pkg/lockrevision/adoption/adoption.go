@@ -25,10 +25,8 @@ limitations under the License.
 package adoption
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"math"
 	"slices"
 	"time"
@@ -313,7 +311,7 @@ func (a *Adopter) AdoptOnce(ctx context.Context) error {
 		}
 	}
 
-	if active != nil && jsonEqual(active.Spec.Packages, locked) {
+	if active != nil && manager.JSONEqual(active.Spec.Packages, locked) {
 		// What adoption can lock is locked already.
 		return nil
 	}
@@ -486,12 +484,4 @@ func apis(r v1.PackageRevision) []string {
 		}
 	}
 	return out
-}
-
-// jsonEqual returns true if two values have the same JSON encoding. API
-// objects omit empty fields, so it treats nil and empty as equal.
-func jsonEqual(a, b any) bool {
-	ja, _ := json.Marshal(a) //nolint:errchkjson // Can't fail; the types are plain API data.
-	jb, _ := json.Marshal(b) //nolint:errchkjson // Can't fail; the types are plain API data.
-	return bytes.Equal(ja, jb)
 }
