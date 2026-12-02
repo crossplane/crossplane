@@ -1890,69 +1890,6 @@ func TestPlan(t *testing.T) {
 				},
 			}},
 		},
-		"AwaitingApprovalIsntPlannedAgain": {
-			reason: "While a LockRevision awaiting approval makes every change, planning returns it as it is, without fetching anything.",
-			args: args{in: Input{
-				Packages: []Package{
-					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults, Manual: true},
-				},
-				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
-				},
-				AwaitingApproval: &v1alpha1.LockRevisionSpec{
-					Packages: []v1alpha1.LockedPackage{
-						{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
-					},
-					Changes: []v1alpha1.PackageChange{
-						{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged, NeedsApproval: v1alpha1.ApprovalManualActivationPolicy},
-					},
-				},
-			}, reg: failing(registry(), nop)},
-			want: want{plan: Plan{
-				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
-				},
-				Approval: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
-				},
-				ApprovalChanges: []v1alpha1.PackageChange{
-					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged, NeedsApproval: v1alpha1.ApprovalManualActivationPolicy},
-				},
-			}},
-		},
-		"AwaitingApprovalIsPlannedAgainWhenRootChanges": {
-			reason: "A change a LockRevision awaiting approval doesn't make is planned, and the LockRevision awaiting approval is planned again on top of it.",
-			args: args{in: Input{
-				Packages: []Package{
-					{Kind: KindFunction, Name: "function-dummy", Ref: dummy + ":v0.4.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
-					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults, Manual: true},
-				},
-				Installed: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
-				},
-				AwaitingApproval: &v1alpha1.LockRevisionSpec{
-					Packages: []v1alpha1.LockedPackage{
-						{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
-					},
-				},
-			}},
-			want: want{plan: Plan{
-				Packages: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
-				},
-				Changes: []v1alpha1.PackageChange{
-					{Kind: KindFunction, Name: "function-dummy", To: dummy + ":v0.4.1", Schema: v1alpha1.SchemaUnchanged},
-				},
-				Approval: []v1alpha1.LockedPackage{
-					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
-					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
-				},
-				ApprovalChanges: []v1alpha1.PackageChange{
-					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged, NeedsApproval: v1alpha1.ApprovalManualActivationPolicy},
-				},
-			}},
-		},
 	}
 
 	for name, tc := range cases {

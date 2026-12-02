@@ -188,11 +188,6 @@ type Input struct {
 	// newest first. Returning every changed root to how one of them
 	// installed it returns to it, dependencies included.
 	Earlier [][]v1alpha1.LockedPackage
-
-	// AwaitingApproval is the spec of the LockRevision that awaits approval
-	// on top of the installed packages, if one does. While it covers every
-	// change, planning returns it rather than resolving the changes again.
-	AwaitingApproval *v1alpha1.LockRevisionSpec
 }
 
 // A Plan is the packages the next LockRevisions should contain.
@@ -270,16 +265,6 @@ func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
 		auto = append(auto, pkg.Key())
 	}
 	slices.SortFunc(auto, compareKeys)
-
-	// A LockRevision awaiting approval already covers every change, so
-	// there's nothing to resolve again until a user approves it or
-	// something changes.
-	if aw := in.AwaitingApproval; aw != nil && p.covers(aw.Packages, tried) {
-		out.Packages = slices.Clone(in.Installed)
-		out.Approval = aw.Packages
-		out.ApprovalChanges = aw.Changes
-		return out
-	}
 
 	// Changes build on the installed packages as they are recorded, which
 	// planning neither fetches nor checks again. So one installed package
@@ -522,46 +507,6 @@ func Installs(l v1alpha1.LockedPackage, p Package) bool {
 	}
 	d := PinnedDigest(p.Ref)
 	return d == "" || d == l.Digest
-}
-
-// covers returns true if a set of packages that awaits approval makes every
-// supplied change, and no root change that's since been undone.
-func (p *planner) covers(awaiting []v1alpha1.LockedPackage, changes map[Key]bool) bool {
-	pkgs := map[Key]Package{}
-	for _, pkg := range p.in.Packages {
-		pkgs[pkg.Key()] = pkg
-	}
-	byKey := map[Key]v1alpha1.LockedPackage{}
-	for _, l := range awaiting {
-		byKey[KeyOf(l)] = l
-	}
-	for k := range changes {
-		l, ok := byKey[k]
-		if !ok || !Installs(l, pkgs[k]) || pkgs[k].Refresh {
-			return false
-		}
-	}
-	for k, l := range byKey {
-		_, exists := pkgs[k]
-		if l.InstalledBy == v1alpha1.InstalledByUser && !exists {
-			// A root someone deleted.
-			return false
-		}
-		i, installed := p.installed[k]
-		if installed && i.Revision == l.Revision {
-			continue
-		}
-		// It changes a package. If that's a root, or a package someone
-		// edited the settings of, the change must still be wanted. A
-		// dependency's version changes because a root's does.
-		if l.InstalledBy == v1alpha1.InstalledByUser && !changes[k] {
-			return false
-		}
-		if installed && !SameSettings(l.Settings, i.Settings) && !changes[k] {
-			return false
-		}
-	}
-	return true
 }
 
 // unapprovedBreaking returns true if an attempt makes breaking schema changes

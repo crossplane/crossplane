@@ -213,11 +213,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			pkgs[i].Refresh = pkgs[i].Settings.PackagePullPolicy == corev1.PullAlways && r.refresh.Refresh(pkgs[i].Key())
 		}
 		in := plan.Input{
-			Packages:         pkgs,
-			Installed:        installed(active),
-			Holds:            tried,
-			Earlier:          Earlier(cp.LockRevisions),
-			AwaitingApproval: AwaitingApproval(cp.LockRevisions),
+			Packages:  pkgs,
+			Installed: installed(active),
+			Holds:     tried,
+			Earlier:   Earlier(cp.LockRevisions),
 		}
 		p := r.planner.Plan(ctx, in)
 
@@ -384,21 +383,6 @@ func Earlier(all []v1alpha1.LockRevision) [][]v1alpha1.LockedPackage {
 		}
 	}
 	return out
-}
-
-// AwaitingApproval returns the spec of the LockRevision that awaits approval
-// on top of the active one, if one does.
-func AwaitingApproval(all []v1alpha1.LockRevision) *v1alpha1.LockRevisionSpec {
-	base := ""
-	if a := history.Active(all); a != nil {
-		base = a.GetName()
-	}
-	for _, lr := range history.Newest(all) {
-		if !history.IsStarted(&lr) && !meta.WasDeleted(&lr) && lr.Spec.DesiredState == v1alpha1.LockRevisionInactive && lr.Spec.Base == base {
-			return &lr.Spec
-		}
-	}
-	return nil
 }
 
 // LockRevisions returns the LockRevisions a plan wants that don't exist yet,

@@ -199,50 +199,6 @@ func TestEarlier(t *testing.T) {
 	}
 }
 
-func TestAwaitingApproval(t *testing.T) {
-	type args struct {
-		lockRevisions []v1alpha1.LockRevision
-	}
-	type want struct {
-		spec *v1alpha1.LockRevisionSpec
-	}
-
-	awaiting := lockRevision(2, withBase("lock-1"), withPackages(lNop040), inactive())
-
-	cases := map[string]struct {
-		reason string
-		args   args
-		want   want
-	}{
-		"OnActive": {
-			reason: "A LockRevision that awaits approval on top of the active one is returned.",
-			args:   args{lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed()), awaiting}},
-			want:   want{spec: &awaiting.Spec},
-		},
-		"OnOther": {
-			reason: "A LockRevision that awaits approval on top of one that isn't active isn't.",
-			args: args{lockRevisions: []v1alpha1.LockRevision{
-				lockRevision(1, withPackages(lNop030), committed()),
-				lockRevision(2, withBase("lock-1"), withPackages(lDummy), failed("crashloop")),
-				lockRevision(3, withBase("lock-2"), withPackages(lNop040), inactive()),
-			}},
-		},
-		"Approved": {
-			reason: "An approved LockRevision doesn't await approval.",
-			args:   args{lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed()), lockRevision(2, withBase("lock-1"), withPackages(lNop040))}},
-		},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			got := AwaitingApproval(tc.args.lockRevisions)
-			if diff := cmp.Diff(tc.want.spec, got); diff != "" {
-				t.Errorf("\n%s\nAwaitingApproval(...): -want, +got:\n%s", tc.reason, diff)
-			}
-		})
-	}
-}
-
 // A world is what a Reconcile observes, and records what it writes.
 type world struct {
 	pkgs          []v1.Package
