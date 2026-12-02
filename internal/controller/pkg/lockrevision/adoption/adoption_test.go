@@ -24,8 +24,11 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	kmeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -35,8 +38,11 @@ import (
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
+
+var errBoom = errors.New("boom")
 
 // Repositories.
 const (
@@ -270,15 +276,113 @@ func TestStale(t *testing.T) {
 	}
 }
 
+// A world is what adoption observes. Each error is returned by the client calls
+// it's named for. The world records what adoption writes.
+type world struct {
+	pkgs          []v1.Package
+	revs          []v1.PackageRevision
+	lockRevisions []v1alpha1.LockRevision
+
+	// getErr is returned by gets of the objects revisions install.
+	getErr    error
+	listErr   error
+	createErr error
+	patchErr  error
+
+	created []client.Object
+	patched []client.Object
+	status  []client.Object
+}
+
+// client returns a mock client that serves the world. Each revision controls
+// the objects it installed.
+func (w *world) client() *test.MockClient {
+	return &test.MockClient{
+		MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+			if l, ok := obj.(*v1beta1.Lock); ok {
+				l.SetName("lock")
+				return nil
+			}
+			if w.getErr != nil {
+				return w.getErr
+			}
+			obj.SetOwnerReferences([]metav1.OwnerReference{{Name: "crossplane-contrib-provider-nop-0123456789ab", UID: types.UID(""), Controller: new(true)}})
+			return nil
+		},
+		MockList: func(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+			if w.listErr != nil {
+				return w.listErr
+			}
+			switch l := list.(type) {
+			case *v1.ProviderList:
+				for _, p := range w.pkgs {
+					if pp, ok := p.(*v1.Provider); ok {
+						l.Items = append(l.Items, *pp.DeepCopy())
+					}
+				}
+			case *v1.ConfigurationList:
+				for _, p := range w.pkgs {
+					if pp, ok := p.(*v1.Configuration); ok {
+						l.Items = append(l.Items, *pp.DeepCopy())
+					}
+				}
+			case *v1.ProviderRevisionList:
+				for _, r := range w.revs {
+					if rr, ok := r.(*v1.ProviderRevision); ok {
+						l.Items = append(l.Items, *rr.DeepCopy())
+					}
+				}
+			case *v1.ConfigurationRevisionList:
+				for _, r := range w.revs {
+					if rr, ok := r.(*v1.ConfigurationRevision); ok {
+						l.Items = append(l.Items, *rr.DeepCopy())
+					}
+				}
+			case *v1alpha1.LockRevisionList:
+				l.Items = append(l.Items, w.lockRevisions...)
+			}
+			return nil
+		},
+		MockCreate: func(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+			if w.createErr != nil {
+				return w.createErr
+			}
+			w.created = append(w.created, obj.DeepCopyObject().(client.Object))
+			return nil
+		},
+		MockPatch: func(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+			if w.patchErr != nil {
+				return w.patchErr
+			}
+			w.patched = append(w.patched, obj.DeepCopyObject().(client.Object))
+			return nil
+		},
+		MockStatusUpdate: func(_ context.Context, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+			w.status = append(w.status, obj.DeepCopyObject().(client.Object))
+			return nil
+		},
+	}
+}
+
 func TestAdoptOnce(t *testing.T) {
+	type args struct {
+		w *world
+	}
+	type want struct {
+		err     error
+		created []client.Object
+		patched []client.Object
+	}
+
 	// The provider runs a revision another package manager created, and
 	// controls the objects it installs.
-	nopPkg := func(labels map[string]string) *v1.Provider {
+	nopPkg := func(labels, annotations map[string]string, ref string) *v1.Provider {
 		p := &v1.Provider{}
 		p.SetName("crossplane-contrib-provider-nop")
 		p.SetUID("nop")
 		p.SetLabels(labels)
-		p.Spec.Package = nop + ":v0.2.1"
+		p.SetAnnotations(annotations)
+		p.Spec.Package = ref
 		return p
 	}
 	cfgPkg := &v1.Configuration{}
@@ -286,10 +390,10 @@ func TestAdoptOnce(t *testing.T) {
 	cfgPkg.SetUID("cfg")
 	cfgPkg.Spec.Package = dependsOnNop + ":v0.2.1"
 
-	nopRev := func(p *v1.Provider, digest string) *v1.ProviderRevision {
+	nopRev := func(digest string) *v1.ProviderRevision {
 		r := &v1.ProviderRevision{}
 		r.SetName("crossplane-contrib-provider-nop-0123456789ab")
-		r.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: v1.SchemeGroupVersion.String(), Kind: v1.ProviderKind, Name: p.GetName(), UID: p.GetUID(), Controller: new(true)}})
+		r.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: v1.SchemeGroupVersion.String(), Kind: v1.ProviderKind, Name: "crossplane-contrib-provider-nop", UID: "nop", Controller: new(true)}})
 		if digest != "" {
 			r.SetAnnotations(map[string]string{v1alpha1.AnnotationDigest: digest})
 		}
@@ -307,7 +411,22 @@ func TestAdoptOnce(t *testing.T) {
 	cfgRev.Spec.DesiredState = v1.PackageRevisionActive
 	cfgRev.Spec.Revision = 1
 
+	// A provider the registry can't serve runs a revision nothing locks.
+	stuck := &v1.Provider{}
+	stuck.SetName("unpullable")
+	stuck.SetUID("unpullable")
+	stuck.Spec.Package = unpullable + ":v1.0.0"
+	stuckRev := &v1.ProviderRevision{}
+	stuckRev.SetName("unpullable-0123456789ab")
+	stuckRev.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: v1.SchemeGroupVersion.String(), Kind: v1.ProviderKind, Name: "unpullable", UID: "unpullable", Controller: new(true)}})
+	stuckRev.Spec.Package = unpullable + ":v1.0.0"
+	stuckRev.Spec.DesiredState = v1.PackageRevisionActive
+	stuckRev.Spec.Revision = 1
+
+	pm := map[string]string{v1alpha1.LabelInstalledBy: string(v1alpha1.InstalledByPackageManager)}
 	lNop := v1alpha1.LockedPackage{APIVersion: plan.APIVersion, Kind: plan.KindProvider, Name: "crossplane-contrib-provider-nop", InstalledBy: v1alpha1.InstalledByPackageManager, Source: nop, Version: "v0.2.1", Digest: dNop021, Revision: "crossplane-contrib-provider-nop-0123456789ab", Settings: runtimeDefaults, APIs: nopAPIs}
+	lNopOlder := lNop
+	lNopOlder.Revision = "crossplane-contrib-provider-nop-older"
 	lCfg := v1alpha1.LockedPackage{
 		APIVersion: plan.APIVersion, Kind: plan.KindConfiguration, Name: "depends-on-provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: dependsOnNop, Version: "v0.2.1", Digest: dDepNop021, Revision: "depends-on-provider-nop-0123456789ab", Settings: configDefaults,
 		Dependencies: []v1alpha1.LockedDependency{{Package: nop, Type: new(plan.KindProvider), Constraints: "v0.2.1", SatisfiedBy: "crossplane-contrib-provider-nop", MatchedBy: v1alpha1.MatchedByRepository, ConstraintCheck: v1alpha1.ConstraintSatisfied}},
@@ -319,129 +438,145 @@ func TestAdoptOnce(t *testing.T) {
 		lr.SetConditions(v1alpha1.Committed())
 		return lr
 	}
-
-	type world struct {
-		pkgs          []v1.Package
-		revs          []v1.PackageRevision
-		lockRevisions []v1alpha1.LockRevision
-	}
-	type want struct {
-		err     error
-		created []v1alpha1.LockRevision
-		patched []string
+	adopted := func(name string, rev int64, base string, pkgs ...v1alpha1.LockedPackage) *v1alpha1.LockRevision {
+		lr := &v1alpha1.LockRevision{Spec: v1alpha1.LockRevisionSpec{Revision: rev, DesiredState: v1alpha1.LockRevisionActive, Origin: v1alpha1.LockRevisionAdopted, Base: base, Packages: pkgs}}
+		lr.SetName(name)
+		return lr
 	}
 
 	cases := map[string]struct {
 		reason string
-		w      world
+		args   args
 		want   want
 	}{
 		"Adopts": {
 			reason: "Adoption locks what runs, pins each revision's digest, and marks the packages the package manager installed.",
-			w: world{
-				pkgs: []v1.Package{nopPkg(nil), cfgPkg},
-				revs: []v1.PackageRevision{nopRev(nopPkg(nil), ""), cfgRev},
-			},
+			args: args{w: &world{
+				pkgs: []v1.Package{nopPkg(nil, nil, nop+":v0.2.1"), cfgPkg},
+				revs: []v1.PackageRevision{nopRev(""), cfgRev},
+			}},
 			want: want{
-				created: []v1alpha1.LockRevision{func() v1alpha1.LockRevision {
-					lr := v1alpha1.LockRevision{Spec: v1alpha1.LockRevisionSpec{Revision: 1, DesiredState: v1alpha1.LockRevisionActive, Origin: v1alpha1.LockRevisionAdopted, Packages: []v1alpha1.LockedPackage{lCfg, lNop}}}
-					lr.SetName("lock-1")
-					return lr
-				}()},
-				patched: []string{"crossplane-contrib-provider-nop-0123456789ab", "crossplane-contrib-provider-nop"},
+				created: []client.Object{adopted("lock-1", 1, "", lCfg, lNop)},
+				patched: []client.Object{nopRev(dNop021), nopPkg(pm, map[string]string{"pkg.crossplane.io/installed-package": nop + ":v0.2.1"}, nop+":v0.2.1")},
+			},
+		},
+		"MissingAPI": {
+			reason: "A revision whose objects' API is gone controls nothing, rather than stopping adoption.",
+			args: args{w: &world{
+				pkgs:   []v1.Package{nopPkg(nil, nil, nop+":v0.2.1"), cfgPkg},
+				revs:   []v1.PackageRevision{nopRev(""), cfgRev},
+				getErr: &kmeta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "apiextensions.k8s.io", Kind: "CustomResourceDefinition"}},
+			}},
+			want: want{
+				created: []client.Object{adopted("lock-1", 1, "", lCfg, lNop)},
+				patched: []client.Object{nopRev(dNop021), nopPkg(pm, map[string]string{"pkg.crossplane.io/installed-package": nop + ":v0.2.1"}, nop+":v0.2.1")},
 			},
 		},
 		"AlreadyLocked": {
 			reason: "Adoption does nothing when the active LockRevision locks every revision that runs.",
-			w: world{
-				pkgs:          []v1.Package{nopPkg(nil), cfgPkg},
-				revs:          []v1.PackageRevision{nopRev(nopPkg(nil), dNop021), cfgRev},
+			args: args{w: &world{
+				pkgs:          []v1.Package{nopPkg(nil, nil, nop+":v0.2.1"), cfgPkg},
+				revs:          []v1.PackageRevision{nopRev(dNop021), cfgRev},
 				lockRevisions: []v1alpha1.LockRevision{committed("lock-1", 1, lCfg, lNop)},
-			},
+			}},
+		},
+		"NothingNewToLock": {
+			reason: "Adoption does nothing when the only revision the active LockRevision doesn't lock is one it can't lock, because it can't fetch its package. Otherwise each restart would lock the same packages again.",
+			args: args{w: &world{
+				pkgs:          []v1.Package{nopPkg(pm, map[string]string{"pkg.crossplane.io/installed-package": nop + ":v0.2.1"}, nop+":v0.2.1"), cfgPkg, stuck},
+				revs:          []v1.PackageRevision{nopRev(dNop021), cfgRev, stuckRev},
+				lockRevisions: []v1alpha1.LockRevision{committed("lock-1", 1, lCfg, lNop)},
+			}},
 		},
 		"KeepsWhoInstalledLockedPackages": {
 			reason: "A package the active LockRevision locks keeps whoever installed it. Adoption doesn't mark a package a user took over as the package manager's again.",
-			w: world{
-				pkgs: []v1.Package{nopPkg(nil), cfgPkg},
-				revs: []v1.PackageRevision{nopRev(nopPkg(nil), dNop021), cfgRev},
-				lockRevisions: []v1alpha1.LockRevision{committed("lock-1", 1, lCfg, func() v1alpha1.LockedPackage {
-					l := lNop
-					l.Revision = "crossplane-contrib-provider-nop-older"
-					return l
-				}())},
-			},
+			args: args{w: &world{
+				pkgs:          []v1.Package{nopPkg(nil, nil, nop+":v0.2.1"), cfgPkg},
+				revs:          []v1.PackageRevision{nopRev(dNop021), cfgRev},
+				lockRevisions: []v1alpha1.LockRevision{committed("lock-1", 1, lCfg, lNopOlder)},
+			}},
+			want: want{created: []client.Object{func() client.Object {
+				user := lNop
+				user.InstalledBy = v1alpha1.InstalledByUser
+				return adopted("lock-2", 2, "lock-1", lCfg, user)
+			}()}},
+		},
+		"KeepsEditedSpecPackage": {
+			reason: "Adoption doesn't mark a package the active LockRevision locks again. A user who edited its spec.package takes it over, which the annotation recording the spec.package the package manager set shows.",
+			args: args{w: &world{
+				pkgs:          []v1.Package{nopPkg(pm, map[string]string{"pkg.crossplane.io/installed-package": nop + ":v0.2.0"}, nop+":v0.2.1"), cfgPkg},
+				revs:          []v1.PackageRevision{nopRev(dNop021), cfgRev},
+				lockRevisions: []v1alpha1.LockRevision{committed("lock-1", 1, lCfg, lNopOlder)},
+			}},
+			want: want{created: []client.Object{adopted("lock-2", 2, "lock-1", lCfg, lNop)}},
+		},
+		"ListError": {
+			reason: "Adoption returns an error if it can't observe the control plane.",
+			args:   args{w: &world{listErr: errBoom}},
+			want:   want{err: cmpopts.AnyError},
+		},
+		"PatchError": {
+			reason: "Adoption returns an error if it can't pin a revision's digest, before it locks anything.",
+			args: args{w: &world{
+				pkgs:     []v1.Package{nopPkg(nil, nil, nop+":v0.2.1"), cfgPkg},
+				revs:     []v1.PackageRevision{nopRev(""), cfgRev},
+				patchErr: errBoom,
+			}},
+			want: want{err: cmpopts.AnyError},
+		},
+		"CreateError": {
+			reason: "Adoption returns an error if it can't create the LockRevision.",
+			args: args{w: &world{
+				pkgs:      []v1.Package{nopPkg(nil, nil, nop+":v0.2.1"), cfgPkg},
+				revs:      []v1.PackageRevision{nopRev(dNop021), cfgRev},
+				createErr: errBoom,
+			}},
 			want: want{
-				created: []v1alpha1.LockRevision{func() v1alpha1.LockRevision {
-					user := lNop
-					user.InstalledBy = v1alpha1.InstalledByUser
-					lr := v1alpha1.LockRevision{Spec: v1alpha1.LockRevisionSpec{Revision: 2, DesiredState: v1alpha1.LockRevisionActive, Origin: v1alpha1.LockRevisionAdopted, Base: "lock-1", Packages: []v1alpha1.LockedPackage{lCfg, user}}}
-					lr.SetName("lock-2")
-					return lr
-				}()},
+				err:     cmpopts.AnyError,
+				patched: []client.Object{nopPkg(pm, map[string]string{"pkg.crossplane.io/installed-package": nop + ":v0.2.1"}, nop+":v0.2.1")},
 			},
 		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			var created []v1alpha1.LockRevision
-			var patched []string
-			c := &test.MockClient{
-				MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
-					// The revision controls the object it installed.
-					obj.SetOwnerReferences([]metav1.OwnerReference{{Name: "crossplane-contrib-provider-nop-0123456789ab", UID: types.UID(""), Controller: new(true)}})
-					return nil
-				},
-				MockList: func(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
-					switch l := list.(type) {
-					case *v1.ProviderList:
-						for _, p := range tc.w.pkgs {
-							if pp, ok := p.(*v1.Provider); ok {
-								l.Items = append(l.Items, *pp.DeepCopy())
-							}
-						}
-					case *v1.ConfigurationList:
-						for _, p := range tc.w.pkgs {
-							if pp, ok := p.(*v1.Configuration); ok {
-								l.Items = append(l.Items, *pp.DeepCopy())
-							}
-						}
-					case *v1.ProviderRevisionList:
-						for _, r := range tc.w.revs {
-							if rr, ok := r.(*v1.ProviderRevision); ok {
-								l.Items = append(l.Items, *rr.DeepCopy())
-							}
-						}
-					case *v1.ConfigurationRevisionList:
-						for _, r := range tc.w.revs {
-							if rr, ok := r.(*v1.ConfigurationRevision); ok {
-								l.Items = append(l.Items, *rr.DeepCopy())
-							}
-						}
-					case *v1alpha1.LockRevisionList:
-						l.Items = append(l.Items, tc.w.lockRevisions...)
-					}
-					return nil
-				},
-				MockCreate: func(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
-					created = append(created, *obj.(*v1alpha1.LockRevision))
-					return nil
-				},
-				MockPatch: func(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
-					patched = append(patched, obj.GetName())
-					return nil
-				},
-			}
-			err := NewAdopter(c, reg()).AdoptOnce(t.Context())
+			err := NewAdopter(tc.args.w.client(), reg()).AdoptOnce(t.Context())
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nAdoptOnce(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
-			if diff := cmp.Diff(tc.want.created, created, cmpopts.EquateEmpty()); diff != "" {
+			if diff := cmp.Diff(tc.want.created, tc.args.w.created, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nAdoptOnce(...): -want created, +got created:\n%s", tc.reason, diff)
 			}
-			if diff := cmp.Diff(tc.want.patched, patched, cmpopts.EquateEmpty()); diff != "" {
+			if diff := cmp.Diff(tc.want.patched, tc.args.w.patched, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nAdoptOnce(...): -want patched, +got patched:\n%s", tc.reason, diff)
 			}
 		})
+	}
+}
+
+func TestAdopt(t *testing.T) {
+	// The first attempt can't observe the control plane. The second can.
+	w := &world{listErr: errBoom}
+	c := w.client()
+	list := c.MockList
+	c.MockList = func(ctx context.Context, l client.ObjectList, opts ...client.ListOption) error {
+		err := list(ctx, l, opts...)
+		w.listErr = nil
+		return err
+	}
+
+	err := NewAdopter(c, reg(), WithBackoff(wait.Backoff{Steps: 2})).Adopt(t.Context())
+	if diff := cmp.Diff(nil, err, cmpopts.EquateErrors()); diff != "" {
+		t.Errorf("\nAdopt retries until it can adopt.\nAdopt(...): -want error, +got error:\n%s", diff)
+	}
+
+	want := []client.Object{func() client.Object {
+		l := &v1beta1.Lock{}
+		l.SetName("lock")
+		l.SetConditions(xpv2.ReconcileError(errors.Wrap(errors.Wrap(errors.Wrap(errBoom, "cannot list packages"), "cannot observe packages"), "cannot adopt the packages the control plane runs, so the package manager can't plan")))
+		return l
+	}()}
+	if diff := cmp.Diff(want, w.status, cmpopts.IgnoreFields(xpv2.Condition{}, "LastTransitionTime")); diff != "" {
+		t.Errorf("\nWhile Adopt can't adopt, the Lock says why, because the package manager doesn't plan until it can.\nAdopt(...): -want Lock status, +got Lock status:\n%s", diff)
 	}
 }

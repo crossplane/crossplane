@@ -29,11 +29,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"math"
 	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	kmeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -46,6 +48,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
@@ -53,6 +56,10 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/manager"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
+
+// timeout bounds each attempt to adopt. Adopting fetches every package the
+// control plane runs.
+const timeout = 5 * time.Minute
 
 // Event reasons.
 const (
@@ -197,6 +204,7 @@ func overlaps(a, b []string) bool {
 type Adopter struct {
 	client   client.Client
 	registry plan.Registry
+	backoff  wait.Backoff
 
 	log    logging.Logger
 	record event.Recorder
@@ -215,10 +223,21 @@ func WithRecorder(r event.Recorder) Option {
 	return func(a *Adopter) { a.record = r }
 }
 
+// WithBackoff sets how long the Adopter waits between attempts to adopt.
+func WithBackoff(b wait.Backoff) Option {
+	return func(a *Adopter) { a.backoff = b }
+}
+
 // NewAdopter returns an Adopter that fetches packages from the supplied
-// registry.
+// registry. By default it retries after a second, doubling up to a minute.
 func NewAdopter(c client.Client, r plan.Registry, opts ...Option) *Adopter {
-	a := &Adopter{client: c, registry: r, log: logging.NewNopLogger(), record: event.NewNopRecorder()}
+	a := &Adopter{
+		client:   c,
+		registry: r,
+		backoff:  wait.Backoff{Duration: time.Second, Factor: 2, Steps: math.MaxInt32, Cap: time.Minute},
+		log:      logging.NewNopLogger(),
+		record:   event.NewNopRecorder(),
+	}
 	for _, o := range opts {
 		o(a)
 	}
@@ -226,20 +245,29 @@ func NewAdopter(c client.Client, r plan.Registry, opts ...Option) *Adopter {
 }
 
 // Adopt the packages a control plane runs without LockRevisions. It retries
-// until it succeeds, because planning from a control plane it hasn't adopted
-// would plan every package as new.
+// until it succeeds, backing off, because planning from a control plane it
+// hasn't adopted would plan every package as new. Each
+// attempt has its own deadline, so a fetch that hangs can't stall it. While it
+// can't adopt, the Lock's Synced condition says why. The package manager
+// clears it once it reconciles.
 func (a *Adopter) Adopt(ctx context.Context) error {
-	b := wait.Backoff{Duration: time.Second, Factor: 2, Steps: 1 << 30, Cap: time.Minute}
-	return wait.ExponentialBackoffWithContext(ctx, b, func(ctx context.Context) (bool, error) {
-		err := a.AdoptOnce(ctx)
+	return wait.ExponentialBackoffWithContext(ctx, a.backoff, func(ctx context.Context) (bool, error) {
+		actx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		err := a.AdoptOnce(actx)
 		if err == nil {
 			return true, nil
 		}
-		a.log.Info("Cannot adopt the packages the control plane runs. Planning waits until we can.", "error", err)
+		err = errors.Wrap(err, "cannot adopt the packages the control plane runs, so the package manager can't plan")
+		a.log.Info("Cannot adopt packages", "error", err)
 		lock := &v1beta1.Lock{}
-		if a.client.Get(ctx, types.NamespacedName{Name: manager.LockName}, lock) == nil {
-			a.record.Event(lock, event.Warning(reasonAdopt, err))
+		if err := a.client.Get(ctx, types.NamespacedName{Name: manager.LockName}, lock); err != nil {
+			// There's no Lock to report on. We retry anyway.
+			return false, nil
 		}
+		a.record.Event(lock, event.Warning(reasonAdopt, err))
+		lock.SetConditions(xpv2.ReconcileError(err))
+		_ = a.client.Status().Update(ctx, lock, client.FieldOwner(manager.FieldOwner))
 		return false, nil
 	})
 }
@@ -399,7 +427,8 @@ func (a *Adopter) controls(ctx context.Context, rev v1.PackageRevision) (bool, e
 	u.SetAPIVersion(refs[0].APIVersion)
 	u.SetKind(refs[0].Kind)
 	err := a.client.Get(ctx, types.NamespacedName{Name: refs[0].Name}, u)
-	if kerrors.IsNotFound(err) {
+	if kerrors.IsNotFound(err) || kmeta.IsNoMatchError(err) {
+		// The object, or the API it was an object of, is gone.
 		return false, nil
 	}
 	if err != nil {
