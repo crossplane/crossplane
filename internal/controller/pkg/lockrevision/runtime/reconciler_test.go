@@ -1576,8 +1576,7 @@ func TestReconcile(t *testing.T) {
 			if config == nil {
 				config = NopImageConfigStore{}
 			}
-			r := NewReconciler(c, tc.params.newRev,
-				WithPodReader(c),
+			r := NewReconciler(c, c, tc.params.newRev,
 				WithImageConfigStore(config),
 				WithApplier(tc.params.cluster.applier(&got)),
 				WithNamespace(namespace),

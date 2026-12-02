@@ -1139,7 +1139,7 @@ func TestReconcile(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			c := &updateRecorder{Client: tc.params.client}
-			r := NewReconciler(c, tc.params.newPkg, tc.params.newRevs, WithAPIReader(tc.params.reader))
+			r := NewReconciler(c, tc.params.reader, tc.params.newPkg, tc.params.newRevs)
 
 			got, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "pkg-a"}})
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {

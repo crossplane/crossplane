@@ -84,14 +84,6 @@ func WithRecorder(er event.Recorder) ReconcilerOption {
 	}
 }
 
-// WithAPIReader specifies how the Reconciler reads the objects of a package's
-// APIs. Reading them through a cache would cache every object of every API.
-func WithAPIReader(cr client.Reader) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.reader = cr
-	}
-}
-
 // WithFinalizer specifies how the Reconciler adds and removes its finalizer.
 func WithFinalizer(f resource.Finalizer) ReconcilerOption {
 	return func(r *Reconciler) {
@@ -114,11 +106,13 @@ type Reconciler struct {
 }
 
 // NewReconciler returns a Reconciler of the kind of package newPkg returns,
-// whose revisions newRevs lists.
-func NewReconciler(c client.Client, newPkg func() v1.Package, newRevs func() v1.PackageRevisionList, opts ...ReconcilerOption) *Reconciler {
+// whose revisions newRevs lists. It reads the objects of a package's APIs
+// through the supplied reader, which shouldn't be a cache: that would cache
+// every object of every API.
+func NewReconciler(c client.Client, objects client.Reader, newPkg func() v1.Package, newRevs func() v1.PackageRevisionList, opts ...ReconcilerOption) *Reconciler {
 	r := &Reconciler{
 		client:    c,
-		reader:    c,
+		reader:    objects,
 		finalizer: resource.NewAPIFinalizer(c, Finalizer),
 		newPkg:    newPkg,
 		newRevs:   newRevs,
@@ -143,8 +137,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		{"configuration", func() v1.Package { return &v1.Configuration{} }, func() v1.PackageRevisionList { return &v1.ConfigurationRevisionList{} }},
 	} {
 		name := "lockrevision/deletion/" + k.name
-		r := NewReconciler(mgr.GetClient(), k.newPkg, k.newRevs,
-			WithAPIReader(mgr.GetAPIReader()),
+		r := NewReconciler(mgr.GetClient(), mgr.GetAPIReader(), k.newPkg, k.newRevs,
 			WithLogger(o.Logger.WithValues("controller", name)),
 			WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)))
 		if err := ctrl.NewControllerManagedBy(mgr).

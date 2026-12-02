@@ -113,12 +113,13 @@ type ProviderReconciler struct {
 	record event.Recorder
 }
 
-// NewProviderReconciler returns a ProviderReconciler.
+// NewProviderReconciler returns a ProviderReconciler. By default it applies
+// nothing.
 func NewProviderReconciler(c client.Client, opts ...ProviderReconcilerOption) *ProviderReconciler {
 	r := &ProviderReconciler{
 		client:    c,
 		config:    NopImageConfigStore{},
-		apply:     NewAPIApplier(c),
+		apply:     ApplyFn(func(context.Context, client.Object) error { return nil }),
 		namespace: "crossplane-system",
 		log:       logging.NewNopLogger(),
 		record:    event.NewNopRecorder(),

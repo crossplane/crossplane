@@ -69,8 +69,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 
 	for _, k := range kinds {
 		name := "lockrevision/runtime/" + k.name
-		r := NewReconciler(c, k.newRev,
-			WithPodReader(mgr.GetAPIReader()),
+		r := NewReconciler(c, mgr.GetAPIReader(), k.newRev,
 			WithImageConfigStore(cs),
 			WithApplier(NewAPIApplier(c)),
 			WithNamespace(o.Namespace),

@@ -186,14 +186,6 @@ func WithRecorder(er event.Recorder) ReconcilerOption {
 	}
 }
 
-// WithPodReader specifies how the Reconciler reads a runtime's pods. Reading
-// them through a cache would cache every pod in the cluster.
-func WithPodReader(pods client.Reader) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.pods = pods
-	}
-}
-
 // WithImageConfigStore specifies where the Reconciler finds ImageConfigs.
 func WithImageConfigStore(cs ImageConfigStore) ReconcilerOption {
 	return func(r *Reconciler) {
@@ -241,14 +233,16 @@ type Reconciler struct {
 }
 
 // NewReconciler returns a Reconciler of the kind of package revision newRev
-// returns.
-func NewReconciler(c client.Client, newRev func() v1.PackageRevisionWithRuntime, opts ...ReconcilerOption) *Reconciler {
+// returns. It reads runtimes' pods through the supplied reader, which shouldn't
+// be a cache: that would cache every pod in the cluster. By default it applies
+// nothing.
+func NewReconciler(c client.Client, pods client.Reader, newRev func() v1.PackageRevisionWithRuntime, opts ...ReconcilerOption) *Reconciler {
 	r := &Reconciler{
 		client:         c,
 		newRev:         newRev,
-		pods:           c,
+		pods:           pods,
 		config:         NopImageConfigStore{},
-		apply:          NewAPIApplier(c),
+		apply:          ApplyFn(func(context.Context, client.Object) error { return nil }),
 		namespace:      "crossplane-system",
 		serviceAccount: "crossplane",
 		conditions:     conditions.ObservedGenerationPropagationManager{},
