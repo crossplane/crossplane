@@ -198,6 +198,10 @@ func (r *IntervalRefresher) Refresh(k plan.Key) bool {
 func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]plan.Hold, map[string]bool) {
 	active := history.Active(all)
 	installed := history.Packages(active)
+	base := ""
+	if active != nil {
+		base = active.GetName()
+	}
 	created := map[plan.Key]metav1.Time{}
 	for _, p := range pkgs {
 		created[KeyOf(p)] = p.GetCreationTimestamp()
@@ -218,7 +222,7 @@ func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]p
 			if c, lc := created[p.Key()], lr.GetCreationTimestamp(); lc.Before(&c) {
 				continue
 			}
-			h, ok := failedHold(&lr, locked, active.GetName(), installed, p)
+			h, ok := failedHold(&lr, locked, base, installed, p)
 			if !ok {
 				continue
 			}

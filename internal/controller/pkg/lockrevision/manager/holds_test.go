@@ -183,6 +183,19 @@ func TestFailedHolds(t *testing.T) {
 				pkgs: []v1.Package{pkgNop(nop+":v0.4.0", paused())},
 			},
 		},
+		"NoActiveLockRevision": {
+			reason: "A failed LockRevision holds back the change it made though someone deleted the LockRevision it built on, and none is active.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(2, withBase("lock-1"), withPackages(lNop040), failed("Provider provider-nop: crashloop"), withFailures(nopFailed)),
+				},
+				pkgs: []v1.Package{pkgNop(nop + ":v0.4.0")},
+			},
+			want: want{
+				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindProvider, Name: "provider-nop"}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider provider-nop: crashloop"}},
+				holding: map[string]bool{"lock-2": true},
+			},
+		},
 		"FailedTagMoveHoldsDigest": {
 			reason: "A root whose pull policy is Always changes when its tag moves, though its spec doesn't. A failed LockRevision that moved it holds back the digest it moved to, so planning doesn't make the same LockRevision again.",
 			args: args{
