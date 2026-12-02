@@ -325,9 +325,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// The Lock reports whether planning holds back a change, except on an
-	// empty Lock, like the Lock controller. It no longer reports that a step
-	// failed. It reports Synced only while one fails, so its conditions are
-	// those today's tools expect while all is well.
+	// empty Lock, like the Lock controller. This reconcile succeeded, so the
+	// Lock has no Synced condition. It has one only while a step fails, so
+	// its conditions are those today's tools expect while all is well.
 	before := lock.Status.DeepCopy()
 	lock.Status.Conditions = slices.DeleteFunc(lock.Status.Conditions, func(c xpv2.Condition) bool { return c.Type == xpv2.TypeSynced })
 	c := Resolved(holds)

@@ -392,8 +392,8 @@ const (
 const MaxSchemaChanges = 16
 
 // MaxListedSchemaChanges is how many schema changes a LockRevision lists across
-// all its changes. Together with MaxSchemaChanges it bounds how much of a
-// LockRevision lists schema changes, however many fields an upgrade changes.
+// all its changes. It bounds the space schema changes take in a LockRevision,
+// however many fields an upgrade changes.
 const MaxListedSchemaChanges = 256
 
 // A PackageChange is a change a LockRevision makes relative to its base.

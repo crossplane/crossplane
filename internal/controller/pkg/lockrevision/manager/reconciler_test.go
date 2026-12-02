@@ -219,6 +219,7 @@ type world struct {
 	listErr      error
 	createErr    error
 	deleteErr    error
+	updateErr    error
 	pkgStatusErr error
 
 	created []client.Object
@@ -304,6 +305,9 @@ func (w *world) client() *test.MockClient {
 			return nil
 		},
 		MockUpdate: func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
+			if w.updateErr != nil {
+				return w.updateErr
+			}
 			w.updated = append(w.updated, obj.DeepCopyObject().(client.Object))
 			return nil
 		},
@@ -520,6 +524,23 @@ func TestReconcile(t *testing.T) {
 				err:     cmpopts.AnyError,
 				created: []client.Object{rev040, &lr2},
 				status:  []client.Object{lockWith(mirror030, v1beta1.ResolutionSucceeded(), xpv2.ReconcileError(errors.Wrap(errBoom, "cannot update the status of Provider provider-nop")))},
+			},
+		},
+		"LockUpdateError": {
+			reason: "We report on the Lock that we can't update it to mirror the active LockRevision, and return the error.",
+			args: args{
+				w: &world{
+					lock:          lockWith(nil, v1beta1.ResolutionSucceeded()),
+					pkgs:          []v1.Package{provider("provider-nop", nop+":v0.3.0", withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, rNop030))},
+					revs:          []v1.PackageRevision{providerRevision(nop030, rNop030, nop+":v0.3.0", 1, withDigest(dNop030), activeRev(), healthyRev())},
+					lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed())},
+					updateErr:     errBoom,
+				},
+				planner: noChange,
+			},
+			want: want{
+				err:    cmpopts.AnyError,
+				status: []client.Object{lockWith(mirror030, v1beta1.ResolutionSucceeded(), xpv2.ReconcileError(errors.Wrap(errBoom, "cannot update Lock")))},
 			},
 		},
 		"ClearsFailure": {
