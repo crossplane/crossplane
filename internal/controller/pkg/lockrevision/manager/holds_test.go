@@ -52,6 +52,8 @@ func TestFailedHolds(t *testing.T) {
 	always := v1alpha1.PackageSettings{PackagePullPolicy: "Always", RuntimeConfigName: "default"}
 	lLatest030 := locked(plan.KindProvider, "provider-nop", v1alpha1.InstalledByUser, nop, "latest", dNop030, "provider-nop-latest-030", always)
 	lLatest040 := locked(plan.KindProvider, "provider-nop", v1alpha1.InstalledByUser, nop, "latest", dNop040, "provider-nop-latest-040", always)
+	dNop050 := "sha256:5000000000000000000000000000000000000000000000000000000000000000"
+	lLatest050 := locked(plan.KindProvider, "provider-nop", v1alpha1.InstalledByUser, nop, "latest", dNop050, "provider-nop-latest-050", always)
 
 	cases := map[string]struct {
 		reason string
@@ -191,8 +193,30 @@ func TestFailedHolds(t *testing.T) {
 				pkgs: []v1.Package{pkgNop(nop+":latest", withPullPolicy(corev1.PullAlways))},
 			},
 			want: want{
-				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindProvider, Name: "provider-nop"}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider provider-nop: crashloop", Digest: dNop040}},
+				holds:   map[plan.Key]plan.Hold{{Kind: plan.KindProvider, Name: "provider-nop"}: {Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider provider-nop: crashloop", Digests: map[string]string{dNop040: "LockRevision lock-2 failed: Provider provider-nop: crashloop"}}},
 				holding: map[string]bool{"lock-2": true},
+			},
+		},
+		"FailedTagMovesOnTheSameBase": {
+			reason: "Each failed LockRevision that moved a tag while the same LockRevision was active holds back the digest it moved to, so planning doesn't try an older one again if the tag moves back to it.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lLatest030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lLatest040), failed("Provider provider-nop: crashloop"), withFailures(nopFailed)),
+					lockRevision(3, withBase("lock-1"), withPackages(lLatest050), failed("Provider provider-nop: oomkilled"), withFailures(nopFailed)),
+				},
+				pkgs: []v1.Package{pkgNop(nop+":latest", withPullPolicy(corev1.PullAlways))},
+			},
+			want: want{
+				holds: map[plan.Key]plan.Hold{{Kind: plan.KindProvider, Name: "provider-nop"}: {
+					Reason:  plan.HoldActivationFailed,
+					Message: "LockRevision lock-3 failed: Provider provider-nop: oomkilled",
+					Digests: map[string]string{
+						dNop040: "LockRevision lock-2 failed: Provider provider-nop: crashloop",
+						dNop050: "LockRevision lock-3 failed: Provider provider-nop: oomkilled",
+					},
+				}},
+				holding: map[string]bool{"lock-2": true, "lock-3": true},
 			},
 		},
 		"FailedTagMoveOnAnotherBase": {

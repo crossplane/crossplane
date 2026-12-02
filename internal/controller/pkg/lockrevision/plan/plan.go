@@ -29,7 +29,9 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sync"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -81,9 +83,11 @@ type Package struct {
 	// breaking schema changes for, from the package's annotation.
 	ApproveBreakingChanges string
 
-	// Refresh means the package's tag should be resolved again, because its
-	// pull policy is Always. Otherwise a package keeps the digest it's
-	// locked to for as long as its spec doesn't change.
+	// Refresh means planning should resolve the package's tag again,
+	// because its pull policy is Always. Between refreshes, planning uses
+	// the digest the tag last resolved to. A package whose pull policy
+	// isn't Always keeps the digest it's locked to for as long as its spec
+	// doesn't change.
 	Refresh bool
 
 	// Frozen packages keep the version they're locked to, whatever their
@@ -170,9 +174,10 @@ type Hold struct {
 	Reason  HoldReason
 	Message string
 
-	// Digest, if set, is the digest a root's tag moved to that the hold
-	// holds back. It lasts until the tag moves again.
-	Digest string
+	// Digests, if set, are the digests a root's tag moved to that the hold
+	// holds back, each with the message to report while the tag resolves
+	// to it. The hold applies only while the tag resolves to one of them.
+	Digests map[string]string
 }
 
 // Input to a plan.
@@ -220,6 +225,11 @@ type Planner struct {
 	registry   Registry
 	crossplane Crossplane
 	validator  Validator
+
+	// tags remembers what the tag of each root whose pull policy is Always
+	// resolved to when planning last resolved it.
+	mu   sync.Mutex
+	tags map[string]memo[Contents]
 }
 
 // NewPlanner returns a Planner that fetches packages from the supplied
@@ -245,6 +255,33 @@ func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
 	for _, pkg := range in.Packages {
 		p.packages[pkg.Key()] = pkg
 	}
+
+	// Between refreshes a tag resolves to what it last did, so every plan
+	// sees the same tag.
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
+	for _, pkg := range in.Packages {
+		if ref, ok := follows(pkg); ok && !pkg.Refresh {
+			if m, ok := pl.tags[ref]; ok {
+				p.reg.got[ref] = m
+			}
+		}
+	}
+	defer func() {
+		tags := map[string]memo[Contents]{}
+		for _, pkg := range in.Packages {
+			ref, ok := follows(pkg)
+			if !ok {
+				continue
+			}
+			if m, ok := p.reg.got[ref]; ok {
+				tags[ref] = m
+			} else if m, ok := pl.tags[ref]; ok {
+				tags[ref] = m
+			}
+		}
+		pl.tags = tags
+	}()
 	for _, l := range in.Installed {
 		p.installed[KeyOf(l)] = l
 	}
@@ -255,9 +292,9 @@ func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
 	for _, pkg := range in.Packages {
 		l, ok := p.installed[pkg.Key()]
 		h, held := p.held(ctx, pkg)
-		// A hold on a digest applies even when planning doesn't ask
-		// whether the tag moved.
-		if (!held || h.Digest == "") && !p.changed(ctx, pkg, l, ok) {
+		// A hold on a digest applies even when planning doesn't know
+		// where the tag points.
+		if (!held || len(h.Digests) == 0) && !p.changed(ctx, pkg, l, ok) {
 			continue
 		}
 		if held {
@@ -468,19 +505,50 @@ func (p *planner) validateOne(ctx context.Context, k Key, from v1alpha1.LockedPa
 	return p.validator.Validate(ctx, k, installed, &contents)
 }
 
-// held returns the hold on a package's change, if one applies. A hold on a
-// digest applies until the package's tag resolves to another digest.
+// held returns the hold on a package's change, if one applies. A hold on
+// digests applies while the package's tag resolves to one of them, and while
+// planning doesn't know where it points. One that can't be resolved reports
+// why instead.
 func (p *planner) held(ctx context.Context, pkg Package) (Hold, bool) {
 	h, ok := p.in.Holds[pkg.Key()]
-	if !ok || h.Digest == "" || !pkg.Refresh {
+	if !ok || len(h.Digests) == 0 {
 		return h, ok
 	}
-	src, ver, err := ParseRef(pkg.Ref)
-	if err != nil {
+	ref, ok := p.tag(pkg)
+	if !ok {
 		return h, true
 	}
-	c, err := p.reg.Get(ctx, Ref(src, ver), pkg.Settings.PackagePullSecrets...)
-	return h, err != nil || c.Digest == h.Digest
+	c, err := p.reg.Get(ctx, ref, pkg.Settings.PackagePullSecrets...)
+	if err != nil {
+		return Hold{}, false
+	}
+	msg, ok := h.Digests[c.Digest]
+	h.Message = msg
+	return h, ok
+}
+
+// follows returns the tag a root whose pull policy is Always follows to new
+// digests.
+func follows(pkg Package) (string, bool) {
+	if pkg.InstalledBy != v1alpha1.InstalledByUser || pkg.Settings.PackagePullPolicy != corev1.PullAlways {
+		return "", false
+	}
+	src, ver, err := ParseRef(pkg.Ref)
+	if err != nil || IsDigest(ver) || PinnedDigest(pkg.Ref) != "" {
+		return "", false
+	}
+	return Ref(src, ver), true
+}
+
+// tag returns the tag a root follows, if planning knows where it points: it
+// resolves it when the root refreshes, and remembers it between refreshes.
+func (p *planner) tag(pkg Package) (string, bool) {
+	ref, ok := follows(pkg)
+	if !ok {
+		return "", false
+	}
+	_, known := p.reg.got[ref]
+	return ref, pkg.Refresh || known
 }
 
 // changed returns true if a package differs from how it's installed. A root
@@ -499,16 +567,13 @@ func (p *planner) changed(ctx context.Context, pkg Package, l v1alpha1.LockedPac
 	if !Installs(l, pkg) {
 		return true
 	}
-	if pkg.InstalledBy != v1alpha1.InstalledByUser || !pkg.Refresh {
-		return false
-	}
-	src, ver, err := ParseRef(pkg.Ref)
-	if err != nil || IsDigest(ver) || PinnedDigest(pkg.Ref) != "" {
+	ref, ok := p.tag(pkg)
+	if !ok {
 		return false
 	}
 	// Ask whether the tag moved. A tag the registry doesn't serve is a
 	// change planning can't make, and holds back.
-	c, err := p.reg.Get(ctx, Ref(src, ver), pkg.Settings.PackagePullSecrets...)
+	c, err := p.reg.Get(ctx, ref, pkg.Settings.PackagePullSecrets...)
 	return err != nil || c.Digest != l.Digest
 }
 

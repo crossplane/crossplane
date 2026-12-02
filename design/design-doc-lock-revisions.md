@@ -522,10 +522,10 @@ controller can't pin on a package the LockRevision locks holds back every change
 it made. Planning retries a held back change once its package's spec changes,
 once a user deletes the package and creates it again, or once a user deletes
 the failed LockRevision. A root whose pull policy is `Always` also changes when
-its tag moves. A failed LockRevision holds back the digest it moved the tag to,
-while its base is still active, and planning follows the tag again once it
-moves. Deleting a LockRevision that's activating aborts it,
-and so does deleting a root it changes.
+its tag moves. Each failed LockRevision holds back the digest it moved the tag
+to, while its base is still active, and planning follows the tag again once it
+moves elsewhere. Deleting a LockRevision that's activating aborts it, and so
+does deleting a root it changes.
 
 A LockRevision with approved breaking schema changes, one whose expanded
 schemas add fields, one that has started applying compositions, or one that
@@ -579,7 +579,8 @@ package manager neither installs nor checks, and which the Lock leaves out, as
 it does today. A Function without `spec.package`
 isn't a root, and the revisions a Composition creates for it aren't part of any
 LockRevision. With `packagePullPolicy: Always` the package manager checks the
-package's tag for a new digest, and plans a new LockRevision when the tag moves.
+package's tag for a new digest once per poll interval, plans with the digest it
+found until it checks again, and plans a new LockRevision when the tag moves.
 
 Deleting a root removes it from the next LockRevision. A finalizer delays
 deleting a provider or configuration until the APIs it defines are empty, which

@@ -81,6 +81,12 @@ func SetStatus(cp *ControlPlane, p v1.Package, holds map[plan.Key]plan.Hold) {
 		}
 	}
 	h, held := holds[pkg.Key()]
+	if held && len(h.Digests) > 0 {
+		// A root that follows its tag changes without its spec
+		// changing. The active LockRevision installs its spec, but
+		// planning holds back where its tag moved to.
+		lr = nil
+	}
 	switch {
 	case lr != nil && lr.Spec.DesiredState == v1alpha1.LockRevisionActive:
 		setConditions(p, v1.Active())

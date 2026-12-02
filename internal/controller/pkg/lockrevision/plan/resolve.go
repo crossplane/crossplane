@@ -381,10 +381,14 @@ func (r *resolution) change(ctx context.Context, n *node, pkg Package) error {
 		switch {
 		case PinnedDigest(pkg.Ref) != "":
 			ref = Ref(src, PinnedDigest(pkg.Ref))
-		case src != n.installed.Source || ver != n.installed.Version || pkg.Refresh:
+		case src != n.installed.Source || ver != n.installed.Version:
+			ref = pkg.Ref
+		default:
 			// Nothing resolves a tag again unless its pull policy says
 			// to.
-			ref = pkg.Ref
+			if t, ok := r.p.tag(pkg); ok {
+				ref = t
+			}
 		}
 		n.source, n.version = src, ver
 	}

@@ -192,9 +192,9 @@ func (r *IntervalRefresher) Refresh(k plan.Key) bool {
 // again.
 //
 // A root whose pull policy is Always changes without its spec changing, when
-// its tag moves to another digest. A failed LockRevision holds back that
-// digest, while its base is still active. Planning tries the root again once
-// its tag moves again.
+// its tag moves to another digest. Each failed LockRevision whose base is still
+// active holds back the digest it moved the tag to. Planning decides whether
+// such a hold applies, because only it knows where the tag points.
 func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]plan.Hold, map[string]bool) {
 	active := history.Active(all)
 	installed := history.Packages(active)
@@ -218,33 +218,49 @@ func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]p
 			if c, lc := created[p.Key()], lr.GetCreationTimestamp(); lc.Before(&c) {
 				continue
 			}
-			l, ok := locked[p.Key()]
-			if !ok || !plan.Installs(l, p) {
-				continue
-			}
-			h := plan.Hold{
-				Reason:  plan.HoldActivationFailed,
-				Message: fmt.Sprintf("LockRevision %s failed: %s", lr.GetName(), lr.GetCondition(v1alpha1.TypeActive).Message),
-			}
-			a, ok := installed[p.Key()]
-			switch {
-			case ok && plan.Installs(a, p) && p.InstalledBy == v1alpha1.InstalledByUser && a.Digest != l.Digest && lr.Spec.Base == active.GetName():
-				// The LockRevision moved a root's tag.
-				h.Digest = l.Digest
-			case ok && plan.Installs(a, p), !ok && p.InstalledBy != v1alpha1.InstalledByUser:
-				continue
-			}
-			if !introduced(&lr, p.Key()) {
+			h, ok := failedHold(&lr, locked, active.GetName(), installed, p)
+			if !ok {
 				continue
 			}
 			holding[lr.GetName()] = true
-			if _, ok := holds[p.Key()]; ok {
+			e, ok := holds[p.Key()]
+			if !ok {
+				holds[p.Key()] = h
 				continue
 			}
-			holds[p.Key()] = h
+			// An older failed LockRevision may have moved the tag to
+			// another digest.
+			for d, msg := range h.Digests {
+				if _, ok := e.Digests[d]; !ok && e.Digests != nil {
+					e.Digests[d] = msg
+				}
+			}
 		}
 	}
 	return holds, holding
+}
+
+// failedHold returns the hold a failed LockRevision puts on a package's
+// change, if it holds it back. The failed LockRevision locks the locked
+// packages, and the active one, named active, the installed packages.
+func failedHold(lr *v1alpha1.LockRevision, locked map[plan.Key]v1alpha1.LockedPackage, active string, installed map[plan.Key]v1alpha1.LockedPackage, p plan.Package) (plan.Hold, bool) {
+	l, ok := locked[p.Key()]
+	if !ok || !plan.Installs(l, p) {
+		return plan.Hold{}, false
+	}
+	h := plan.Hold{
+		Reason:  plan.HoldActivationFailed,
+		Message: fmt.Sprintf("LockRevision %s failed: %s", lr.GetName(), lr.GetCondition(v1alpha1.TypeActive).Message),
+	}
+	a, ok := installed[p.Key()]
+	switch {
+	case ok && plan.Installs(a, p) && p.InstalledBy == v1alpha1.InstalledByUser && a.Digest != l.Digest && lr.Spec.Base == active:
+		// The LockRevision moved a root's tag.
+		h.Digests = map[string]string{l.Digest: h.Message}
+	case ok && plan.Installs(a, p), !ok && p.InstalledBy != v1alpha1.InstalledByUser:
+		return plan.Hold{}, false
+	}
+	return h, introduced(lr, p.Key())
 }
 
 // introduced returns true if a failed LockRevision's change to a package

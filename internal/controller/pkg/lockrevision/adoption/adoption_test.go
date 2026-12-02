@@ -111,9 +111,25 @@ func reg() registry {
 	return r
 }
 
+// A private registry serves a source only with a pull secret.
+type private struct {
+	registry
+	source, secret string
+}
+
+func (p private) Get(ctx context.Context, ref string, secrets ...string) (plan.Contents, error) {
+	if src, _, _ := plan.ParseRef(ref); src == p.source && !slices.Contains(secrets, p.secret) {
+		return plan.Contents{}, errors.Errorf("%s: 403 Forbidden", ref)
+	}
+	return p.registry.Get(ctx, ref, secrets...)
+}
+
 func TestLock(t *testing.T) {
 	type args struct {
 		running []Running
+
+		// reg defaults to reg().
+		reg plan.Registry
 	}
 	type want struct {
 		pkgs    []v1alpha1.LockedPackage
@@ -192,6 +208,24 @@ func TestLock(t *testing.T) {
 				{APIVersion: plan.APIVersion, Kind: plan.KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: "provider-family-aws-0123456789ab", Settings: runtimeDefaults, APIs: familyAPIs},
 			}},
 		},
+		"DependencyOnPrivateCopy": {
+			reason: "Adoption fetches a dependency to match it by API with the pull secrets of the running packages from its source, including the copy it doesn't lock.",
+			args: args{
+				running: []Running{
+					{Kind: plan.KindProvider, Name: "provider-family-aws", Ref: familyAWS + ":v2.9.0", Revision: "provider-family-aws-0123456789ab", Settings: runtimeDefaults, Controls: true},
+					{Kind: plan.KindProvider, Name: "upbound-provider-family-aws", Ref: upFamilyAWS + ":v2.9.0", Revision: "upbound-provider-family-aws-0123456789ab", Settings: v1alpha1.PackageSettings{PackagePullPolicy: "IfNotPresent", RuntimeConfigName: "default", PackagePullSecrets: []string{"creds"}}},
+					{Kind: plan.KindProvider, Name: "provider-aws-s3", Ref: upS3 + ":v2.9.0", Revision: "provider-aws-s3-0123456789ab", Settings: runtimeDefaults, Controls: true},
+				},
+				reg: private{registry: reg(), source: upFamilyAWS, secret: "creds"},
+			},
+			want: want{pkgs: []v1alpha1.LockedPackage{
+				{
+					APIVersion: plan.APIVersion, Kind: plan.KindProvider, Name: "provider-aws-s3", InstalledBy: v1alpha1.InstalledByUser, Source: upS3, Version: "v2.9.0", Digest: dUpS3290, Revision: "provider-aws-s3-0123456789ab", Settings: runtimeDefaults, APIs: s3APIs,
+					Dependencies: []v1alpha1.LockedDependency{{Package: upFamilyAWS, Type: new(plan.KindProvider), Constraints: ">= 0.0.0", SatisfiedBy: "provider-family-aws", MatchedBy: v1alpha1.MatchedByAPI, ConstraintCheck: v1alpha1.ConstraintUnchecked}},
+				},
+				{APIVersion: plan.APIVersion, Kind: plan.KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: "provider-family-aws-0123456789ab", Settings: runtimeDefaults, APIs: familyAPIs},
+			}},
+		},
 		"CannotFetch": {
 			reason: "Adoption skips a running package the registry can't serve, and locks the rest.",
 			args: args{running: []Running{
@@ -209,7 +243,11 @@ func TestLock(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, skipped := Lock(t.Context(), tc.args.running, reg())
+			var r plan.Registry = reg()
+			if tc.args.reg != nil {
+				r = tc.args.reg
+			}
+			got, skipped := Lock(t.Context(), tc.args.running, r)
 			if diff := cmp.Diff(tc.want.pkgs, got, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nLock(...): -want, +got:\n%s", tc.reason, diff)
 			}
