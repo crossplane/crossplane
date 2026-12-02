@@ -115,7 +115,9 @@ const (
 
 // PackageSettings are the settings of a package that its PackageRevision
 // copies. Two revisions of a package at the same digest with the same
-// settings are the same revision.
+// settings are the same revision: a revision's name hashes these settings as
+// JSON. A new field must be omitted when it's empty, and empty by default, or
+// adding it renames every revision, restarting every runtime.
 type PackageSettings struct {
 	// PackagePullSecrets are the names of the Secrets, in Crossplane's
 	// namespace, the package is pulled with.
