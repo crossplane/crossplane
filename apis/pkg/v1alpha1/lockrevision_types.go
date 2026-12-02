@@ -389,6 +389,11 @@ const (
 // MaxSchemaChanges is how many schema changes a PackageChange lists.
 const MaxSchemaChanges = 16
 
+// MaxListedSchemaChanges is how many schema changes a LockRevision lists across
+// all its changes. Together with MaxSchemaChanges it bounds how much of a
+// LockRevision lists schema changes, however many fields an upgrade changes.
+const MaxListedSchemaChanges = 256
+
 // A PackageChange is a change a LockRevision makes relative to its base.
 type PackageChange struct {
 	// Kind of the package.
@@ -426,9 +431,9 @@ type PackageChange struct {
 	Schema SchemaSummary `json:"schema,omitempty"`
 
 	// SchemaChanges are the changes to the schemas of the APIs the package
-	// defines, breaking changes first. A large upgrade can change thousands
-	// of fields, so it lists at most 16, and counts the rest in
-	// omittedSchemaChanges.
+	// defines. A large upgrade can change thousands of fields, so a change
+	// lists at most 16, and a LockRevision at most 256 across all its
+	// changes, breaking changes first. omittedSchemaChanges counts the rest.
 	// +kubebuilder:validation:MaxItems=16
 	// +listType=atomic
 	// +optional

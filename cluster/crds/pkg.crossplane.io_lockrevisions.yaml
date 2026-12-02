@@ -131,9 +131,9 @@ spec:
                     schemaChanges:
                       description: |-
                         SchemaChanges are the changes to the schemas of the APIs the package
-                        defines, breaking changes first. A large upgrade can change thousands
-                        of fields, so it lists at most 16, and counts the rest in
-                        omittedSchemaChanges.
+                        defines. A large upgrade can change thousands of fields, so a change
+                        lists at most 16, and a LockRevision at most 256 across all its
+                        changes, breaking changes first. omittedSchemaChanges counts the rest.
                       items:
                         description: A SchemaChange is a change to the schema of an
                           API a package defines.

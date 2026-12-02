@@ -18,6 +18,9 @@ package plan
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
@@ -2075,6 +2078,103 @@ func TestLink(t *testing.T) {
 			got := Link(tc.args.pkgs)
 			if diff := cmp.Diff(tc.want.pkgs, got, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nLink(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestList(t *testing.T) {
+	type args struct {
+		cs []v1alpha1.PackageChange
+		sc map[Key][]v1alpha1.SchemaChange
+	}
+	type want struct {
+		cs []v1alpha1.PackageChange
+	}
+
+	added := func(api string, n int) []v1alpha1.SchemaChange {
+		out := make([]v1alpha1.SchemaChange, n)
+		for i := range out {
+			out[i] = v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldAdded, API: api, Field: fmt.Sprintf("spec.f%d", i)}
+		}
+		return out
+	}
+	removed := v1alpha1.SchemaChange{Type: v1alpha1.SchemaFieldRemoved, API: "z.example.org", Field: "spec.gone"}
+	change := func(name string) v1alpha1.PackageChange {
+		return v1alpha1.PackageChange{Kind: KindProvider, Name: name}
+	}
+
+	// Enough providers that each add as many fields as a change lists to
+	// fill a LockRevision's budget exactly, plus one more.
+	full := v1alpha1.MaxListedSchemaChanges / v1alpha1.MaxSchemaChanges
+	cs := make([]v1alpha1.PackageChange, 0, full+1)
+	wantCS := make([]v1alpha1.PackageChange, 0, full+1)
+	sc := map[Key][]v1alpha1.SchemaChange{}
+	for i := range full + 1 {
+		name := fmt.Sprintf("provider-%02d", i)
+		cs = append(cs, change(name))
+		sc[Key{Kind: KindProvider, Name: name}] = added(name+".example.org", v1alpha1.MaxSchemaChanges)
+		c := change(name)
+		c.SchemaChanges = added(name+".example.org", v1alpha1.MaxSchemaChanges)
+		if i == full {
+			c.SchemaChanges, c.OmittedSchemaChanges = nil, v1alpha1.MaxSchemaChanges
+		}
+		wantCS = append(wantCS, c)
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"BreakingFirst": {
+			reason: "A change lists its breaking schema changes before the others, and counts the ones past its limit.",
+			args: args{
+				cs: []v1alpha1.PackageChange{change("provider-z")},
+				sc: map[Key][]v1alpha1.SchemaChange{{Kind: KindProvider, Name: "provider-z"}: append(added("z.example.org", v1alpha1.MaxSchemaChanges), removed)},
+			},
+			want: want{cs: []v1alpha1.PackageChange{func() v1alpha1.PackageChange {
+				c := change("provider-z")
+				c.SchemaChanges = append([]v1alpha1.SchemaChange{removed}, added("z.example.org", v1alpha1.MaxSchemaChanges-1)...)
+				c.OmittedSchemaChanges = 1
+				return c
+			}()}},
+		},
+		"BudgetAcrossChanges": {
+			reason: "A LockRevision lists a bounded number of schema changes across all its changes, so a change past the budget lists none, and counts them all.",
+			args:   args{cs: cs, sc: sc},
+			want:   want{cs: wantCS},
+		},
+		"BreakingFirstAcrossChanges": {
+			reason: "With the budget spent, a breaking change in a later change is still listed, before the earlier changes' others.",
+			args: args{
+				cs: append(slices.Clone(cs), change("provider-z")),
+				sc: func() map[Key][]v1alpha1.SchemaChange {
+					out := maps.Clone(sc)
+					out[Key{Kind: KindProvider, Name: "provider-z"}] = []v1alpha1.SchemaChange{removed}
+					return out
+				}(),
+			},
+			want: want{cs: func() []v1alpha1.PackageChange {
+				out := slices.Clone(wantCS)
+				// provider-z's breaking change takes the last place in the
+				// budget from the last provider that fits.
+				last := full - 1
+				out[last].SchemaChanges = out[last].SchemaChanges[:v1alpha1.MaxSchemaChanges-1]
+				out[last].OmittedSchemaChanges = 1
+				z := change("provider-z")
+				z.SchemaChanges = []v1alpha1.SchemaChange{removed}
+				return append(out, z)
+			}()},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cs := slices.Clone(tc.args.cs)
+			list(cs, tc.args.sc)
+			if diff := cmp.Diff(tc.want.cs, cs, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nlist(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}

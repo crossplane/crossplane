@@ -562,7 +562,6 @@ func changes(from, to []v1alpha1.LockedPackage, replaced map[Key]Key, sc map[Key
 			c.From = Ref(b.Source, b.Version)
 		}
 		c.Schema = summarise(sc[k])
-		c.SchemaChanges, c.OmittedSchemaChanges = listed(sc[k])
 		out = append(out, c)
 	}
 	for k, b := range before {
@@ -587,29 +586,34 @@ func changes(from, to []v1alpha1.LockedPackage, replaced map[Key]Key, sc map[Key
 	slices.SortFunc(out, func(a, b v1alpha1.PackageChange) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
 	})
+	list(out, sc)
 	return out
 }
 
-// listed returns at most MaxSchemaChanges schema changes, breaking changes
-// first, and how many it omits. A LockRevision records its plan in one object,
-// which the API server limits in size, and a large upgrade can change every
-// field of hundreds of APIs.
-func listed(sc []v1alpha1.SchemaChange) ([]v1alpha1.SchemaChange, int64) {
-	if len(sc) <= v1alpha1.MaxSchemaChanges {
-		return sc, 0
-	}
-	out := slices.Clone(sc)
-	slices.SortStableFunc(out, func(a, b v1alpha1.SchemaChange) int {
-		switch {
-		case a.Type.Breaking() == b.Type.Breaking():
-			return 0
-		case a.Type.Breaking():
-			return -1
-		default:
-			return 1
+// list each change's schema changes, breaking changes first. A LockRevision
+// records its plan in one object, which the API server limits in size, and a
+// large upgrade can change every field of hundreds of APIs. So a LockRevision
+// lists at most MaxSchemaChanges for each change, and MaxListedSchemaChanges
+// in all, and each change counts the schema changes it omits. Breaking changes
+// are listed before any others, because they're what needs approval.
+func list(cs []v1alpha1.PackageChange, sc map[Key][]v1alpha1.SchemaChange) {
+	budget := v1alpha1.MaxListedSchemaChanges
+	for _, breaking := range []bool{true, false} {
+		for i := range cs {
+			for _, s := range sc[Key{Kind: cs[i].Kind, Name: cs[i].Name}] {
+				if budget == 0 || len(cs[i].SchemaChanges) == v1alpha1.MaxSchemaChanges {
+					break
+				}
+				if s.Type.Breaking() == breaking {
+					cs[i].SchemaChanges = append(cs[i].SchemaChanges, s)
+					budget--
+				}
+			}
 		}
-	})
-	return out[:v1alpha1.MaxSchemaChanges], int64(len(sc) - v1alpha1.MaxSchemaChanges)
+	}
+	for i := range cs {
+		cs[i].OmittedSchemaChanges = int64(len(sc[Key{Kind: cs[i].Kind, Name: cs[i].Name}]) - len(cs[i].SchemaChanges))
+	}
 }
 
 func summarise(sc []v1alpha1.SchemaChange) v1alpha1.SchemaSummary {
