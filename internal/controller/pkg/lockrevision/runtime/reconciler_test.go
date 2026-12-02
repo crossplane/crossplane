@@ -923,6 +923,41 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 		},
+		"ProviderEvictedPodStandby": {
+			reason: "A provider that can hand off safely is on standby once a pod has started, even if an earlier pod was evicted and remains, failed.",
+			params: params{
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core, pinned},
+					pods: []corev1.Pod{
+						func() corev1.Pod {
+							p := providerPod("rev-1", corev1.PodFailed, 1)
+							p.SetName("rev-1-evicted")
+							p.Status.Reason = "Evicted"
+							return p
+						}(),
+						providerPod("rev-1", corev1.PodRunning, 1, running),
+					},
+					deployment: unavailable,
+				},
+			},
+			want: want{
+				result: reconcile.Result{RequeueAfter: podWait},
+				writes: writes{
+					Deployment: &runtimeDeployment{
+						Name:           "rev-1",
+						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
+						Replicas:       new(int32(1)),
+						ServiceAccount: "rev-1",
+					},
+					ServiceAccount: providerSA,
+					Status: providerStatus(
+						providerTLS,
+						withConditions(v1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over")),
+					),
+				},
+			},
+		},
 		"ProviderStandbyListPodsError": {
 			reason: "We should return an error if we can't list a provider's pods to see whether it's on standby.",
 			params: params{
