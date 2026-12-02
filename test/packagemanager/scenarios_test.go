@@ -9761,9 +9761,12 @@ starts: {provider-aws-account@v2.8.1: 2, provider-aws-scheduler@v2.8.1: 2, provi
 			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
 			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
 		},
-		// Shorter than the time the control plane must stay unchanged to
-		// settle, so the scenario settles after the deadline.
-		ActivationDeadline: 8 * time.Second,
+		// Long enough for the new runtime to start well before the
+		// deadline, so the abort always stops a running runtime. It starts
+		// once the runtime controller sees the old one stopped, which it
+		// checks for every ten seconds, and the old one takes five seconds
+		// to stop.
+		ActivationDeadline: 30 * time.Second,
 		Steps: []Step{
 			Apply(`
 apiVersion: pkg.crossplane.io/v1
