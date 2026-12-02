@@ -22,6 +22,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/google/go-cmp/cmp"
@@ -2008,7 +2009,10 @@ func TestPlan(t *testing.T) {
 			if v == nil {
 				v = valid
 			}
-			got := NewPlanner(reg, xp, v).Plan(t.Context(), tc.args.in)
+			// A plan that doesn't settle fails rather than hangs.
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			got := NewPlanner(reg, xp, v).Plan(ctx, tc.args.in)
 			if diff := cmp.Diff(tc.want.plan, got, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nPlan(...): -want, +got:\n%s", tc.reason, diff)
 			}

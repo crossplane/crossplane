@@ -265,6 +265,11 @@ func resolve(ctx context.Context, p *planner, accepted map[Key]bool) (result, er
 	}
 
 	for len(r.queue) > 0 {
+		// Each package moves through finitely many versions, but there may
+		// be many. Stop when the caller stops waiting.
+		if err := ctx.Err(); err != nil {
+			return result{}, errors.Wrap(err, "cannot resolve dependencies")
+		}
 		k := r.queue[0]
 		r.queue = r.queue[1:]
 		n, ok := r.nodes[k]
