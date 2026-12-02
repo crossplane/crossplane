@@ -612,9 +612,12 @@ family today, the RBAC manager only grants a provider access to the APIs of
 providers from the same registry and org, so a package can't gain access to
 another org's APIs by depending on them. A provider that depends on a provider
 from another org, for example one that satisfies the dependency by API, can't
-use its APIs. A revision no active or activating LockRevision locks, for
-example while the package manager adopts the revisions it finds, gets its
-family's APIs as it would without LockRevisions.
+use its APIs. Neither can one whose dependency planning satisfies with a
+provider from another registry, though planning matches a dependency's
+repository whatever its registry. The RBAC manager says so with a warning event
+on the provider's revision. A revision no active or activating LockRevision
+locks, for example while the package manager adopts the revisions it finds,
+gets its family's APIs as it would without LockRevisions.
 
 The LockRevision controller derives activation progress from the revisions and
 Deployments it observes. A restarted Crossplane resumes where it left off.

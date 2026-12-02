@@ -59,7 +59,8 @@ const (
 
 // Event reasons.
 const (
-	reasonApplyRoles event.Reason = "ApplyClusterRoles"
+	reasonApplyRoles        event.Reason = "ApplyClusterRoles"
+	reasonGrantDependencies event.Reason = "GrantDependencyAccess"
 )
 
 // A ClusterRoleRenderer renders ClusterRoles for the given resources.
@@ -311,18 +312,11 @@ func (r *Reconciler) definedResources(ctx context.Context, pr *v1.ProviderRevisi
 		// adopts the revisions it finds when LockRevisions turn on, and
 		// when core Crossplane doesn't use LockRevisions.
 		if a, ok := Accesses(Running(lrs.Items))[pr.GetName()]; ok {
-			write, err := r.revisionResources(ctx, a.Write)
+			others, err := r.accessibleResources(ctx, pr, a)
 			if err != nil {
 				return nil, err
 			}
-			read, err := r.revisionResources(ctx, a.Read)
-			if err != nil {
-				return nil, err
-			}
-			for i := range read {
-				read[i].ReadOnly = true
-			}
-			return slices.Concat(resources, write, read), nil
+			return append(resources, others...), nil
 		}
 	}
 
@@ -371,6 +365,29 @@ func (r *Reconciler) definedResources(ctx context.Context, pr *v1.ProviderRevisi
 	}
 
 	return resources, nil
+}
+
+// accessibleResources returns the resources of the other providers a revision
+// may use, as LockRevisions record them. It may only read some of them.
+func (r *Reconciler) accessibleResources(ctx context.Context, pr *v1.ProviderRevision, a Access) ([]Resource, error) {
+	// Planning can satisfy a dependency with a provider from another
+	// registry. Without an event the provider would only see Forbidden
+	// errors when it uses its APIs.
+	if len(a.Excluded) > 0 {
+		r.record.Event(pr, event.Warning(reasonGrantDependencies, errors.Errorf("cannot grant access to the APIs of dependencies from another registry or org: %s", strings.Join(a.Excluded, ", "))))
+	}
+	write, err := r.revisionResources(ctx, a.Write)
+	if err != nil {
+		return nil, err
+	}
+	read, err := r.revisionResources(ctx, a.Read)
+	if err != nil {
+		return nil, err
+	}
+	for i := range read {
+		read[i].ReadOnly = true
+	}
+	return slices.Concat(write, read), nil
 }
 
 // revisionResources returns the resources defined by the CRDs the named

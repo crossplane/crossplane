@@ -57,6 +57,10 @@ type Access struct {
 	// it, for example the other members of its provider family. It may
 	// read their APIs, so it can resolve references to their resources.
 	Read []string
+
+	// Excluded is the sources of the providers it depends on whose APIs it
+	// may not use, because they're from another registry or org.
+	Excluded []string
 }
 
 // Accesses returns the access of every provider revision the supplied
@@ -71,7 +75,8 @@ type Access struct {
 // Any package can declare a dependency on any provider, and claim to be part of
 // its family. A provider only gets access to the APIs of providers from the
 // same registry and org as it, so a package can't gain access to another org's
-// APIs by depending on them.
+// APIs by depending on them. Planning can satisfy a dependency with a provider
+// from another registry, so Accesses records the dependencies it excludes.
 func Accesses(lrs []v1alpha1.LockRevision) map[string]Access {
 	out := map[string]Access{}
 	for _, lr := range lrs {
@@ -80,7 +85,11 @@ func Accesses(lrs []v1alpha1.LockRevision) map[string]Access {
 			a := out[p.Revision]
 			for other, o := range providers {
 				switch {
-				case other == name || (OrgDiffer{}).Differs(p.Source, o.Source):
+				case other == name:
+				case (OrgDiffer{}).Differs(p.Source, o.Source):
+					if dependsOn[name][other] {
+						a.Excluded = appendNew(a.Excluded, o.Source)
+					}
 				case dependsOn[name][other]:
 					a.Write = appendNew(a.Write, o.Revision)
 				case sharesDependency(dependsOn[name], dependsOn[other]):
@@ -97,13 +106,13 @@ func Accesses(lrs []v1alpha1.LockRevision) map[string]Access {
 // names of the providers each depends on.
 func dependencies(lr v1alpha1.LockRevision) (providers map[string]v1alpha1.LockedPackage, dependsOn map[string]map[string]bool) {
 	providers = map[string]v1alpha1.LockedPackage{}
-	repository := map[string]string{}
+	repository := map[string][]string{}
 	for _, p := range lr.Spec.Packages {
 		if p.Kind != v1.ProviderKind {
 			continue
 		}
 		providers[p.Name] = p
-		repository[plan.Repository(p.Source)] = p.Name
+		repository[plan.Repository(p.Source)] = append(repository[plan.Repository(p.Source)], p.Name)
 	}
 
 	dependsOn = map[string]map[string]bool{}
@@ -115,7 +124,16 @@ func dependencies(lr v1alpha1.LockRevision) (providers map[string]v1alpha1.Locke
 			}
 			dep := d.SatisfiedBy
 			if dep == "" {
-				dep = repository[plan.Repository(d.Package)]
+				// Prefer a provider from the same registry and org,
+				// whose APIs the provider may use.
+				candidates := repository[plan.Repository(d.Package)]
+				i := slices.IndexFunc(candidates, func(c string) bool { return !(OrgDiffer{}).Differs(p.Source, providers[c].Source) })
+				switch {
+				case i >= 0:
+					dep = candidates[i]
+				case len(candidates) > 0:
+					dep = candidates[0]
+				}
 			}
 			if _, ok := providers[dep]; ok && dep != name {
 				dependsOn[name][dep] = true

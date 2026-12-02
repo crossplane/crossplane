@@ -27,12 +27,14 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/fake"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
@@ -166,8 +168,8 @@ func TestAccesses(t *testing.T) {
 				provider("xpkg.example.org/other/provider-kubernetes", "kubernetes", "kubernetes-1"),
 			)},
 			want: map[string]Access{
-				"account-1":    {Write: []string{"family-1"}},
-				"ec2-1":        {},
+				"account-1":    {Write: []string{"family-1"}, Excluded: []string{"xpkg.example.org/other/provider-kubernetes"}},
+				"ec2-1":        {Excluded: []string{family}},
 				"family-1":     {},
 				"kubernetes-1": {},
 			},
@@ -179,8 +181,21 @@ func TestAccesses(t *testing.T) {
 				provider("xpkg.example.net/acme/provider-family", "family", "family-1"),
 			)},
 			want: map[string]Access{
-				"account-1": {},
+				"account-1": {Excluded: []string{"xpkg.example.net/acme/provider-family"}},
 				"family-1":  {},
+			},
+		},
+		"SkippedDependencyPrefersSameOrg": {
+			reason: "A provider whose dependencies the package manager didn't resolve depends on the locked provider from the same registry and org, if two registries' providers share the repository.",
+			lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
+				provider(family, "family", "family-1"),
+				provider(account, "account", "account-1", v1alpha1.LockedDependency{Kind: new(v1.ProviderKind), Package: "xpkg.example.net/acme/provider-family"}),
+				provider("xpkg.example.net/acme/provider-family", "family-net", "family-net-1"),
+			)},
+			want: map[string]Access{
+				"account-1":    {Write: []string{"family-1"}},
+				"family-1":     {},
+				"family-net-1": {},
 			},
 		},
 		"EveryLockRevision": {
@@ -353,6 +368,7 @@ func TestReconcileLockRevisions(t *testing.T) {
 
 	type want struct {
 		resources []Resource
+		events    []event.Event
 		err       error
 	}
 
@@ -361,6 +377,21 @@ func TestReconcileLockRevisions(t *testing.T) {
 		cluster cluster
 		want    want
 	}{
+		"ExcludedDependency": {
+			reason: "A revision may not use the resources of a provider it depends on from another registry, and should say so with an event.",
+			cluster: cluster{
+				revisions: []v1.ProviderRevision{accountRev, familyRev},
+				crds:      crds,
+				lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
+					provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
+					provider("xpkg.example.net/acme/provider-family", "family", "family-1"),
+				)},
+			},
+			want: want{
+				resources: []Resource{{Group: "aws.example.org", Plural: "accounts"}},
+				events:    []event.Event{event.Warning(reasonGrantDependencies, errors.New("cannot grant access to the APIs of dependencies from another registry or org: xpkg.example.net/acme/provider-family"))},
+			},
+		},
 		"DependencyAndSiblingResources": {
 			reason: "A revision may use its own resources and those of the providers it depends on, and read those of the providers it shares a dependency with.",
 			cluster: cluster{
@@ -446,8 +477,10 @@ func TestReconcileLockRevisions(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			var got []Resource
+			rec := &recorder{}
 			r := NewReconciler(&fake.Manager{},
 				WithLockRevisions(),
+				WithRecorder(rec),
 				WithClientApplicator(resource.ClientApplicator{
 					Client: tc.cluster.client("account-1"),
 					Applicator: resource.ApplyFn(func(context.Context, client.Object, ...resource.ApplyOption) error {
@@ -467,9 +500,21 @@ func TestReconcileLockRevisions(t *testing.T) {
 			if diff := cmp.Diff(tc.want.resources, got); diff != "" {
 				t.Errorf("\n%s\nr.Reconcile(...): -want resources, +got resources:\n%s", tc.reason, diff)
 			}
+			if diff := cmp.Diff(tc.want.events, rec.events, test.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\nr.Reconcile(...): -want events, +got events:\n%s", tc.reason, diff)
+			}
 		})
 	}
 }
+
+// A recorder records events.
+type recorder struct {
+	events []event.Event
+}
+
+func (r *recorder) Event(_ kruntime.Object, e event.Event) { r.events = append(r.events, e) }
+
+func (r *recorder) WithAnnotations(_ ...string) event.Recorder { return r }
 
 func TestEnqueueRequestForUsers(t *testing.T) {
 	errBoom := errors.New("boom")
