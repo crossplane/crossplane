@@ -85,6 +85,11 @@ type PackageWithRuntime interface {
 	Package
 
 	GetPackageRuntimeSpec() *PackageRuntimeSpec
+
+	// Deprecated: Use GetPackageRuntimeSpec().RuntimeConfigReference instead.
+	GetRuntimeConfigRef() *RuntimeConfigReference
+	// Deprecated: Use GetPackageRuntimeSpec().RuntimeConfigReference instead.
+	SetRuntimeConfigRef(r *RuntimeConfigReference)
 }
 
 // PackageWithExternalRevisions is the interface satisfied by packages whose
@@ -143,6 +148,73 @@ type Package interface { //nolint:interfacebloat // TODO(negz): Could we break t
 
 	GetPackageSpec() *PackageSpec
 	GetPackageStatus() *PackageStatus
+
+	// Deprecated: Use GetPackageSpec().Package instead.
+	GetSource() string
+	// Deprecated: Use GetPackageSpec().Package instead.
+	SetSource(s string)
+
+	// Deprecated: Use GetPackageSpec().RevisionActivationPolicy instead.
+	GetActivationPolicy() *RevisionActivationPolicy
+	// Deprecated: Use GetPackageSpec().RevisionActivationPolicy instead.
+	SetActivationPolicy(a *RevisionActivationPolicy)
+
+	// Deprecated: Use GetPackageSpec().PackagePullSecrets instead.
+	GetPackagePullSecrets() []corev1.LocalObjectReference
+	// Deprecated: Use GetPackageSpec().PackagePullSecrets instead.
+	SetPackagePullSecrets(s []corev1.LocalObjectReference)
+
+	// Deprecated: Use GetPackageSpec().PackagePullPolicy instead.
+	GetPackagePullPolicy() *corev1.PullPolicy
+	// Deprecated: Use GetPackageSpec().PackagePullPolicy instead.
+	SetPackagePullPolicy(i *corev1.PullPolicy)
+
+	// Deprecated: Use GetPackageSpec().RevisionHistoryLimit instead.
+	GetRevisionHistoryLimit() *int64
+	// Deprecated: Use GetPackageSpec().RevisionHistoryLimit instead.
+	SetRevisionHistoryLimit(l *int64)
+
+	// Deprecated: Use GetPackageSpec().IgnoreCrossplaneConstraints instead.
+	GetIgnoreCrossplaneConstraints() *bool
+	// Deprecated: Use GetPackageSpec().IgnoreCrossplaneConstraints instead.
+	SetIgnoreCrossplaneConstraints(b *bool)
+
+	// Deprecated: Use GetPackageStatus().CurrentRevision instead.
+	GetCurrentRevision() string
+	// Deprecated: Use GetPackageStatus().CurrentRevision instead.
+	SetCurrentRevision(r string)
+
+	// Deprecated: Use GetPackageStatus().CurrentIdentifier instead.
+	GetCurrentIdentifier() string
+	// Deprecated: Use GetPackageStatus().CurrentIdentifier instead.
+	SetCurrentIdentifier(r string)
+
+	// Deprecated: Use GetPackageSpec().SkipDependencyResolution instead.
+	GetSkipDependencyResolution() *bool
+	// Deprecated: Use GetPackageSpec().SkipDependencyResolution instead.
+	SetSkipDependencyResolution(skip *bool)
+
+	// Deprecated: Use GetPackageSpec().CommonLabels instead.
+	GetCommonLabels() map[string]string
+	// Deprecated: Use GetPackageSpec().CommonLabels instead.
+	SetCommonLabels(l map[string]string)
+
+	// Deprecated: Use GetPackageSpec().CommonAnnotations instead.
+	GetCommonAnnotations() map[string]string
+	// Deprecated: Use GetPackageSpec().CommonAnnotations instead.
+	SetCommonAnnotations(a map[string]string)
+
+	// Deprecated: Use GetPackageStatus().AppliedImageConfigRefs instead.
+	GetAppliedImageConfigRefs() []ImageConfigRef
+	// Deprecated: Use GetPackageStatus().SetAppliedImageConfigRefs instead.
+	SetAppliedImageConfigRefs(refs ...ImageConfigRef)
+	// Deprecated: Use GetPackageStatus().ClearAppliedImageConfigRef instead.
+	ClearAppliedImageConfigRef(reason ImageConfigRefReason)
+
+	// Deprecated: Use GetPackageStatus().ResolvedPackage instead.
+	GetResolvedSource() string
+	// Deprecated: Use GetPackageStatus().ResolvedPackage instead.
+	SetResolvedSource(s string)
 }
 
 // GetCondition of this Provider.
@@ -203,11 +275,36 @@ func (p *Configuration) GetPackageStatus() *PackageStatus {
 // PackageRevisionWithRuntime is the interface satisfied by revision of packages
 // with runtime types.
 // +k8s:deepcopy-gen=false
-type PackageRevisionWithRuntime interface {
+type PackageRevisionWithRuntime interface { //nolint:interfacebloat // TODO(negz): Could this be composed of smaller interfaces?
 	PackageRevision
 
 	GetPackageRevisionRuntimeSpec() *PackageRevisionRuntimeSpec
 	GetPackageRevisionRuntimeStatus() *PackageRevisionRuntimeStatus
+
+	// Deprecated: Use GetPackageRevisionRuntimeSpec().RuntimeConfigReference instead.
+	GetRuntimeConfigRef() *RuntimeConfigReference
+	// Deprecated: Use GetPackageRevisionRuntimeSpec().RuntimeConfigReference instead.
+	SetRuntimeConfigRef(r *RuntimeConfigReference)
+
+	// Deprecated: Use GetPackageRevisionRuntimeSpec().TLSServerSecretName instead.
+	GetTLSServerSecretName() *string
+	// Deprecated: Use GetPackageRevisionRuntimeSpec().TLSServerSecretName instead.
+	SetTLSServerSecretName(n *string)
+
+	// Deprecated: Use GetPackageRevisionRuntimeStatus().TLSServerSecretName instead.
+	GetObservedTLSServerSecretName() *string
+	// Deprecated: Use GetPackageRevisionRuntimeStatus().TLSServerSecretName instead.
+	SetObservedTLSServerSecretName(n *string)
+
+	// Deprecated: Use GetPackageRevisionRuntimeSpec().TLSClientSecretName instead.
+	GetTLSClientSecretName() *string
+	// Deprecated: Use GetPackageRevisionRuntimeSpec().TLSClientSecretName instead.
+	SetTLSClientSecretName(n *string)
+
+	// Deprecated: Use GetPackageRevisionRuntimeStatus().TLSClientSecretName instead.
+	GetObservedTLSClientSecretName() *string
+	// Deprecated: Use GetPackageRevisionRuntimeStatus().TLSClientSecretName instead.
+	SetObservedTLSClientSecretName(n *string)
 }
 
 // SetAppliedImageConfigRefs sets applied image config refs, replacing any
@@ -256,6 +353,78 @@ type PackageRevision interface { //nolint:interfacebloat // TODO(negz): Could we
 
 	GetPackageRevisionSpec() *PackageRevisionSpec
 	GetPackageRevisionStatus() *PackageRevisionStatus
+
+	// Deprecated: Use GetPackageRevisionStatus().ObjectRefs instead.
+	GetObjects() []xpv2.TypedReference
+	// Deprecated: Use GetPackageRevisionStatus().ObjectRefs instead.
+	SetObjects(c []xpv2.TypedReference)
+
+	// Deprecated: Use GetPackageRevisionSpec().Package instead.
+	GetSource() string
+	// Deprecated: Use GetPackageRevisionSpec().Package instead.
+	SetSource(s string)
+
+	// Deprecated: Use GetPackageRevisionSpec().PackagePullSecrets instead.
+	GetPackagePullSecrets() []corev1.LocalObjectReference
+	// Deprecated: Use GetPackageRevisionSpec().PackagePullSecrets instead.
+	SetPackagePullSecrets(s []corev1.LocalObjectReference)
+
+	// Deprecated: Use GetPackageRevisionSpec().PackagePullPolicy instead.
+	GetPackagePullPolicy() *corev1.PullPolicy
+	// Deprecated: Use GetPackageRevisionSpec().PackagePullPolicy instead.
+	SetPackagePullPolicy(i *corev1.PullPolicy)
+
+	// Deprecated: Use GetPackageRevisionSpec().DesiredState instead.
+	GetDesiredState() PackageRevisionDesiredState
+	// Deprecated: Use GetPackageRevisionSpec().DesiredState instead.
+	SetDesiredState(d PackageRevisionDesiredState)
+
+	// Deprecated: Use GetPackageRevisionSpec().IgnoreCrossplaneConstraints instead.
+	GetIgnoreCrossplaneConstraints() *bool
+	// Deprecated: Use GetPackageRevisionSpec().IgnoreCrossplaneConstraints instead.
+	SetIgnoreCrossplaneConstraints(b *bool)
+
+	// Deprecated: Use GetPackageRevisionSpec().Revision instead.
+	GetRevision() int64
+	// Deprecated: Use GetPackageRevisionSpec().Revision instead.
+	SetRevision(r int64)
+
+	// Deprecated: Use GetPackageRevisionSpec().SkipDependencyResolution instead.
+	GetSkipDependencyResolution() *bool
+	// Deprecated: Use GetPackageRevisionSpec().SkipDependencyResolution instead.
+	SetSkipDependencyResolution(skip *bool)
+
+	// Deprecated: Use GetPackageRevisionStatus().FoundDependencies, InstalledDependencies, and InvalidDependencies instead.
+	GetDependencyStatus() (found, installed, invalid int64)
+	// Deprecated: Use GetPackageRevisionStatus().FoundDependencies, InstalledDependencies, and InvalidDependencies instead.
+	SetDependencyStatus(found, installed, invalid int64)
+
+	// Deprecated: Use GetPackageRevisionSpec().CommonLabels instead.
+	GetCommonLabels() map[string]string
+	// Deprecated: Use GetPackageRevisionSpec().CommonLabels instead.
+	SetCommonLabels(l map[string]string)
+
+	// Deprecated: Use GetPackageRevisionSpec().CommonAnnotations instead.
+	GetCommonAnnotations() map[string]string
+	// Deprecated: Use GetPackageRevisionSpec().CommonAnnotations instead.
+	SetCommonAnnotations(a map[string]string)
+
+	// Deprecated: Use GetPackageRevisionStatus().AppliedImageConfigRefs instead.
+	GetAppliedImageConfigRefs() []ImageConfigRef
+	// Deprecated: Use GetPackageRevisionStatus().SetAppliedImageConfigRefs instead.
+	SetAppliedImageConfigRefs(refs ...ImageConfigRef)
+	// Deprecated: Use GetPackageRevisionStatus().ClearAppliedImageConfigRef instead.
+	ClearAppliedImageConfigRef(reason ImageConfigRefReason)
+
+	// Deprecated: Use GetPackageRevisionStatus().ResolvedPackage instead.
+	GetResolvedSource() string
+	// Deprecated: Use GetPackageRevisionStatus().ResolvedPackage instead.
+	SetResolvedSource(s string)
+
+	// Deprecated: Use GetPackageRevisionStatus().Capabilities instead.
+	GetCapabilities() []string
+	// Deprecated: Use GetPackageRevisionStatus().Capabilities instead.
+	SetCapabilities(caps []string)
 }
 
 // GetCondition of this ProviderRevision.
