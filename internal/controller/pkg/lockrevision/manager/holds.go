@@ -113,8 +113,10 @@ func (t *BackoffTracker) Holds(pkgs []plan.Package) map[plan.Key]TrackedHold {
 func (t *BackoffTracker) Hold(p plan.Package, h plan.Hold) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	// Planning decides whether a hold on digests applies each time it
+	// plans, so the hold doesn't back off.
 	b, ok := t.held[p.Key()]
-	if !ok || !b.holds(p) {
+	if !ok || !b.holds(p) || len(b.hold.Digests) > 0 {
 		b = &backoff{ref: p.Ref, settings: p.Settings, delay: t.min / 2}
 		t.held[p.Key()] = b
 	}

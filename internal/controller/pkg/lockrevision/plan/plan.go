@@ -260,28 +260,8 @@ func (pl *Planner) Plan(ctx context.Context, in Input) Plan {
 	// sees the same tag.
 	pl.mu.Lock()
 	defer pl.mu.Unlock()
-	for _, pkg := range in.Packages {
-		if ref, ok := follows(pkg); ok && !pkg.Refresh {
-			if m, ok := pl.tags[ref]; ok {
-				p.reg.got[ref] = m
-			}
-		}
-	}
-	defer func() {
-		tags := map[string]memo[Contents]{}
-		for _, pkg := range in.Packages {
-			ref, ok := follows(pkg)
-			if !ok {
-				continue
-			}
-			if m, ok := p.reg.got[ref]; ok {
-				tags[ref] = m
-			} else if m, ok := pl.tags[ref]; ok {
-				tags[ref] = m
-			}
-		}
-		pl.tags = tags
-	}()
+	pl.recall(p.reg, in.Packages)
+	defer pl.remember(p.reg, in.Packages)
 	for _, l := range in.Installed {
 		p.installed[KeyOf(l)] = l
 	}
@@ -503,6 +483,38 @@ func (p *planner) validateOne(ctx context.Context, k Key, from v1alpha1.LockedPa
 		installed = &c
 	}
 	return p.validator.Validate(ctx, k, installed, &contents)
+}
+
+// recall what each followed tag last resolved to, unless the plan resolves it
+// again.
+func (pl *Planner) recall(reg *memoRegistry, pkgs []Package) {
+	for _, pkg := range pkgs {
+		if ref, ok := follows(pkg); ok && !pkg.Refresh {
+			if m, ok := pl.tags[ref]; ok {
+				reg.got[ref] = m
+			}
+		}
+	}
+}
+
+// remember what each followed tag resolved to, and forget the tags nothing
+// follows.
+func (pl *Planner) remember(reg *memoRegistry, pkgs []Package) {
+	tags := map[string]memo[Contents]{}
+	for _, pkg := range pkgs {
+		ref, ok := follows(pkg)
+		if !ok || pkg.Frozen {
+			// Planning doesn't follow a paused root's tag, so what it
+			// last resolved to grows stale.
+			continue
+		}
+		if m, ok := reg.got[ref]; ok {
+			tags[ref] = m
+		} else if m, ok := pl.tags[ref]; ok {
+			tags[ref] = m
+		}
+	}
+	pl.tags = tags
 }
 
 // held returns the hold on a package's change, if one applies. A hold on

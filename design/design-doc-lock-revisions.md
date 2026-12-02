@@ -581,6 +581,8 @@ isn't a root, and the revisions a Composition creates for it aren't part of any
 LockRevision. With `packagePullPolicy: Always` the package manager checks the
 package's tag for a new digest once per poll interval, plans with the digest it
 found until it checks again, and plans a new LockRevision when the tag moves.
+An edit to such a package's settings keeps its digest if the package manager
+can't resolve the tag.
 
 Deleting a root removes it from the next LockRevision. A finalizer delays
 deleting a provider or configuration until the APIs it defines are empty, which

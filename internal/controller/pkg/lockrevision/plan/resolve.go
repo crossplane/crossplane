@@ -385,9 +385,12 @@ func (r *resolution) change(ctx context.Context, n *node, pkg Package) error {
 			ref = pkg.Ref
 		default:
 			// Nothing resolves a tag again unless its pull policy says
-			// to.
+			// to. A settings edit doesn't wait for a tag planning can't
+			// resolve.
 			if t, ok := r.p.tag(pkg); ok {
-				ref = t
+				if _, err := r.p.reg.Get(ctx, t, pkg.Settings.PackagePullSecrets...); err == nil || SameSettings(n.installed.Settings, pkg.Settings) {
+					ref = t
+				}
 			}
 		}
 		n.source, n.version = src, ver

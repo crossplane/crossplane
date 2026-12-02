@@ -98,45 +98,46 @@ const (
 
 // Revision names. See TestPlan for why they're pinned.
 const (
-	rNop031           = "provider-nop-f0b069b45f61"
-	rNop040           = "provider-nop-c53b61c1d846"
-	rNopCustom040     = "provider-nop-dc86b187f572"
-	rNopAlways031     = "provider-nop-7c9f2756aa6f"
-	rNopAlways040     = "provider-nop-22cd30025046"
-	rCoolNop030       = "cool-provider-bf566ca08fa3"
-	rCoolNop031       = "cool-provider-46ee33c2dee9"
-	rCCNop020         = "crossplane-contrib-provider-nop-d685568d77bf"
-	rCCNop021         = "crossplane-contrib-provider-nop-6c09b5c8e3b5"
-	rCCNop030         = "crossplane-contrib-provider-nop-2e902c17d05a"
-	rCCNop031         = "crossplane-contrib-provider-nop-3f5915a3ae93"
-	rCCNop040         = "crossplane-contrib-provider-nop-1c75d2b66bad"
-	rCCNopHalf        = "crossplane-contrib-provider-nop-e5d95a2f7746"
-	hashedNop         = "crossplane-contrib-provider-nop-2db74c"
-	rHashedNop021     = "crossplane-contrib-provider-nop-2db74c-712d1d31e730"
-	rDepNop021        = "depends-on-provider-nop-058c3bc1afa1"
-	rDepNopSkip021    = "depends-on-provider-nop-1960cbd3a375"
-	rDepNop031        = "depends-on-provider-nop-86c7b34c855a"
-	rPlatform100      = "platform-8ea2075a3df3"
-	rPlatform110      = "platform-4b7314f504ad"
-	rFamily290        = "provider-family-aws-1ca5197895d8"
-	rFamilyIgnore290  = "provider-family-aws-c4a2fbedcfa5"
-	rCCFamilyUp290    = "crossplane-contrib-provider-family-aws-1e896a927690"
-	rCCFamilyCreds    = "crossplane-contrib-provider-family-aws-8f77e57a211c"
-	rUpFamilyCreds    = "upbound-provider-family-aws-f9ab6a08016f"
-	rCCFamilyIgnore   = "crossplane-contrib-provider-family-aws-521ff976171c"
-	rAccountIgnore290 = "provider-aws-account-12e2e2e00aad"
-	rAccount290       = "provider-aws-account-f15fa0566746"
-	rUpAccount290     = "provider-aws-account-50214ae403bf"
-	rHalfFamily       = "provider-half-family-c5591d4cb234"
-	rDummy041         = "function-dummy-aaacf6d5d7a5"
-	rCCDummy040       = "crossplane-contrib-function-dummy-a08ef40703a8"
-	rCCDummyAcme      = "crossplane-contrib-function-dummy-a6d4e76b118d"
-	rFnUpgrade010     = "composition-function-upgrade-485540e5239b"
-	rCapped           = "zcapped-9f8221149f50"
-	rZFunction041     = "zfunction-723b152ad18d"
-	rDependsOnDig     = "depends-on-digest-2ac963ee7037"
-	rCCFamily290      = "crossplane-contrib-provider-family-aws-6b89b130bbf2"
-	rCCNopCustom021   = "crossplane-contrib-provider-nop-01a7462d8603"
+	rNop031             = "provider-nop-f0b069b45f61"
+	rNop040             = "provider-nop-c53b61c1d846"
+	rNopCustom040       = "provider-nop-dc86b187f572"
+	rNopAlways031       = "provider-nop-7c9f2756aa6f"
+	rNopAlways040       = "provider-nop-22cd30025046"
+	rNopAlwaysCustom031 = "provider-nop-bb1ec5fc0a56"
+	rCoolNop030         = "cool-provider-bf566ca08fa3"
+	rCoolNop031         = "cool-provider-46ee33c2dee9"
+	rCCNop020           = "crossplane-contrib-provider-nop-d685568d77bf"
+	rCCNop021           = "crossplane-contrib-provider-nop-6c09b5c8e3b5"
+	rCCNop030           = "crossplane-contrib-provider-nop-2e902c17d05a"
+	rCCNop031           = "crossplane-contrib-provider-nop-3f5915a3ae93"
+	rCCNop040           = "crossplane-contrib-provider-nop-1c75d2b66bad"
+	rCCNopHalf          = "crossplane-contrib-provider-nop-e5d95a2f7746"
+	hashedNop           = "crossplane-contrib-provider-nop-2db74c"
+	rHashedNop021       = "crossplane-contrib-provider-nop-2db74c-712d1d31e730"
+	rDepNop021          = "depends-on-provider-nop-058c3bc1afa1"
+	rDepNopSkip021      = "depends-on-provider-nop-1960cbd3a375"
+	rDepNop031          = "depends-on-provider-nop-86c7b34c855a"
+	rPlatform100        = "platform-8ea2075a3df3"
+	rPlatform110        = "platform-4b7314f504ad"
+	rFamily290          = "provider-family-aws-1ca5197895d8"
+	rFamilyIgnore290    = "provider-family-aws-c4a2fbedcfa5"
+	rCCFamilyUp290      = "crossplane-contrib-provider-family-aws-1e896a927690"
+	rCCFamilyCreds      = "crossplane-contrib-provider-family-aws-8f77e57a211c"
+	rUpFamilyCreds      = "upbound-provider-family-aws-f9ab6a08016f"
+	rCCFamilyIgnore     = "crossplane-contrib-provider-family-aws-521ff976171c"
+	rAccountIgnore290   = "provider-aws-account-12e2e2e00aad"
+	rAccount290         = "provider-aws-account-f15fa0566746"
+	rUpAccount290       = "provider-aws-account-50214ae403bf"
+	rHalfFamily         = "provider-half-family-c5591d4cb234"
+	rDummy041           = "function-dummy-aaacf6d5d7a5"
+	rCCDummy040         = "crossplane-contrib-function-dummy-a08ef40703a8"
+	rCCDummyAcme        = "crossplane-contrib-function-dummy-a6d4e76b118d"
+	rFnUpgrade010       = "composition-function-upgrade-485540e5239b"
+	rCapped             = "zcapped-9f8221149f50"
+	rZFunction041       = "zfunction-723b152ad18d"
+	rDependsOnDig       = "depends-on-digest-2ac963ee7037"
+	rCCFamily290        = "crossplane-contrib-provider-family-aws-6b89b130bbf2"
+	rCCNopCustom021     = "crossplane-contrib-provider-nop-01a7462d8603"
 )
 
 var errBoom = errors.New("boom")
@@ -2227,24 +2228,35 @@ func removesFieldFrom(from, to string) ValidatorFn {
 }
 
 func TestPlanBetweenRefreshes(t *testing.T) {
+	// A step plans once, with the stable tag pointing at to, or not served
+	// if to is empty.
+	type step struct {
+		to string
+		in Input
+	}
 	type args struct {
-		// to is where the tag points when planning first resolves it,
-		// and moved where it points by the second plan, if it moves.
-		to, moved string
-		first     Input
-		second    Input
+		steps []step
 	}
 	type want struct {
+		// plan is the last step's plan.
 		plan Plan
 	}
 
 	always := v1alpha1.PackageSettings{PackagePullPolicy: "Always", RuntimeConfigName: "default"}
-	stable := func(refresh, manual bool) Package {
-		return Package{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":stable", InstalledBy: v1alpha1.InstalledByUser, Settings: always, Refresh: refresh, Manual: manual}
+	stable := func(refresh bool, mods ...func(*Package)) []Package {
+		p := Package{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":stable", InstalledBy: v1alpha1.InstalledByUser, Settings: always, Refresh: refresh}
+		for _, m := range mods {
+			m(&p)
+		}
+		return []Package{p}
 	}
-	at031 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop031, Revision: rNopAlways031, Settings: always, APIs: nopAPIs}
-	at040 := v1alpha1.LockedPackage{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop040, Revision: rNopAlways040, Settings: always, APIs: nopAPIs}
+	manual := func(p *Package) { p.Manual = true }
+	frozen := func(p *Package) { p.Frozen = true }
+	custom := func(p *Package) { p.Settings.RuntimeConfigName = "custom" }
+	at031 := []v1alpha1.LockedPackage{{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop031, Revision: rNopAlways031, Settings: always, APIs: nopAPIs}}
+	at040 := []v1alpha1.LockedPackage{{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop040, Revision: rNopAlways040, Settings: always, APIs: nopAPIs}}
 	failedAt040 := map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: {Reason: HoldActivationFailed, Message: "LockRevision lock-2 failed", Digests: map[string]string{dNop040: "LockRevision lock-2 failed"}}}
+	moved := []v1alpha1.PackageChange{{Kind: KindProvider, Name: "provider-nop", From: nop + ":stable", To: nop + ":stable", Schema: v1alpha1.SchemaUnchanged}}
 
 	cases := map[string]struct {
 		reason string
@@ -2253,69 +2265,114 @@ func TestPlanBetweenRefreshes(t *testing.T) {
 	}{
 		"FollowsTagBetweenRefreshes": {
 			reason: "Between refreshes, planning uses the digest a tag last resolved to, without resolving it again, so a change that awaits approval stays planned.",
-			args: args{
-				to:     nop + ":v0.4.0",
-				moved:  nop + ":v0.3.0",
-				first:  Input{Packages: []Package{stable(true, true)}, Installed: []v1alpha1.LockedPackage{at031}},
-				second: Input{Packages: []Package{stable(false, true)}, Installed: []v1alpha1.LockedPackage{at031}},
-			},
+			args: args{steps: []step{
+				{to: nop + ":v0.4.0", in: Input{Packages: stable(true, manual), Installed: at031}},
+				{to: nop + ":v0.3.0", in: Input{Packages: stable(false, manual), Installed: at031}},
+			}},
 			want: want{plan: Plan{
-				Packages:        []v1alpha1.LockedPackage{at031},
-				Approval:        []v1alpha1.LockedPackage{at040},
+				Packages:        at031,
+				Approval:        at040,
 				ApprovalChanges: []v1alpha1.PackageChange{{Kind: KindProvider, Name: "provider-nop", From: nop + ":stable", To: nop + ":stable", Schema: v1alpha1.SchemaUnchanged, NeedsApproval: v1alpha1.ApprovalManualActivationPolicy}},
 			}},
 		},
 		"ResolvesTagOnRefresh": {
 			reason: "Each refresh resolves the tag again, rather than using what it last resolved to.",
-			args: args{
-				to:     nop + ":v0.4.0",
-				moved:  nop + ":v0.3.1",
-				first:  Input{Packages: []Package{stable(true, false)}, Installed: []v1alpha1.LockedPackage{at031}},
-				second: Input{Packages: []Package{stable(true, false)}, Installed: []v1alpha1.LockedPackage{at031}},
-			},
-			want: want{plan: Plan{Packages: []v1alpha1.LockedPackage{at031}}},
+			args: args{steps: []step{
+				{to: nop + ":v0.4.0", in: Input{Packages: stable(true), Installed: at031}},
+				{to: nop + ":v0.3.1", in: Input{Packages: stable(true), Installed: at031}},
+			}},
+			want: want{plan: Plan{Packages: at031}},
 		},
-		"IfNotPresentKeepsDigest": {
-			reason: "A root whose pull policy is no longer Always keeps the digest it's locked to, not the one its tag last resolved to.",
-			args: args{
-				to:     nop + ":v0.4.0",
-				first:  Input{Packages: []Package{stable(true, false)}, Installed: []v1alpha1.LockedPackage{at031}},
-				second: Input{Packages: []Package{{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":stable", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults}}, Installed: []v1alpha1.LockedPackage{at031}},
-			},
+		"RemembersLatestResolution": {
+			reason: "Between refreshes, planning uses what the tag resolved to at the latest refresh.",
+			args: args{steps: []step{
+				{to: nop + ":v0.3.1", in: Input{Packages: stable(true), Installed: at031}},
+				{to: nop + ":v0.4.0", in: Input{Packages: stable(true), Installed: at031}},
+				{to: nop + ":v0.3.1", in: Input{Packages: stable(false), Installed: at040}},
+			}},
+			want: want{plan: Plan{Packages: at040}},
+		},
+		"ForgetsDeletedRoot": {
+			reason: "Planning forgets the tag of a root that's gone, so one created again doesn't plan with what the old one's tag resolved to.",
+			args: args{steps: []step{
+				{to: nop + ":v0.4.0", in: Input{Packages: stable(true), Installed: at031}},
+				{to: nop + ":v0.4.0", in: Input{Installed: at031}},
+				{to: nop + ":v0.4.0", in: Input{Packages: stable(false), Installed: at031}},
+			}},
+			want: want{plan: Plan{Packages: at031}},
+		},
+		"ForgetsPausedRoot": {
+			reason: "Planning doesn't follow a paused root's tag, so once it unpauses planning waits to resolve the tag again rather than use what it resolved to before the pause.",
+			args: args{steps: []step{
+				{to: nop + ":v0.4.0", in: Input{Packages: stable(true), Installed: at031}},
+				{to: nop + ":v0.4.0", in: Input{Packages: stable(false, frozen), Installed: at031}},
+				{to: nop + ":v0.4.0", in: Input{Packages: stable(false), Installed: at031}},
+			}},
+			want: want{plan: Plan{Packages: at031}},
+		},
+		"SettingsEditDoesntWaitForTag": {
+			reason: "A settings edit to a root whose tag planning can't resolve keeps the digest it's locked to, rather than waiting for the tag.",
+			args: args{steps: []step{
+				{in: Input{Packages: stable(true), Installed: at031}},
+				{in: Input{Packages: stable(false, custom), Installed: at031}},
+			}},
 			want: want{plan: Plan{
-				Packages: []v1alpha1.LockedPackage{{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs}},
-				Changes:  []v1alpha1.PackageChange{{Kind: KindProvider, Name: "provider-nop", From: nop + ":stable", To: nop + ":stable", Schema: v1alpha1.SchemaUnchanged}},
+				Packages: []v1alpha1.LockedPackage{{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop031, Revision: rNopAlwaysCustom031, Settings: v1alpha1.PackageSettings{PackagePullPolicy: "Always", RuntimeConfigName: "custom"}, APIs: nopAPIs}},
+				Changes:  moved,
+			}},
+		},
+		"TagMoveWaitsForTag": {
+			reason: "A root whose tag planning can't resolve is held back, between refreshes too.",
+			args: args{steps: []step{
+				{in: Input{Packages: stable(true), Installed: at031}},
+				{in: Input{Packages: stable(false), Installed: at031}},
+			}},
+			want: want{plan: Plan{
+				Packages: at031,
+				Held:     map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: {Reason: HoldUnpacking, Message: "cannot fetch Provider provider-nop: " + nop + ":stable: not found"}},
 			}},
 		},
 		"ReleasesDigestHoldBetweenRefreshes": {
 			reason: "Once a tag moves off a digest that failed, the hold on that digest doesn't apply between refreshes either.",
-			args: args{
-				to:     nop + ":v0.3.1",
-				first:  Input{Packages: []Package{stable(true, false)}, Installed: []v1alpha1.LockedPackage{at031}, Holds: failedAt040},
-				second: Input{Packages: []Package{stable(false, false)}, Installed: []v1alpha1.LockedPackage{at031}, Holds: failedAt040},
-			},
-			want: want{plan: Plan{Packages: []v1alpha1.LockedPackage{at031}}},
+			args: args{steps: []step{
+				{to: nop + ":v0.3.1", in: Input{Packages: stable(true), Installed: at031, Holds: failedAt040}},
+				{to: nop + ":v0.3.1", in: Input{Packages: stable(false), Installed: at031, Holds: failedAt040}},
+			}},
+			want: want{plan: Plan{Packages: at031}},
 		},
 		"HoldsDigestBetweenRefreshes": {
 			reason: "While a tag resolves to a digest that failed, the hold on that digest applies between refreshes too.",
-			args: args{
-				to:     nop + ":v0.4.0",
-				first:  Input{Packages: []Package{stable(true, false)}, Installed: []v1alpha1.LockedPackage{at031}, Holds: failedAt040},
-				second: Input{Packages: []Package{stable(false, false)}, Installed: []v1alpha1.LockedPackage{at031}, Holds: failedAt040},
-			},
-			want: want{plan: Plan{Packages: []v1alpha1.LockedPackage{at031}, Held: failedAt040}},
+			args: args{steps: []step{
+				{to: nop + ":v0.4.0", in: Input{Packages: stable(true), Installed: at031, Holds: failedAt040}},
+				{to: nop + ":v0.4.0", in: Input{Packages: stable(false), Installed: at031, Holds: failedAt040}},
+			}},
+			want: want{plan: Plan{Packages: at031, Held: failedAt040}},
+		},
+		"IfNotPresentKeepsDigest": {
+			reason: "A root whose pull policy is no longer Always keeps the digest it's locked to, not the one its tag last resolved to.",
+			args: args{steps: []step{
+				{to: nop + ":v0.4.0", in: Input{Packages: stable(true), Installed: at031}},
+				{to: nop + ":v0.4.0", in: Input{Packages: []Package{{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":stable", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults}}, Installed: at031}},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "stable", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs}},
+				Changes:  moved,
+			}},
 		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			reg := tagged(registry(), nop+":stable", tc.args.to)
+			reg := registry()
 			pl := NewPlanner(reg, crossplane("v2.5.0"), valid)
-			pl.Plan(t.Context(), tc.args.first)
-			if tc.args.moved != "" {
-				tagged(reg, nop+":stable", tc.args.moved)
+			var got Plan
+			for _, s := range tc.args.steps {
+				delete(reg.refs, nop+":stable")
+				if s.to != "" {
+					tagged(reg, nop+":stable", s.to)
+				}
+				got = pl.Plan(t.Context(), s.in)
 			}
-			got := pl.Plan(t.Context(), tc.args.second)
 			if diff := cmp.Diff(tc.want.plan, got, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nPlan(...): -want, +got:\n%s", tc.reason, diff)
 			}

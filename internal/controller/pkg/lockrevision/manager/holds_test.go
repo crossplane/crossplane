@@ -283,12 +283,16 @@ func TestBackoffTracker(t *testing.T) {
 	nop050 := plan.Package{Kind: plan.KindProvider, Name: "provider-nop", Ref: nop + ":v0.5.0", Settings: runtimeDefaults}
 	nopCustom := plan.Package{Kind: plan.KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", Settings: runtimeCustom}
 	conflict := plan.Hold{Reason: plan.HoldConflict, Message: "conflict"}
+	failed := plan.Hold{Reason: plan.HoldActivationFailed, Message: "failed", Digests: map[string]string{dNop040: "failed"}}
 
 	// A step does something to the tracker at an offset from t0.
 	type step struct {
 		at     time.Duration
 		hold   *plan.Package
 		forget bool
+
+		// with is the hold, if it isn't conflict.
+		with *plan.Hold
 	}
 	type args struct {
 		steps []step
@@ -340,6 +344,15 @@ func TestBackoffTracker(t *testing.T) {
 			},
 			want: want{holds: map[plan.Key]TrackedHold{nop040.Key(): {Hold: conflict, Due: true}}},
 		},
+		"DigestHoldDoesntBackOff": {
+			reason: "Planning decides whether a hold on digests applies each time it plans, so a hold that follows one doesn't inherit its backoff.",
+			args: args{
+				steps: []step{{hold: &nop040, with: &failed}, {hold: &nop040, with: &failed}, {hold: &nop040, with: &failed}, {hold: &nop040}},
+				at:    5 * time.Second,
+				pkgs:  []plan.Package{nop040},
+			},
+			want: want{holds: map[plan.Key]TrackedHold{nop040.Key(): {Hold: conflict, Due: true}}},
+		},
 		"VersionChangeForgets": {
 			reason: "A held change is forgotten once its package's spec.package changes.",
 			args: args{
@@ -374,7 +387,11 @@ func TestBackoffTracker(t *testing.T) {
 					tr.Forget(s.hold.Key())
 					continue
 				}
-				tr.Hold(*s.hold, conflict)
+				h := conflict
+				if s.with != nil {
+					h = *s.with
+				}
+				tr.Hold(*s.hold, h)
 			}
 			now = t0.Add(tc.args.at)
 			got := tr.Holds(tc.args.pkgs)
