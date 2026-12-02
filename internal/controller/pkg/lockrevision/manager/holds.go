@@ -210,6 +210,11 @@ func FailedHolds(all []v1alpha1.LockRevision, pkgs []v1.Package) (map[plan.Key]p
 		locked := history.Packages(&lr)
 		var changes, installedFor []plan.Key
 		for _, p := range Plannable(pkgs) {
+			if p.Frozen {
+				// Planning never changes a paused package, so there's
+				// nothing to hold back.
+				continue
+			}
 			if c, lc := created[p.Key()], lr.GetCreationTimestamp(); lc.Before(&c) {
 				continue
 			}

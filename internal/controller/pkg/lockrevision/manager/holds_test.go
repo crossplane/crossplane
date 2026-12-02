@@ -179,6 +179,16 @@ func TestFailedHolds(t *testing.T) {
 				holding: map[string]bool{"lock-2": true},
 			},
 		},
+		"PausedPackageIsntHeld": {
+			reason: "Planning never changes a paused package, so a failed LockRevision holds nothing back for it. Holding it would come and go as planning stops and starts.",
+			args: args{
+				lockRevisions: []v1alpha1.LockRevision{
+					lockRevision(1, withPackages(lNop030), committed()),
+					lockRevision(2, withBase("lock-1"), withPackages(lNop040), failed("Provider provider-nop: crashloop"), withFailures(nopFailed)),
+				},
+				pkgs: []v1.Package{pkgNop(nop+":v0.4.0", paused())},
+			},
+		},
 		"RecreatedPackageIsntHeld": {
 			reason: "A package created after the failed LockRevision is another package with the same name, for example one someone deleted while the LockRevision activated and created again. The failed LockRevision doesn't hold it back.",
 			args: args{
