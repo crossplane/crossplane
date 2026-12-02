@@ -369,11 +369,12 @@ func installed(lr *v1alpha1.LockRevision) []v1alpha1.LockedPackage {
 
 // Earlier returns the packages of each LockRevision that committed before the
 // active one did, newest first. Returning to one of them returns to its
-// packages.
+// packages. A LockRevision that never started was superseded without
+// committing.
 func Earlier(all []v1alpha1.LockRevision) [][]v1alpha1.LockedPackage {
 	var out [][]v1alpha1.LockedPackage
 	for _, lr := range history.Newest(all) {
-		if lr.GetCondition(v1alpha1.TypeActive).Reason == v1alpha1.ReasonSuperseded {
+		if history.IsStarted(&lr) && lr.GetCondition(v1alpha1.TypeActive).Reason == v1alpha1.ReasonSuperseded {
 			out = append(out, lr.Spec.Packages)
 		}
 	}

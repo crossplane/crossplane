@@ -300,6 +300,11 @@ func superseded() lrMod {
 	}
 }
 
+// withConditions sets a LockRevision's conditions, without starting it.
+func withConditions(c ...xpv2.Condition) lrMod {
+	return func(lr *v1alpha1.LockRevision) { lr.SetConditions(c...) }
+}
+
 // activating LockRevisions are partway through activation.
 func activating() lrMod {
 	return func(lr *v1alpha1.LockRevision) {

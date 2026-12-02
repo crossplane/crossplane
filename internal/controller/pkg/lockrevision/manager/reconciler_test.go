@@ -194,10 +194,13 @@ func TestEarlier(t *testing.T) {
 		lockRevision(3, withPackages(lNopCustom040), superseded()),
 		lockRevision(4, withPackages(lNop040), committed()),
 		lockRevision(5, withPackages(lNop030), inactive()),
+		// Activation marks a LockRevision that never started superseded when
+		// the active one is newer.
+		lockRevision(6, withPackages(lDummy), withConditions(v1alpha1.Superseded())),
 	}
 	want := [][]v1alpha1.LockedPackage{{lNopCustom040}, {lNop030}}
 	if diff := cmp.Diff(want, Earlier(lockRevisions)); diff != "" {
-		t.Errorf("\nEarlier returns the packages of each LockRevision that committed before the active one, newest first.\nEarlier(...): -want, +got:\n%s", diff)
+		t.Errorf("\nEarlier returns the packages of each LockRevision that committed before the active one, newest first. One that never started never committed.\nEarlier(...): -want, +got:\n%s", diff)
 	}
 }
 
