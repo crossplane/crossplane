@@ -66,12 +66,20 @@ type startCommand struct {
 	// informative error on startup, instead of a potentially surprising one
 	// later.
 	Registry string `hidden:""`
+
+	// This flag has no effect. Earlier Helm charts always pass it, so we keep
+	// it, hidden, to avoid breaking an RBAC manager they deploy.
+	ProviderClusterRole string `hidden:"" name:"provider-clusterrole"`
 }
 
 // Run the RBAC manager.
 func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error {
 	if c.Registry != "" {
 		return errors.New("the --registry flag is no longer supported since support for a default registry value has been removed. Please ensure that all packages have fully qualified names that explicitly state their registry. This also applies to all of a packages dependencies")
+	}
+
+	if c.ProviderClusterRole != "" {
+		log.Info("The --provider-clusterrole flag has no effect, and will be removed in a future release.")
 	}
 
 	cfg, err := ctrl.GetConfig()
