@@ -156,6 +156,24 @@ func dependencies(lr v1alpha1.LockRevision) (providers map[string]v1alpha1.Locke
 	return providers, dependsOn, unresolved
 }
 
+// Defines returns the APIs each provider revision the supplied LockRevisions
+// lock defines, as they record them: the names of the CRDs its CRDs and MRDs
+// define.
+func Defines(lrs []v1alpha1.LockRevision) map[string][]string {
+	out := map[string][]string{}
+	for _, lr := range lrs {
+		for _, p := range lr.Spec.Packages {
+			if p.Kind != v1.ProviderKind {
+				continue
+			}
+			for _, api := range p.APIs {
+				out[p.Revision] = appendNew(out[p.Revision], api)
+			}
+		}
+	}
+	return out
+}
+
 // Users returns the provider revisions that may use a provider revision's
 // APIs.
 func Users(as map[string]Access, revision string) []string {

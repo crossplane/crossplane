@@ -318,12 +318,23 @@ func (r *Reconciler) definedResources(ctx context.Context, pr *v1.ProviderRevisi
 		//
 		// TODO(negz): Delete the family code below with the old package
 		// manager.
-		if a, ok := Accesses(Running(lrs.Items))[pr.GetName()]; ok {
-			others, err := r.accessibleResources(ctx, pr, a)
+		running := Running(lrs.Items)
+		if a, ok := Accesses(running)[pr.GetName()]; ok {
+			// A locked revision may use the APIs its LockRevision
+			// says it defines, as well as those it owns. Activation
+			// makes a new revision the controller of the APIs it
+			// shares with the old one before the old runtime hands
+			// over, so the old one may own none of them.
+			defines := Defines(running)
+			own, err := r.definedBy(ctx, defines[pr.GetName()])
 			if err != nil {
 				return nil, err
 			}
-			resources = append(resources, others...)
+			others, err := r.accessibleResources(ctx, pr, a, defines)
+			if err != nil {
+				return nil, err
+			}
+			resources = slices.Concat(resources, own, others)
 			if !a.Unresolved {
 				return resources, nil
 			}
@@ -379,18 +390,18 @@ func (r *Reconciler) definedResources(ctx context.Context, pr *v1.ProviderRevisi
 
 // accessibleResources returns the resources of the other providers a revision
 // may use, as LockRevisions record them. It may only read some of them.
-func (r *Reconciler) accessibleResources(ctx context.Context, pr *v1.ProviderRevision, a Access) ([]Resource, error) {
+func (r *Reconciler) accessibleResources(ctx context.Context, pr *v1.ProviderRevision, a Access, defines map[string][]string) ([]Resource, error) {
 	// Planning can satisfy a dependency with a provider from another
 	// registry. Without an event the provider would only see Forbidden
 	// errors when it uses its APIs.
 	if len(a.Excluded) > 0 {
 		r.record.Event(pr, event.Warning(reasonGrantDependencies, errors.Errorf("cannot grant access to the APIs of dependencies from another registry or org: %s", strings.Join(a.Excluded, ", "))))
 	}
-	write, err := r.revisionResources(ctx, a.Write)
+	write, err := r.revisionResources(ctx, a.Write, defines)
 	if err != nil {
 		return nil, err
 	}
-	read, err := r.revisionResources(ctx, a.Read)
+	read, err := r.revisionResources(ctx, a.Read, defines)
 	if err != nil {
 		return nil, err
 	}
@@ -401,9 +412,10 @@ func (r *Reconciler) accessibleResources(ctx context.Context, pr *v1.ProviderRev
 }
 
 // revisionResources returns the resources defined by the CRDs the named
-// provider revisions own. It skips revisions that don't exist yet. Watching
-// ProviderRevisions reconciles a revision again once they do.
-func (r *Reconciler) revisionResources(ctx context.Context, names []string) ([]Resource, error) {
+// provider revisions own, or that LockRevisions say they define. It skips
+// revisions that don't exist yet. Watching ProviderRevisions reconciles a
+// revision again once they do.
+func (r *Reconciler) revisionResources(ctx context.Context, names []string, defines map[string][]string) ([]Resource, error) {
 	var out []Resource
 	for _, name := range names {
 		pr := &v1.ProviderRevision{}
@@ -417,9 +429,30 @@ func (r *Reconciler) revisionResources(ctx context.Context, names []string) ([]R
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, DefinedResources(crds)...)
+		defined, err := r.definedBy(ctx, defines[name])
+		if err != nil {
+			return nil, err
+		}
+		out = slices.Concat(out, DefinedResources(crds), defined)
 	}
 	return out, nil
+}
+
+// definedBy returns the resources the named CRDs define, if they exist. A
+// provider's MRD that isn't active yet defines no CRD.
+func (r *Reconciler) definedBy(ctx context.Context, apis []string) ([]Resource, error) {
+	crds := make([]metav1.PartialObjectMetadata, 0, len(apis))
+	for _, api := range apis {
+		crd := grant.CRDMetadata()
+		if err := r.client.Get(ctx, types.NamespacedName{Name: api}, crd); err != nil {
+			if kerrors.IsNotFound(err) {
+				continue
+			}
+			return nil, errors.Wrapf(err, "cannot get CustomResourceDefinition %s", api)
+		}
+		crds = append(crds, *crd)
+	}
+	return DefinedResources(crds), nil
 }
 
 // DefinedResources returns the resources defined by existing CRDs. Kubernetes

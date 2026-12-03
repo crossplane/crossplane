@@ -64,6 +64,12 @@ func provider(source, name, revision string, deps ...v1alpha1.LockedDependency) 
 	return v1alpha1.LockedPackage{Kind: v1.ProviderKind, Name: name, Source: source, Revision: revision, Dependencies: deps}
 }
 
+// withAPIs returns a locked package that defines the supplied APIs.
+func withAPIs(p v1alpha1.LockedPackage, apis ...string) v1alpha1.LockedPackage {
+	p.APIs = apis
+	return p
+}
+
 // dependsOn returns a dependency of the supplied kind that the named package
 // satisfies, as current package metadata declares it.
 func dependsOn(kind, name string) v1alpha1.LockedDependency {
@@ -251,6 +257,26 @@ func TestAccesses(t *testing.T) {
 	}
 }
 
+func TestDefines(t *testing.T) {
+	lrs := []v1alpha1.LockRevision{
+		lockRevision("a", 1, v1alpha1.ReasonCommitted,
+			withAPIs(provider(account, "account", "account-1"), "accounts.aws.example.org"),
+			v1alpha1.LockedPackage{Kind: v1.ConfigurationKind, Name: "platform", Revision: "platform-1", APIs: []string{"xplatforms.example.org"}},
+		),
+		lockRevision("b", 2, v1alpha1.ReasonActivating,
+			withAPIs(provider(account, "account", "account-1"), "accounts.aws.example.org"),
+			withAPIs(provider(account, "account", "account-2"), "accounts.aws.example.org", "users.aws.example.org"),
+		),
+	}
+	want := map[string][]string{
+		"account-1": {"accounts.aws.example.org"},
+		"account-2": {"accounts.aws.example.org", "users.aws.example.org"},
+	}
+	if diff := cmp.Diff(want, Defines(lrs)); diff != "" {
+		t.Errorf("\nEach provider revision defines the APIs its LockRevisions record, once. Other packages define none a provider may use.\nDefines(...): -want, +got:\n%s", diff)
+	}
+}
+
 func TestUsers(t *testing.T) {
 	as := map[string]Access{
 		"account-1": {Write: []string{"family-1"}, Read: []string{"ec2-1"}},
@@ -324,6 +350,15 @@ func (c cluster) client(reconciling string) *test.MockClient {
 		MockGet: func(_ context.Context, key client.ObjectKey, obj client.Object) error {
 			if key.Name != reconciling && c.getOther != nil {
 				return c.getOther
+			}
+			if m, ok := obj.(*metav1.PartialObjectMetadata); ok {
+				for _, crd := range c.crds {
+					if crd.GetName() == key.Name {
+						crd.DeepCopyInto(m)
+						return nil
+					}
+				}
+				return kerrors.NewNotFound(schema.GroupResource{}, key.Name)
 			}
 			for _, r := range c.revisions {
 				if r.GetName() == key.Name {
@@ -454,6 +489,30 @@ func TestReconcileLockRevisions(t *testing.T) {
 				{Group: "aws.example.org", Plural: "accounts"},
 				{Group: "aws.example.org", Plural: "providerconfigs"},
 				{Group: "ec2.example.org", Plural: "instances"},
+			}},
+		},
+		"ControlMovedToNewRevision": {
+			reason: "While a LockRevision activates, a revision may use the resources its LockRevision says it and its dependencies define, though activation already made the new revisions their controllers. It may not use a resource whose CRD doesn't exist, like one an inactive MRD defines.",
+			cluster: cluster{
+				revisions: []v1.ProviderRevision{accountRev, familyRev, providerRevision("account-2", account+":v2", member), providerRevision("family-2", family+":v2", member)},
+				crds: []metav1.PartialObjectMetadata{
+					ownedCRD("accounts.aws.example.org", "account-2"),
+					ownedCRD("providerconfigs.aws.example.org", "family-2"),
+				},
+				lrs: []v1alpha1.LockRevision{
+					lockRevision("a", 1, v1alpha1.ReasonCommitted,
+						withAPIs(provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "family")), "accounts.aws.example.org", "inactives.aws.example.org"),
+						withAPIs(provider(family, "family", "family-1"), "providerconfigs.aws.example.org"),
+					),
+					lockRevision("b", 2, v1alpha1.ReasonActivating,
+						withAPIs(provider(account, "account", "account-2", dependsOn(v1.ProviderKind, "family")), "accounts.aws.example.org", "inactives.aws.example.org"),
+						withAPIs(provider(family, "family", "family-2"), "providerconfigs.aws.example.org"),
+					),
+				},
+			},
+			want: want{resources: []Resource{
+				{Group: "aws.example.org", Plural: "accounts"},
+				{Group: "aws.example.org", Plural: "providerconfigs"},
 			}},
 		},
 		"UnresolvedDependency": {

@@ -673,9 +673,12 @@ share a dependency with it. Each member of a provider family may use the family
 provider's ProviderConfigs, and read the other members' resources to resolve
 references to them. The RBAC manager reads which provider satisfies each
 dependency from the active and activating LockRevisions, rather than granting
-every member of a provider family the APIs of every other to write. A provider
-that skips dependency resolution depends on the locked provider from each
-repository it declares a dependency on.
+every member of a provider family the APIs of every other to write. It also
+reads from them which APIs each revision defines, rather than only which CRDs
+it owns, because activation makes a new revision the controller of the
+schemas it changes before the old runtime hands over. A provider that skips
+dependency resolution depends on the locked provider from each repository it
+declares a dependency on.
 
 Any package can declare a dependency on any provider. As it does for a provider
 family today, the RBAC manager only grants a provider access to the APIs of
