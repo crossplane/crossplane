@@ -163,18 +163,32 @@ type fakeRegistry struct {
 	tags map[string][]string
 	fail map[string]bool
 
+	// broken are references the registry fails to serve.
+	broken map[string]bool
+
 	// secrets are the pull secrets sources need.
 	secrets map[string]string
 }
+
+// notServedError is the error a fakeRegistry returns for a reference it doesn't
+// serve.
+type notServedError string
+
+func (e notServedError) Error() string { return string(e) + ": not found" }
+
+func (e notServedError) Is(target error) bool { return target == ErrNotServed }
 
 func (r fakeRegistry) Get(_ context.Context, ref string, pullSecrets ...string) (Contents, error) {
 	src, _, _ := ParseRef(ref)
 	if s, ok := r.secrets[src]; r.fail[src] || ok && !slices.Contains(pullSecrets, s) {
 		return Contents{}, errors.Errorf("%s: 403 Forbidden", ref)
 	}
+	if r.broken[ref] {
+		return Contents{}, errors.Errorf("%s: 500 Internal Server Error", ref)
+	}
 	c, ok := r.refs[ref]
 	if !ok {
-		return Contents{}, errors.Errorf("%s: not found", ref)
+		return Contents{}, notServedError(ref)
 	}
 	return c, nil
 }
@@ -383,6 +397,23 @@ func TestPlan(t *testing.T) {
 				Changes: []v1alpha1.PackageChange{
 					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged},
 				},
+			}},
+		},
+		"InstalledVersionFetchErrorHoldsChange": {
+			reason: "An error fetching the version a package changes from may clear, so planning holds the change back until it does, rather than validate it against something else.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+			}, reg: broken(registry(), Ref(nop, dNop031))},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Held: map[Key]Hold{{Kind: KindProvider, Name: "provider-nop"}: {Reason: HoldUnpacking, Message: "cannot fetch installed Provider provider-nop: " + Ref(nop, dNop031) + ": 500 Internal Server Error"}},
 			}},
 		},
 		"AdoptedRevisionsAreKept": {
@@ -2185,6 +2216,12 @@ func (r *onceRegistry) Versions(ctx context.Context, source string, _ ...string)
 // without returns a registry that doesn't serve the supplied reference.
 func without(r fakeRegistry, ref string) fakeRegistry {
 	delete(r.refs, ref)
+	return r
+}
+
+// broken returns a registry that fails to serve a reference.
+func broken(r fakeRegistry, ref string) fakeRegistry {
+	r.broken = map[string]bool{ref: true}
 	return r
 }
 

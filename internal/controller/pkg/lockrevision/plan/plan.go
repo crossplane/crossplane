@@ -120,10 +120,15 @@ type Contents struct {
 	Objects []*unstructured.Unstructured
 }
 
+// ErrNotServed is the error, wrapped, a Registry returns when it doesn't serve
+// a package.
+var ErrNotServed = errors.New("the registry doesn't serve the package")
+
 // A Registry serves packages.
 type Registry interface {
 	// Get the contents of the referenced package. The reference may be a
-	// tag or a digest.
+	// tag or a digest. The error wraps ErrNotServed if the registry
+	// doesn't serve the package.
 	Get(ctx context.Context, ref string, pullSecrets ...string) (Contents, error)
 
 	// Versions lists the tags of a repository.
@@ -478,10 +483,16 @@ func (p *planner) validateOne(ctx context.Context, k Key, from v1alpha1.LockedPa
 	// for example because a retention policy deleted it. That mustn't stop
 	// anyone upgrading away from it, so we validate the change as if from
 	// nothing, and the validator compares with the schemas it installed.
+	// Any other error may clear, so we hold the change back until it does,
+	// rather than compare with something else.
 	var installed *Contents
 	if existed {
-		if c, err := p.reg.Get(ctx, Ref(from.Source, from.Digest), from.Settings.PackagePullSecrets...); err == nil {
+		c, err := p.reg.Get(ctx, Ref(from.Source, from.Digest), from.Settings.PackagePullSecrets...)
+		switch {
+		case err == nil:
 			installed = &c
+		case !errors.Is(err, ErrNotServed):
+			return nil, errors.Wrapf(err, "cannot fetch installed %s %s", from.Kind, from.Name)
 		}
 	}
 	return p.validator.Validate(ctx, k, installed, &contents)
