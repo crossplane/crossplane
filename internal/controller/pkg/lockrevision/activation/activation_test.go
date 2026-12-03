@@ -717,7 +717,7 @@ func TestActivation(t *testing.T) {
 			},
 		},
 		"RollForwardStartsRuntimeWhoseOldOneWontStop": {
-			reason: "Rolling forward starts a new runtime without waiting for its old one to stop once the deadline has passed since its own hand-off started, while other runtimes keep handing over.",
+			reason: "Rolling forward starts a new runtime without waiting for its old one to stop once the deadline has passed since its own hand-off started, then hands the runtimes waiting their turn over as usual, stopping each old runtime first. The old runtime that wouldn't stop is still stopping while the next one hands over.",
 			args: args{
 				objects:  upgradeABCD(false, breaking),
 				packages: abcd,
@@ -726,7 +726,7 @@ func TestActivation(t *testing.T) {
 					"provider-c-1": {StopsAfter: 3 * time.Minute},
 					"provider-d-1": {StopsAfter: 25 * time.Second},
 				},
-				handoffs: 2,
+				handoffs: 1,
 				until:    4 * time.Minute,
 			},
 			want: want{

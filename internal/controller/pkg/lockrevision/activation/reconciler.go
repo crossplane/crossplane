@@ -597,26 +597,32 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			waiting, err = Stage(ctx, r.client, r.apply, cs, pkgs, schema.Expand, ExpandOwner, true)
 
 		case v1alpha1.PhaseHandOff:
-			// Rolling forward, we give up waiting once handing over
-			// makes no progress for the deadline, and hand every
-			// runtime left over at once, so the activation ends. We
-			// record what we were waiting for.
-			giveUp := rollForward && expired()
-			waiting, err = HandOff(ctx, r.client, lr, cs, HandOffOptions{
+			o := HandOffOptions{
 				Now:           now,
 				ReadyFor:      r.readyFor,
 				Deadline:      r.deadline,
 				MaxConcurrent: r.handoffs,
 				RollForward:   rollForward,
-				GiveUp:        giveUp,
 				External:      r.external,
 				Namespace:     r.namespace,
 				Config:        r.config,
-			})
-			if giveUp {
-				was := strings.TrimPrefix(lr.GetCondition(v1alpha1.TypeActive).Message, fmt.Sprintf("Phase %s: ", lr.Status.Phase))
-				waiting = append([]string{was}, waiting...)
 			}
+			waiting, err = HandOff(ctx, r.client, lr, cs, o)
+			if !rollForward || !expired() {
+				break
+			}
+
+			// We're rolling forward, and handing over made no
+			// progress for the deadline. We give up waiting, and
+			// hand every runtime left over at once, so the
+			// activation ends. We record what we were waiting for.
+			why := waiting
+			if err != nil {
+				why = []string{err.Error()}
+			}
+			o.GiveUp = true
+			waiting, err = HandOff(ctx, r.client, lr, cs, o)
+			waiting = append(why, waiting...)
 
 		case v1alpha1.PhasePromote:
 			// Promote each schema to its new version, keeping the
