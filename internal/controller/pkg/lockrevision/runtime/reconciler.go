@@ -101,45 +101,33 @@ type ReconcilerOption func(*Reconciler)
 
 // WithLogger specifies how the Reconciler logs.
 func WithLogger(l logging.Logger) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.log = l
-	}
+	return func(r *Reconciler) { r.log = l }
 }
 
 // WithRecorder specifies how the Reconciler records events.
 func WithRecorder(er event.Recorder) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.record = er
-	}
+	return func(r *Reconciler) { r.record = er }
 }
 
 // WithImageConfigStore specifies where the Reconciler finds ImageConfigs.
 func WithImageConfigStore(cs xpkg.ConfigStore) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.config = cs
-	}
+	return func(r *Reconciler) { r.config = cs }
 }
 
 // WithApplier specifies how the Reconciler applies runtime objects.
 func WithApplier(a Applier) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.apply = a
-	}
+	return func(r *Reconciler) { r.apply = a }
 }
 
 // WithNamespace specifies the namespace runtimes run in.
 func WithNamespace(n string) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.namespace = n
-	}
+	return func(r *Reconciler) { r.namespace = n }
 }
 
 // WithServiceAccount specifies Crossplane's ServiceAccount. Runtimes pull
 // images with its pull secrets.
 func WithServiceAccount(sa string) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.serviceAccount = sa
-	}
+	return func(r *Reconciler) { r.serviceAccount = sa }
 }
 
 // A Reconciler runs or stops the runtimes of package revisions of one kind.

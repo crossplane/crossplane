@@ -102,32 +102,24 @@ type ReconcilerOption func(*Reconciler)
 
 // WithLogger specifies how the Reconciler logs.
 func WithLogger(l logging.Logger) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.log = l
-	}
+	return func(r *Reconciler) { r.log = l }
 }
 
 // WithRecorder specifies how the Reconciler records events.
 func WithRecorder(er event.Recorder) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.record = er
-	}
+	return func(r *Reconciler) { r.record = er }
 }
 
 // WithVersioner specifies how the Reconciler checks a package's Crossplane
 // version constraint.
 func WithVersioner(v version.Operations) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.versioner = v
-	}
+	return func(r *Reconciler) { r.versioner = v }
 }
 
 // WithImageConfigStore specifies where the Reconciler finds the ImageConfig
 // that chooses a revision's runtime config.
 func WithImageConfigStore(cs xpkg.ConfigStore) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.config = cs
-	}
+	return func(r *Reconciler) { r.config = cs }
 }
 
 // A Reconciler reports the health of package revisions of one kind.

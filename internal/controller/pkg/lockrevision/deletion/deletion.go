@@ -72,23 +72,17 @@ type ReconcilerOption func(*Reconciler)
 
 // WithLogger specifies how the Reconciler logs.
 func WithLogger(l logging.Logger) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.log = l
-	}
+	return func(r *Reconciler) { r.log = l }
 }
 
 // WithRecorder specifies how the Reconciler records events.
 func WithRecorder(er event.Recorder) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.record = er
-	}
+	return func(r *Reconciler) { r.record = er }
 }
 
 // WithFinalizer specifies how the Reconciler adds and removes its finalizer.
 func WithFinalizer(f resource.Finalizer) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.finalizer = f
-	}
+	return func(r *Reconciler) { r.finalizer = f }
 }
 
 // A Reconciler makes deleting packages of one kind wait until their APIs are

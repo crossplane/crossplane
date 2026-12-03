@@ -70,17 +70,13 @@ type Option func(a *Applier)
 // supplied upgrader. By default the Applier takes them over for its field
 // owner.
 func WithManagedFieldsUpgrader(u ssa.ManagedFieldsUpgrader) Option {
-	return func(a *Applier) {
-		a.upgrader = u
-	}
+	return func(a *Applier) { a.upgrader = u }
 }
 
 // WithFieldOwner applies objects as the supplied field manager. By default the
 // Applier applies them as FieldOwner.
 func WithFieldOwner(owner string) Option {
-	return func(a *Applier) {
-		a.owner = owner
-	}
+	return func(a *Applier) { a.owner = owner }
 }
 
 // Namespace returns the namespace package runtimes run in.
