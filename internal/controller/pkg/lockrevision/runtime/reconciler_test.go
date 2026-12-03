@@ -39,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -112,6 +113,14 @@ type runtimeDeployment struct {
 	Replicas         *int32
 	ImagePullSecrets []corev1.LocalObjectReference
 	ServiceAccount   string
+	Strategy         appsv1.DeploymentStrategy
+}
+
+// stopFirst is how a provider's Deployment rolls out by default: it stops an
+// old pod before it starts a new one.
+var stopFirst = appsv1.DeploymentStrategy{
+	Type:          appsv1.RollingUpdateDeploymentStrategyType,
+	RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: new(intstr.FromInt32(0)), MaxUnavailable: new(intstr.FromInt32(1))},
 }
 
 func typeName(o any) string {
@@ -243,6 +252,7 @@ func (c *cluster) applier(w *writes) ApplyFn {
 				Replicas:         o.Spec.Replicas,
 				ImagePullSecrets: o.Spec.Template.Spec.ImagePullSecrets,
 				ServiceAccount:   o.Spec.Template.Spec.ServiceAccountName,
+				Strategy:         o.Spec.Strategy,
 			}
 			o.SetGeneration(1)
 			o.Status = c.deployment
@@ -546,6 +556,44 @@ func TestReconcile(t *testing.T) {
 					Image:          "mirror.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
+				},
+				ServiceAccount: providerSA,
+				Status: providerStatus(
+					providerTLS,
+					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
+				),
+			}},
+		},
+		"RuntimeConfigStrategy": {
+			reason: "A provider's Deployment should roll out as its DeploymentRuntimeConfig says, if it says.",
+			params: params{
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{
+						providerRevision(
+							withResolvedPackage("mirror.example.io/org/provider-a:v1.0.0"),
+							withConditions(v1.RevisionHealthy()),
+						),
+						&v1beta1.DeploymentRuntimeConfig{
+							ObjectMeta: metav1.ObjectMeta{Name: "default"},
+							Spec: v1beta1.DeploymentRuntimeConfigSpec{DeploymentTemplate: &v1beta1.DeploymentTemplate{
+								Spec: &appsv1.DeploymentSpec{Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}},
+							}},
+						},
+						core,
+						pinned,
+					},
+					deployment: available,
+				},
+			},
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:           "rev-1",
+					Image:          "mirror.example.io/org/provider-a:v1.0.0@" + digest,
+					Replicas:       new(int32(1)),
+					ServiceAccount: "rev-1",
+					Strategy:       appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 				},
 				ServiceAccount: providerSA,
 				Status: providerStatus(
@@ -582,6 +630,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "shared-sa",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: &corev1.ServiceAccount{
 					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
@@ -704,6 +753,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: providerSA,
 				Status: providerStatus(
@@ -750,6 +800,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: providerSA,
 				Status: providerStatus(
@@ -772,6 +823,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -800,6 +852,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -823,6 +876,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -850,6 +904,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -877,6 +932,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -904,6 +960,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -935,6 +992,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -970,6 +1028,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -998,6 +1057,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -1022,6 +1082,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(0)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: providerSA,
 				Status: providerStatus(
@@ -1048,6 +1109,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: providerSA,
 				Status: providerStatus(
@@ -1077,6 +1139,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: providerSA,
 				Status: providerStatus(
@@ -1149,6 +1212,7 @@ func TestReconcile(t *testing.T) {
 					Replicas:         new(int32(1)),
 					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "ic-pull"}},
 					ServiceAccount:   "rev-1",
+					Strategy:         stopFirst,
 				},
 				ServiceAccount: &corev1.ServiceAccount{
 					TypeMeta:         metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
@@ -1208,6 +1272,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "users-sa",
+					Strategy:       stopFirst,
 				},
 				Status: providerStatus(
 					providerTLS,
@@ -1247,6 +1312,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: &corev1.ServiceAccount{
 					ObjectMeta: metav1.ObjectMeta{
@@ -1296,6 +1362,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -1319,6 +1386,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 				},
