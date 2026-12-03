@@ -242,6 +242,58 @@ func TestSetStatus(t *testing.T) {
 				v1.Healthy(),
 			}, "provider-nop-0123456789ab"))},
 		},
+		"LockedRevisionStopped": {
+			reason: "A package whose locked revision doesn't run, while another of its revisions does, reports the health of the one that runs. A LockRevision that rolled forward runs the old revision again when it can't start the one it locks.",
+			args: args{
+				cp: &ControlPlane{
+					Revisions: []v1.PackageRevision{
+						providerRevision(nop040, "provider-nop-other", nop+":v0.4.0", 3, activeRev(), healthyRev()),
+						providerRevision(nop040, rNop040, nop+":v0.4.0", 2, withDigest(dNop040), stoppedRev()),
+					},
+					LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop040), committed())},
+				},
+				p: provider("provider-nop", nop+":v0.4.0"),
+			},
+			want: want{p: provider("provider-nop", nop+":v0.4.0", withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, rNop040))},
+		},
+		"HandingOverFromUnlockedRevision": {
+			reason: "While a LockRevision hands a package over from a revision the active LockRevision doesn't lock, the package reports the health of that revision, which still runs, not of the new revision, nor the locked one that's stopped.",
+			args: args{
+				cp: &ControlPlane{
+					Revisions: []v1.PackageRevision{
+						providerRevision(nop030, "provider-nop-other", nop+":v0.3.0", 3, activeRev(), healthyRev()),
+						providerRevision(nop030, rNop030, nop+":v0.3.0", 1, withDigest(dNop030), stoppedRev()),
+						providerRevision(nop040, rNop040, nop+":v0.4.0", 4, withDigest(dNop040), activeRev()),
+					},
+					LockRevisions: []v1alpha1.LockRevision{
+						lockRevision(1, withPackages(lNop030), committed()),
+						lockRevision(2, withBase("lock-1"), withPackages(lNop040), activating()),
+					},
+				},
+				p: provider("provider-nop", nop+":v0.4.0"),
+			},
+			want: want{p: provider("provider-nop", nop+":v0.4.0", withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, rNop040))},
+		},
+		"HandingOverFromStoppedRevision": {
+			reason: "While a LockRevision hands a package over from the revision the active one locks, the package reports that revision's health, even once it has stopped and before the new one runs.",
+			args: args{
+				cp: &ControlPlane{
+					Revisions: []v1.PackageRevision{
+						providerRevision(nop030, rNop030, nop+":v0.3.0", 1, withDigest(dNop030), stoppedRev()),
+						providerRevision(nop040, rNop040, nop+":v0.4.0", 2, withDigest(dNop040), activeRev()),
+					},
+					LockRevisions: []v1alpha1.LockRevision{
+						lockRevision(1, withPackages(lNop030), committed()),
+						lockRevision(2, withBase("lock-1"), withPackages(lNop040), activating()),
+					},
+				},
+				p: provider("provider-nop", nop+":v0.4.0"),
+			},
+			want: want{p: provider("provider-nop", nop+":v0.4.0", withStatus([]xpv2.Condition{
+				v1.Active(),
+				v1.Unhealthy().WithMessage(`Package runtime health is "False" with message: The revision is inactive, and its runtime has stopped`),
+			}, rNop040))},
+		},
 		"DependencyVersionChangeActivating": {
 			reason: "A package the package manager installed is installed when a LockRevision that's activating moves it to another version. Its spec.package names the version that runs until the LockRevision commits.",
 			args: args{

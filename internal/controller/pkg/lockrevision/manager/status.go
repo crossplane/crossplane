@@ -126,29 +126,39 @@ func SetStatus(cp *ControlPlane, p v1.Package, holds map[plan.Key]plan.Hold) {
 }
 
 // runningRevision returns the revision of a package that runs: the one the
-// active LockRevision locks, or else the newest active revision the package
-// controls, for example one another package manager activated. A revision a
-// LockRevision is still activating doesn't run until that LockRevision
-// commits, because activation may yet abort and stop it.
+// active LockRevision locks, if it's active, or else the newest active
+// revision the package controls. That may be one another package manager
+// activated, or an old revision a LockRevision that rolled forward ran again
+// because it couldn't start the one it locks. A revision a LockRevision is
+// still activating doesn't run until that LockRevision commits, because
+// activation may yet abort and stop it. While a LockRevision hands a package
+// over from the revision the active one locks, that revision is the one that
+// runs, though it may have stopped.
 func runningRevision(cp *ControlPlane, p v1.Package) v1.PackageRevision {
+	var locked v1.PackageRevision
 	if l, ok := history.Packages(history.Active(cp.LockRevisions))[KeyOf(p)]; ok {
-		if rev := cp.Revision(l.Kind, l.Revision); rev != nil {
-			return rev
-		}
+		locked = cp.Revision(l.Kind, l.Revision)
 	}
+	if locked != nil && locked.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
+		return locked
+	}
+	starting := map[string]bool{}
 	for _, lr := range cp.LockRevisions {
-		if _, ok := history.Packages(&lr)[KeyOf(p)]; ok && (history.IsActivating(&lr) || !history.IsStarted(&lr) && !meta.WasDeleted(&lr)) {
-			return nil
+		if l, ok := history.Packages(&lr)[KeyOf(p)]; ok && (history.IsActivating(&lr) || !history.IsStarted(&lr) && !meta.WasDeleted(&lr)) {
+			starting[l.Revision] = true
 		}
 	}
 	var out v1.PackageRevision
 	for _, rev := range cp.RevisionsOf(p) {
-		if rev.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
+		if rev.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive || starting[rev.GetName()] {
 			continue
 		}
 		if out == nil || rev.GetPackageRevisionSpec().Revision > out.GetPackageRevisionSpec().Revision {
 			out = rev
 		}
+	}
+	if out == nil {
+		return locked
 	}
 	return out
 }

@@ -207,6 +207,13 @@ func healthyRev() revMod {
 	return func(r v1.PackageRevision) { r.SetConditions(v1.RevisionHealthy(), v1.RuntimeHealthy()) }
 }
 
+// stoppedRev is an inactive revision whose runtime has stopped.
+func stoppedRev() revMod {
+	return func(r v1.PackageRevision) {
+		r.SetConditions(v1.RevisionHealthy(), v1.RuntimeStopped().WithMessage("The revision is inactive, and its runtime has stopped"))
+	}
+}
+
 func withDigest(d string) revMod {
 	return func(r v1.PackageRevision) { meta.AddAnnotations(r, map[string]string{v1alpha1.AnnotationDigest: d}) }
 }
