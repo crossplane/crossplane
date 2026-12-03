@@ -7692,10 +7692,10 @@ starts: {crossplane-contrib-provider-nop@v0.2.1: 2}
 			CurrentPackageManager: {Reason: "deactivates the running revision as soon as the new one exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Starts"}},
 		},
 	},
-	"LoadErrorPastDeadlineAborts": {
-		Reason:         "An activation that can't fetch a package it needs still aborts at its deadline, and restores the old runtime.",
+	"AbortNeedsNoPackage": {
+		Reason:         "Aborting an activation doesn't need the packages it changes, so it restores the old runtime even when the registry stops serving the new package and the package cache is empty.",
 		Classification: CurrentBug,
-		Evidence:       "Activating a Lock Revision: if a changed runtime isn't ready by a deadline, the controller aborts the LockRevision and restores the old runtimes. Review finding A1: a digest the registry stops serving while the package cache is empty.",
+		Evidence:       "Activating a Lock Revision: if a changed runtime isn't ready by a deadline, the controller aborts the LockRevision and restores the old runtimes. When activation starts, the controller records the revision each package hands over from. Review finding A1: a digest the registry stops serving while the package cache is empty.",
 		Registry: map[string]string{
 			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
 			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
