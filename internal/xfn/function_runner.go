@@ -58,6 +58,11 @@ const (
 // It also configures the gRPC client to wait for the server to be ready before
 // sending RPCs. Notably this gives Functions time to start before we make a
 // request. See https://grpc.io/docs/guides/wait-for-ready/
+//
+// Finally, it configures the gRPC client to retry RPCs that fail with
+// Unavailable, e.g. because a Function Pod was restarted mid-request. Retries
+// are bounded by maxAttempts and by the deadline of the request's context. See
+// https://grpc.io/docs/guides/retry/
 const svcConfig = `
 {
 	"loadBalancingConfig": [
@@ -68,7 +73,14 @@ const svcConfig = `
 	"methodConfig": [
 		{
 			"name": [{}],
-			"waitForReady": true
+			"waitForReady": true,
+			"retryPolicy": {
+				"maxAttempts": 4,
+				"initialBackoff": "0.1s",
+				"maxBackoff": "1s",
+				"backoffMultiplier": 2,
+				"retryableStatusCodes": ["UNAVAILABLE"]
+			}
 		}
 	]
 }`
