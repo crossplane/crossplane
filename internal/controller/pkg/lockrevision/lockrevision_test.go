@@ -97,7 +97,7 @@ func TestRelinquish(t *testing.T) {
 			},
 		},
 		"EndsActivations": {
-			reason: "We delete each LockRevision that hasn't started, or that's activating, aborting, or rolling forward. The other package manager changes the packages they were planned against. We keep those that finished.",
+			reason: "We delete each LockRevision that hasn't started, or that's activating, aborting, or rolling forward. The other package manager changes the packages they were planned against. We keep those that finished. We mark one that was activating failed, so if another finalizer keeps it nothing activates it when LockRevisions are turned on again.",
 			args: args{objects: []client.Object{
 				&v1alpha1.LockRevision{ObjectMeta: meta("lock-1", v1alpha1.FinalizerActivation), Status: v1alpha1.LockRevisionStatus{Phase: v1alpha1.PhaseDone, ConditionedStatus: active(corev1.ConditionTrue, v1alpha1.ReasonCommitted, "")}},
 				&v1alpha1.LockRevision{ObjectMeta: meta("lock-2"), Status: v1alpha1.LockRevisionStatus{Phase: v1alpha1.PhaseHandOff, ConditionedStatus: active(corev1.ConditionFalse, v1alpha1.ReasonFailed, "")}},
@@ -114,7 +114,7 @@ func TestRelinquish(t *testing.T) {
 				statuses: map[string]v1alpha1.LockRevisionStatus{
 					"lock-1": {Phase: v1alpha1.PhaseDone, ConditionedStatus: active(corev1.ConditionTrue, v1alpha1.ReasonCommitted, "")},
 					"lock-2": {Phase: v1alpha1.PhaseHandOff, ConditionedStatus: active(corev1.ConditionFalse, v1alpha1.ReasonFailed, "")},
-					"lock-5": {Phase: v1alpha1.PhasePromote, ConditionedStatus: active(corev1.ConditionFalse, v1alpha1.ReasonRollingForward, "")},
+					"lock-5": {Phase: v1alpha1.PhasePromote, ConditionedStatus: active(corev1.ConditionFalse, v1alpha1.ReasonFailed, "Ended because LockRevisions were turned off")},
 				},
 			},
 		},
@@ -263,7 +263,7 @@ func TestRelinquish(t *testing.T) {
 			for _, lr := range lrs.Items {
 				statuses[lr.GetName()] = lr.Status
 			}
-			if diff := cmp.Diff(tc.want.statuses, statuses, cmpopts.EquateEmpty()); diff != "" {
+			if diff := cmp.Diff(tc.want.statuses, statuses, cmpopts.EquateEmpty(), cmpopts.IgnoreFields(xpv2.Condition{}, "LastTransitionTime")); diff != "" {
 				t.Errorf("\n%s\nRelinquish(...): -want LockRevision statuses, +got LockRevision statuses:\n%s", tc.reason, diff)
 			}
 		})

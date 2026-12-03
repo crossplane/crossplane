@@ -198,6 +198,28 @@ func Relinquish(ctx context.Context, c client.Client) error {
 		}
 		if err := c.Delete(ctx, lr); resource.IgnoreNotFound(err) != nil {
 			errs = append(errs, errors.Wrapf(err, "cannot delete LockRevision %s", lr.GetName()))
+			continue
+		}
+		if !history.IsActivating(lr) {
+			continue
+		}
+
+		// Another finalizer may keep a LockRevision we delete. If
+		// LockRevisions were turned on again before it was gone, adoption
+		// would wait for it to finish activating, and activation would
+		// abort it or roll it forward, starting runtimes beside the ones
+		// the other package manager runs. So we mark it failed. We do so
+		// after deleting it, because a failed LockRevision that isn't
+		// deleted holds back the changes it made.
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := c.Get(ctx, types.NamespacedName{Name: lr.GetName()}, lr); err != nil {
+				return err
+			}
+			lr.SetConditions(v1alpha1.Failed().WithMessage("Ended because LockRevisions were turned off"))
+			return c.Status().Update(ctx, lr)
+		})
+		if resource.IgnoreNotFound(err) != nil {
+			errs = append(errs, errors.Wrapf(err, "cannot end LockRevision %s", lr.GetName()))
 		}
 	}
 	return errors.Join(errs...)
