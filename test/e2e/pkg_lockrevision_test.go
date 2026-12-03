@@ -26,6 +26,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/e2e-framework/klient/k8s"
 	"sigs.k8s.io/e2e-framework/klient/wait"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
@@ -304,6 +305,56 @@ func TestLockRevisionReplacement(t *testing.T) {
 				deleteObject(upbound),
 				funcs.ResourceDeletedWithin(3*time.Minute, contrib),
 				funcs.ResourceDeletedWithin(3*time.Minute, upbound),
+			)).
+			Feature(),
+	)
+}
+
+func TestLockRevisionReinstallsDeletedDependency(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/lock-revisions/reinstall"
+	dependency := &pkgv1.Provider{TypeMeta: metav1.TypeMeta{APIVersion: pkgv1.SchemeGroupVersion.String(), Kind: pkgv1.ProviderKind}, ObjectMeta: metav1.ObjectMeta{Name: "crossplane-contrib-provider-nop"}}
+
+	var uid types.UID
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that deleting a provider the package manager installed, which a configuration still needs, installs it again, and runs it.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, SuiteLockRevisions).
+			WithLabel(config.LabelPackageManager, config.PackageManagerLockRevisions).
+			WithSetup("InstallConfiguration", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "configuration.yaml"),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "configuration.yaml", pkgv1.Healthy(), pkgv1.Active()),
+				funcs.ResourceHasConditionWithin(3*time.Minute, dependency, pkgv1.Healthy(), pkgv1.Active()),
+				func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+					t.Helper()
+					if err := c.Client().Resources().Get(ctx, dependency.GetName(), "", dependency); err != nil {
+						t.Fatalf("cannot get Provider %s: %v", dependency.GetName(), err)
+					}
+					uid = dependency.GetUID()
+					return ctx
+				},
+			)).
+			Assess("DeleteDependency", deleteObject(dependency)).
+			Assess("DependencyIsInstalledAgain", funcs.AllOf(
+				// The package manager creates the provider again once
+				// Kubernetes has deleted it and its revision.
+				funcs.ResourceValidatedWithin(5*time.Minute, dependency, func(o k8s.Object) bool {
+					p, ok := o.(*pkgv1.Provider)
+					return ok && p.GetUID() != uid &&
+						p.GetCondition(pkgv1.TypeInstalled).Status == corev1.ConditionTrue &&
+						p.GetCondition(pkgv1.TypeHealthy).Status == corev1.ConditionTrue
+				}),
+				runtimeRunsWithin(3*time.Minute, dependency.GetName(), true),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "configuration.yaml", pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			WithTeardown("DeleteConfiguration", funcs.AllOf(
+				funcs.DeleteResources(manifests, "configuration.yaml"),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "configuration.yaml"),
+				// The package manager leaves the provider installed after
+				// the configuration that needed it goes.
+				deleteObject(dependency),
+				funcs.ResourceDeletedWithin(3*time.Minute, dependency),
 			)).
 			Feature(),
 	)

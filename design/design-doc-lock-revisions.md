@@ -663,7 +663,11 @@ deleting a provider or configuration until the APIs it defines are empty, which
 keeps a provider running until it has deleted the external resources its
 managed resources represent. Kubernetes then garbage collects its revisions and
 objects as it does today. Dependencies remain installed after the roots that
-needed them go away, until a user deletes them. A package that depended on a
+needed them go away, until a user deletes them. A user who deletes a
+dependency another package still needs gets it back, as today: the package
+manager creates it again as the active LockRevision locks it, and, while no
+other LockRevision activates, the active one installs it and starts its
+runtime. A package that depended on a
 root someone deleted keeps its record, and the package manager installs the
 dependency again only once that package changes.
 

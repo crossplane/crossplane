@@ -79,6 +79,7 @@ const (
 var (
 	providerA1 = locked(plan.KindProvider, "provider-a", "1", v1alpha1.InstalledByUser)
 	providerA2 = locked(plan.KindProvider, "provider-a", "2", v1alpha1.InstalledByUser)
+	providerB0 = locked(plan.KindProvider, "provider-b", "0", v1alpha1.InstalledByPackageManager)
 	providerB1 = locked(plan.KindProvider, "provider-b", "1", v1alpha1.InstalledByPackageManager)
 	providerB2 = locked(plan.KindProvider, "provider-b", "2", v1alpha1.InstalledByPackageManager)
 	providerC1 = locked(plan.KindProvider, "provider-c", "1", v1alpha1.InstalledByPackageManager)

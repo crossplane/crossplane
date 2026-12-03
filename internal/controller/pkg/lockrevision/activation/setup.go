@@ -39,7 +39,9 @@ import (
 func Setup(mgr ctrl.Manager, r *Reconciler, o controller.Options) error {
 	// Activation waits on the packages, revisions, and schemas a
 	// LockRevision changes. Only one LockRevision activates or contracts at
-	// a time, so a change to any of them reconciles that one.
+	// a time, so a change to any of them reconciles that one. While none
+	// does, the active LockRevision installs again a package that runs
+	// nothing, so a change reconciles it.
 	working := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 		l := &v1alpha1.LockRevisionList{}
 		if err := mgr.GetClient().List(ctx, l); err != nil {
@@ -50,6 +52,9 @@ func Setup(mgr ctrl.Manager, r *Reconciler, o controller.Options) error {
 			if lr != nil {
 				out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(lr)})
 			}
+		}
+		if a := history.Active(l.Items); len(out) == 0 && a != nil {
+			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 		}
 		return out
 	})

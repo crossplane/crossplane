@@ -1,0 +1,8 @@
+# The package depends on provider-nop, which the package manager installs as
+# crossplane-contrib-provider-nop.
+apiVersion: pkg.crossplane.io/v1
+kind: Configuration
+metadata:
+  name: e2e-lock-revisions-reinstall
+spec:
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.3.1

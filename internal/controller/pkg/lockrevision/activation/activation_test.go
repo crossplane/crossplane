@@ -192,6 +192,40 @@ func TestActivation(t *testing.T) {
 				handingOver: 1,
 			},
 		},
+		"ReinstallsDeletedPackage": {
+			reason: "While nothing activates, the active LockRevision installs again a package it locks that runs nothing, as when someone deletes a package another needs and the package manager creates it again. It leaves a package that runs another revision, which the next LockRevision that changes it hands over from.",
+			args: args{
+				objects: []client.Object{
+					committed("lock-1", 1, providerA1, providerB1, configC1),
+					pkgObject(providerA1),
+					revision(providerA1, v1.PackageRevisionInactive),
+					service("provider-a", ""),
+					pkgObject(providerB1),
+					revision(providerB1, v1.PackageRevisionInactive, stopped()),
+					revision(providerB0, v1.PackageRevisionActive, healthy(t0.Add(-time.Hour))),
+					pkgObject(configC1),
+					revision(configC1, v1.PackageRevisionActive),
+				},
+				packages: map[string]*content.Package{ref(providerA1): pkg(widgetsV1())},
+				until:    time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Committed", Phase: v1alpha1.PhaseDone, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionActive,
+						"provider-b-0": v1.PackageRevisionActive, "provider-b-1": v1.PackageRevisionInactive,
+						"config-c-1": v1.PackageRevisionActive,
+					},
+					Selectors:   map[string]string{"provider-a": "provider-a-1"},
+					Controllers: map[string]string{"CustomResourceDefinition/widgets.example.org": "provider-a-1"},
+					Fields:      map[string][]string{"widgets.example.org": {"a"}},
+					Versions:    map[string][]string{"widgets.example.org": {"v1"}},
+				},
+			},
+		},
 		"AdoptedChangesNothing": {
 			reason: "An adopted LockRevision locks what another package manager installed. It applies none of its package's schemas, which may not be the live ones if a tag moved, and only points the provider's Service at the revision that runs.",
 			args: args{

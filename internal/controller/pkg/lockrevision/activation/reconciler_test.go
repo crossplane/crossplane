@@ -368,6 +368,51 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{lr: lockRevision("lock-1", 1, synced(withActive(v1alpha1.Committed()), withPhase(v1alpha1.PhaseDone), withFinalizers(fin))...)},
 		},
+		"ReinstallWaitsForActivation": {
+			reason: "The active LockRevision doesn't install again a package that runs nothing while another LockRevision activates, so only one applies objects at a time.",
+			args: args{
+				lr: "lock-1",
+				objects: []client.Object{
+					committed("lock-1", 1, providerA1),
+					activating(),
+					pkgObject(providerA1),
+					revision(providerA1, v1.PackageRevisionInactive),
+				},
+			},
+			want: want{lr: lockRevision("lock-1", 1, synced(withPackages(providerA1), withActive(v1alpha1.Committed()), withPhase(v1alpha1.PhaseDone), withProgress(t0), withFinalizers(fin))...)},
+		},
+		"ReinstallFetchError": {
+			reason: "We should report that we can't fetch a package we install again with an event and the Synced condition, and return the error.",
+			args: args{
+				lr: "lock-1",
+				objects: []client.Object{
+					committed("lock-1", 1, providerA1),
+					pkgObject(providerA1),
+					revision(providerA1, v1.PackageRevisionInactive),
+				},
+			},
+			want: want{
+				err:    cmpopts.AnyError,
+				lr:     lockRevision("lock-1", 1, withPackages(providerA1), withActive(v1alpha1.Committed()), withPhase(v1alpha1.PhaseDone), withProgress(t0), withFinalizers(fin), withActive(xpv2.ReconcileError(errBoom))),
+				events: []event.Event{{Type: event.TypeWarning, Reason: reasonReinstall}},
+			},
+		},
+		"ReinstallWaitsForSchemas": {
+			reason: "Installing a package again waits for the API server to serve the schemas it applies, before it starts the package's runtime.",
+			args: args{
+				lr: "lock-1",
+				objects: []client.Object{
+					committed("lock-1", 1, providerA1),
+					pkgObject(providerA1),
+					revision(providerA1, v1.PackageRevisionInactive),
+				},
+				packages: map[string]*content.Package{ref(providerA1): pkg(widgetsV1())},
+			},
+			want: want{
+				r:  reconcile.Result{RequeueAfter: wait},
+				lr: lockRevision("lock-1", 1, synced(withPackages(providerA1), withActive(v1alpha1.Committed()), withPhase(v1alpha1.PhaseDone), withProgress(t0), withFinalizers(fin))...),
+			},
+		},
 		"FailedReleasesFinalizer": {
 			reason: "Nothing activates a failed LockRevision again, so activation lets it be deleted.",
 			args: args{

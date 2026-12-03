@@ -77,6 +77,7 @@ const (
 	reasonCommit      event.Reason = "CommitLockRevision"
 	reasonContract    event.Reason = "ContractSchemas"
 	reasonProtect     event.Reason = "ProtectLockRevision"
+	reasonReinstall   event.Reason = "ReinstallPackage"
 )
 
 // An Applier applies the objects a package installs.
@@ -312,7 +313,40 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			if err := supersede(); err != nil {
 				return reconcile.Result{}, err
 			}
-			return reconcile.Result{}, update()
+
+			// The active LockRevision installs again what it locks that
+			// runs nothing, for example a package the package manager
+			// installed that someone deleted, which the package manager
+			// created again. We wait until nothing else activates, so
+			// only one LockRevision applies objects at a time.
+			if a := history.Active(l.Items); a == nil || a.GetName() != lr.GetName() || history.Activating(l.Items) != nil || history.Contracting(l.Items) != nil || history.Next(l.Items) != nil {
+				return reconcile.Result{}, update()
+			}
+			cs, err := Uninstalled(ctx, r.client, lr)
+			if err != nil {
+				return reconcile.Result{}, fail(reasonReinstall, errors.Wrap(err, "cannot tell which packages to install again"))
+			}
+			if len(cs) == 0 {
+				return reconcile.Result{}, update()
+			}
+			waiting, err := Reinstall(ctx, r.client, r.apply, r.fetch, cs, r.options)
+			if err != nil {
+				return reconcile.Result{}, fail(reasonReinstall, errors.Wrap(err, "cannot install packages again"))
+			}
+			if err := update(); err != nil {
+				return reconcile.Result{}, err
+			}
+			if len(waiting) > 0 {
+				// The objects we applied, and the Services the
+				// runtime controller creates, change nothing we
+				// watch while nothing activates, so we check back.
+				log.Debug("Waiting to install packages again", "waiting", strings.Join(waiting, "; "))
+				return reconcile.Result{RequeueAfter: wait}, nil
+			}
+			for _, ch := range cs {
+				r.record.Event(lr, event.Normal(reasonReinstall, fmt.Sprintf("Installed %s again, because its revision %s didn't run", ch.Key(), ch.Locked.Revision)))
+			}
+			return reconcile.Result{}, nil
 		}
 
 		// The LockRevision committed, and its new schemas drop fields or
