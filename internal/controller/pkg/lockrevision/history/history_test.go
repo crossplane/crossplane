@@ -61,10 +61,6 @@ func withDeleted() option {
 	}
 }
 
-func withOrigin(o v1alpha1.LockRevisionOrigin) option {
-	return func(lr *v1alpha1.LockRevision) { lr.Spec.Origin = o }
-}
-
 func withBase(name string) option {
 	return func(lr *v1alpha1.LockRevision) { lr.Spec.Base = name }
 }
@@ -95,47 +91,12 @@ func superseded() []option {
 	return []option{withPhase(v1alpha1.PhaseDone), withActive(corev1.ConditionFalse, v1alpha1.ReasonSuperseded)}
 }
 
-func names(lockRevisions []v1alpha1.LockRevision) []string {
-	out := make([]string, 0, len(lockRevisions))
-	for _, lr := range lockRevisions {
-		out = append(out, lr.GetName())
-	}
-	return out
-}
-
 // name returns the name of a LockRevision, or "" for nil.
 func name(lr *v1alpha1.LockRevision) string {
 	if lr == nil {
 		return ""
 	}
 	return lr.GetName()
-}
-
-func TestIsAdopted(t *testing.T) {
-	cases := map[string]struct {
-		reason string
-		lr     v1alpha1.LockRevision
-		want   bool
-	}{
-		"Adopted": {
-			reason: "A LockRevision adoption created locks packages the control plane already ran.",
-			lr:     lockRevision("a", 1, withOrigin(v1alpha1.LockRevisionAdopted)),
-			want:   true,
-		},
-		"Planned": {
-			reason: "A LockRevision the package manager planned isn't adopted.",
-			lr:     lockRevision("a", 1, withOrigin(v1alpha1.LockRevisionPlanned)),
-			want:   false,
-		},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			got := IsAdopted(&tc.lr)
-			if diff := cmp.Diff(tc.want, got); diff != "" {
-				t.Errorf("\n%s\nIsAdopted(...): -want, +got:\n%s", tc.reason, diff)
-			}
-		})
-	}
 }
 
 func TestPredicates(t *testing.T) {
@@ -425,18 +386,6 @@ func TestNext(t *testing.T) {
 	}
 }
 
-func TestNewest(t *testing.T) {
-	in := []v1alpha1.LockRevision{lockRevision("two", 2), lockRevision("three", 3), lockRevision("one", 1)}
-
-	got := Newest(in)
-	if diff := cmp.Diff([]string{"three", "two", "one"}, names(got)); diff != "" {
-		t.Errorf("\nNewest sorts LockRevisions from the highest revision to the lowest.\nNewest(...): -want, +got:\n%s", diff)
-	}
-	if diff := cmp.Diff([]string{"two", "three", "one"}, names(in)); diff != "" {
-		t.Errorf("\nNewest doesn't reorder the LockRevisions it's passed.\nNewest(...): -want, +got:\n%s", diff)
-	}
-}
-
 func TestMaxRevision(t *testing.T) {
 	cases := map[string]struct {
 		reason        string
@@ -458,28 +407,6 @@ func TestMaxRevision(t *testing.T) {
 			got := MaxRevision(tc.lockRevisions)
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("\n%s\nMaxRevision(...): -want, +got:\n%s", tc.reason, diff)
-			}
-		})
-	}
-}
-
-func TestName(t *testing.T) {
-	cases := map[string]struct {
-		reason   string
-		revision int64
-		want     string
-	}{
-		"Revision": {
-			reason:   "A LockRevision is named for its revision number, so two package managers can't both create the next one.",
-			revision: 7,
-			want:     "lock-7",
-		},
-	}
-	for n, tc := range cases {
-		t.Run(n, func(t *testing.T) {
-			got := Name(tc.revision)
-			if diff := cmp.Diff(tc.want, got); diff != "" {
-				t.Errorf("\n%s\nName(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}

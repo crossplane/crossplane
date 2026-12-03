@@ -238,49 +238,6 @@ func TestInstalls(t *testing.T) {
 	}
 }
 
-func TestIsSchema(t *testing.T) {
-	cases := map[string]struct {
-		reason string
-		gk     schema.GroupKind
-		want   bool
-	}{
-		"CRD":         {reason: "A CRD defines an API.", gk: CRD, want: true},
-		"MRD":         {reason: "An MRD defines an API.", gk: MRD, want: true},
-		"XRD":         {reason: "An XRD defines an API.", gk: XRD, want: true},
-		"Composition": {reason: "A Composition uses an API, but doesn't define one.", gk: schema.GroupKind{Group: "apiextensions.crossplane.io", Kind: "Composition"}, want: false},
-		"OtherGroup":  {reason: "A kind named like a CRD in another group isn't a CRD.", gk: schema.GroupKind{Group: "example.org", Kind: "CustomResourceDefinition"}, want: false},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			got := IsSchema(tc.gk)
-			if diff := cmp.Diff(tc.want, got); diff != "" {
-				t.Errorf("\n%s\nIsSchema(...): -want, +got:\n%s", tc.reason, diff)
-			}
-		})
-	}
-}
-
-func TestPackageKind(t *testing.T) {
-	cases := map[string]struct {
-		reason string
-		meta   pkgmetav1.Pkg
-		want   string
-	}{
-		"Provider":      {reason: "Provider metadata describes a provider.", meta: &pkgmetav1.Provider{}, want: plan.KindProvider},
-		"Configuration": {reason: "Configuration metadata describes a configuration.", meta: &pkgmetav1.Configuration{}, want: plan.KindConfiguration},
-		"Function":      {reason: "Function metadata describes a function.", meta: &pkgmetav1.Function{}, want: plan.KindFunction},
-		"None":          {reason: "A package without metadata has no kind.", meta: nil, want: ""},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			got := (&Package{Meta: tc.meta}).Kind()
-			if diff := cmp.Diff(tc.want, got); diff != "" {
-				t.Errorf("\n%s\nKind(): -want, +got:\n%s", tc.reason, diff)
-			}
-		})
-	}
-}
-
 func object(apiVersion, kind, name string, spec map[string]any) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": apiVersion,

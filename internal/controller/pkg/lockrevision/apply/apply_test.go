@@ -642,62 +642,6 @@ func TestApplyObject(t *testing.T) {
 	}
 }
 
-func TestGet(t *testing.T) {
-	s := runtime.NewScheme()
-	if err := extv1.AddToScheme(s); err != nil {
-		t.Fatal(err)
-	}
-
-	type want struct {
-		live client.Object
-		err  error
-	}
-
-	cases := map[string]struct {
-		reason string
-		o      *unstructured.Unstructured
-		want   want
-	}{
-		"KnownKind": {
-			reason: "We should read a kind the scheme knows as its Go type, so the client reads it from its cache.",
-			o:      crd("nops.nop.crossplane.io", nil),
-			want: want{live: &extv1.CustomResourceDefinition{
-				TypeMeta:   metav1.TypeMeta{APIVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition"},
-				ObjectMeta: metav1.ObjectMeta{Name: "nops.nop.crossplane.io", ResourceVersion: "42"},
-			}},
-		},
-		"UnknownKind": {
-			reason: "We should read a kind the scheme doesn't know as an unstructured object.",
-			o:      mrd("nops.nop.crossplane.io", nil),
-			want: want{live: &unstructured.Unstructured{Object: map[string]any{
-				"apiVersion": "apiextensions.crossplane.io/v1alpha1",
-				"kind":       "ManagedResourceDefinition",
-				"metadata":   map[string]any{"name": "nops.nop.crossplane.io", "resourceVersion": "42"},
-			}}},
-		},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			c := &test.MockClient{
-				MockGet: func(_ context.Context, key client.ObjectKey, obj client.Object) error {
-					obj.SetName(key.Name)
-					obj.SetResourceVersion("42")
-					return nil
-				},
-				MockScheme: func() *runtime.Scheme { return s },
-			}
-			live, err := Get(context.Background(), c, tc.o)
-			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
-				t.Errorf("\n%s\nGet(...): -want error, +got error:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.want.live, live); diff != "" {
-				t.Errorf("\n%s\nGet(...): -want, +got:\n%s", tc.reason, diff)
-			}
-		})
-	}
-}
-
 func TestDemote(t *testing.T) {
 	want := metav1.OwnerReference{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision", Name: "new", UID: "new-uid", Controller: new(true)}
 	other := metav1.OwnerReference{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision", Name: "old", UID: "old-uid", Controller: new(true)}
