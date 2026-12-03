@@ -689,7 +689,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 				finish,
 				restore,
 				errors.Wrap(Retire(ctx, r.client, lr, cs, !rollForward), "cannot retire old revisions"),
-				errors.Wrap(PointServices(ctx, r.client, lr, r.namespace, r.external), "cannot point provider Services"),
+				errors.Wrap(PointServices(ctx, r.client, lr, cs, r.namespace, r.external), "cannot point provider Services"),
 			)
 
 		case v1alpha1.PhaseContract, v1alpha1.PhaseDone:

@@ -850,6 +850,76 @@ func TestActivation(t *testing.T) {
 				handingOver: 2,
 			},
 		},
+		"RollForwardRestartsRuntimeItCantReplace": {
+			reason: "A provider whose new runtime can't start after its old one stopped gets its old one back when rolling forward commits, rather than run nothing. An error handing one runtime over doesn't hold up the others.",
+			args: args{
+				objects:  upgradeABCD(false, breaking),
+				packages: abcd,
+				rollouts: map[string]Rollout{"provider-a-2": {Crashloops: true}},
+				cache: func(c client.WithWatch) client.Client {
+					return interceptor.NewClient(c, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						if obj.GetName() == providerC2.Revision {
+							return errBoom
+						}
+						return c.Patch(ctx, obj, patch, opts...)
+					}})
+				},
+				until: 4 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a", "Provider/provider-c", "LockRevision/lock-2", "LockRevision/lock-2"}, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive,
+						"provider-b-1": v1.PackageRevisionInactive, "provider-b-2": v1.PackageRevisionActive,
+						"provider-c-1": v1.PackageRevisionActive, "provider-c-2": v1.PackageRevisionInactive,
+						"provider-d-1": v1.PackageRevisionInactive, "provider-d-2": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-b": "provider-b-2", "provider-c": "provider-c-1", "provider-d": "provider-d-2"},
+					Starts:    map[string]int{"provider-c-1": 2},
+				},
+				handingOver: 4,
+			},
+		},
+		"RollForwardStartsRecreatedRevision": {
+			reason: "A new revision someone deleted after its hand-off finished, and the package manager created again, inactive, runs when rolling forward commits, rather than leave the provider running nothing.",
+			args: args{
+				objects:  upgradeABC(breaking),
+				packages: abc,
+				rollouts: map[string]Rollout{"provider-a-2": {Crashloops: true}},
+				at: map[time.Duration]func(*testing.T, client.Client, *fakeApplier){70 * time.Second: func(t *testing.T, c client.Client, _ *fakeApplier) {
+					t.Helper()
+					rev := &v1.ProviderRevision{}
+					rev.SetName(providerB2.Revision)
+					if err := c.Delete(context.Background(), rev); err != nil {
+						t.Fatalf("cannot delete revision: %v", err)
+					}
+					if err := c.Create(context.Background(), revision(providerB2, v1.PackageRevisionInactive)); err != nil {
+						t.Fatalf("cannot create revision: %v", err)
+					}
+				}},
+				until: 3 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a"}, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive,
+						"provider-b-1": v1.PackageRevisionInactive, "provider-b-2": v1.PackageRevisionActive,
+						"provider-c-1": v1.PackageRevisionInactive, "provider-c-2": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-b": "provider-b-2", "provider-c": "provider-c-2"},
+					Starts:    map[string]int{"provider-b-2": 2},
+				},
+				handingOver: 3,
+			},
+		},
 		"RollForwardLeavesRuntimeItCantStart": {
 			reason: "A runtime rolling forward can't start stays as it was. Giving up on handing over, then on committing, leaves its old runtime running and serving its Service, rather than leave the provider with no runtime.",
 			args: args{
@@ -909,6 +979,71 @@ func TestActivation(t *testing.T) {
 						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionInactive, "provider-a-3": v1.PackageRevisionActive,
 					},
 					Selectors: map[string]string{"provider-a": "provider-a-3"},
+				},
+				handingOver: 1,
+			},
+		},
+		"ReplacementHandsOverFromRuntimeLeftRunning": {
+			reason: "A package that replaces one whose locked revision doesn't run hands over from the replaced package's revision that does, so it doesn't run beside it.",
+			args: args{
+				objects: []client.Object{
+					lockRevision("lock-2", 2, withPackages(providerB2), withActive(v1alpha1.Degraded()), withPhase(v1alpha1.PhaseDone), withProgress(t0), withFinalizers(fin)),
+					lockRevision("lock-3", 3, withPackages(providerD2), withBase("lock-2"), withChanges(
+						v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-d", Replaces: "provider-b"},
+						v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-b", ReplacedBy: "provider-d"},
+					)),
+					pkgObject(providerB2), pkgObject(providerD2),
+					revision(providerB1, v1.PackageRevisionActive, healthy(t0.Add(-time.Hour))),
+					revision(providerB2, v1.PackageRevisionInactive, stopped()),
+					revision(providerD2, v1.PackageRevisionInactive),
+					service("provider-b", providerB1.Revision),
+					service("provider-d", ""),
+				},
+				packages: map[string]*content.Package{ref(providerD2): pkg()},
+				until:    2 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-2": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-3": {Active: "Committed", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-b-1": v1.PackageRevisionInactive, "provider-b-2": v1.PackageRevisionInactive, "provider-d-2": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-b": "provider-b-1", "provider-d": "provider-d-2"},
+				},
+				handingOver: 2,
+			},
+		},
+		"LaterLockRevisionLeavesServiceOfRuntimeLeftRunning": {
+			reason: "A LockRevision that doesn't change a provider whose locked revision doesn't run, because an earlier one rolled forward and couldn't start it, leaves its Service pointing at the revision that runs.",
+			args: args{
+				objects: []client.Object{
+					lockRevision("lock-2", 2, withPackages(providerA2, providerC2), withActive(v1alpha1.Degraded()), withPhase(v1alpha1.PhaseDone), withProgress(t0), withFinalizers(fin)),
+					lockRevision("lock-3", 3, withPackages(providerA3, providerC2), withBase("lock-2")),
+					pkgObject(providerA2), pkgObject(providerC2),
+					revision(providerA2, v1.PackageRevisionActive, healthy(t0.Add(-time.Hour))),
+					revision(providerA3, v1.PackageRevisionInactive),
+					revision(providerC1, v1.PackageRevisionActive, healthy(t0.Add(-time.Hour))),
+					revision(providerC2, v1.PackageRevisionInactive, stopped()),
+					service("provider-a", providerA2.Revision),
+					service("provider-c", providerC1.Revision),
+				},
+				packages: map[string]*content.Package{ref(providerA3): pkg()},
+				until:    2 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-2": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-3": {Active: "Committed", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-2": v1.PackageRevisionInactive, "provider-a-3": v1.PackageRevisionActive,
+						"provider-c-1": v1.PackageRevisionActive, "provider-c-2": v1.PackageRevisionInactive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-3", "provider-c": "provider-c-1"},
 				},
 				handingOver: 1,
 			},

@@ -149,12 +149,18 @@ func HandOffFrom(ctx context.Context, c client.Reader, p v1alpha1.LockedPackage,
 			return from, true, nil
 		}
 	}
-	rev, err := Stray(ctx, c, p)
+	// Look for another active revision of the package the locked one
+	// belongs to, which is the package this one replaces if it does.
+	owner := p
+	if locked != nil {
+		owner.Name = locked.Name
+	}
+	rev, err := Stray(ctx, c, owner)
 	if err != nil {
 		return nil, false, err
 	}
 	if rev != nil {
-		return &v1alpha1.HandOffRevision{Package: p.Name, Revision: rev.GetName()}, history.Digest(all, rev) != "", nil
+		return &v1alpha1.HandOffRevision{Package: owner.Name, Revision: rev.GetName()}, history.Digest(all, rev) != "", nil
 	}
 	return from, true, nil
 }

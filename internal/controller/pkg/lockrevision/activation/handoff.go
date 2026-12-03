@@ -102,6 +102,7 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 	}
 
 	var waiting []string
+	var errs []error
 	for i := range lr.Status.HandOffs {
 		ho := &lr.Status.HandOffs[i]
 		ch, ok := changes[plan.Key{Kind: ho.Kind, Name: ho.Name}]
@@ -127,6 +128,8 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 				continue
 			}
 		}
+		// An error handing one runtime over doesn't stop the others.
+		// Giving up, we record it as what we gave up on.
 		ch.HandOff = *ho
 		finished, msg, err := HandOver(ctx, c, ch, o)
 		switch {
@@ -134,7 +137,8 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 			waiting = append(waiting, fmt.Sprintf("cannot hand %s over: %s", ch.Key(), err))
 			continue
 		case err != nil:
-			return nil, errors.Wrapf(err, "cannot hand %s over", ch.Key())
+			errs = append(errs, errors.Wrapf(err, "cannot hand %s over", ch.Key()))
+			continue
 		case !finished:
 			waiting = append(waiting, msg)
 			continue
@@ -143,13 +147,16 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 		progress(ho.FinishTime)
 		busy--
 	}
-	return waiting, nil
+	return waiting, errors.Join(errs...)
 }
 
-// FinishHandOffs finishes handing over each runtime a LockRevision didn't,
-// because it gave up rolling forward and an error stopped a hand-off. It
-// starts each new runtime and records its hand-off finished, so Retire then
-// stops the old one. A runtime it can't start keeps its old one.
+// FinishHandOffs makes sure each package a LockRevision that rolled forward
+// hands over runs its new runtime, before committing stops the old ones. An
+// error may have stopped a hand-off when we gave up waiting, and someone may
+// have deleted a new revision the package manager then created again,
+// inactive. It starts each new runtime that isn't active, and records its
+// hand-off finished, so Retire then stops the old one. If it can't start a new
+// runtime, it starts the old one again, so the package keeps running.
 func FinishHandOffs(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs []Change, now time.Time) error {
 	changes := make(map[plan.Key]Change, len(cs))
 	for _, ch := range cs {
@@ -159,17 +166,25 @@ func FinishHandOffs(ctx context.Context, c client.Client, lr *v1alpha1.LockRevis
 	for i := range lr.Status.HandOffs {
 		ho := &lr.Status.HandOffs[i]
 		ch, ok := changes[plan.Key{Kind: ho.Kind, Name: ho.Name}]
-		if !ok || !ch.HasRuntime() || ho.FinishTime != nil {
+		if !ok || !ch.HasRuntime() {
+			continue
+		}
+		if ho.FinishTime != nil && ch.Revision.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
 			continue
 		}
 		if err := SetDesiredState(ctx, c, ch.Revision, v1.PackageRevisionActive); err != nil {
 			errs = append(errs, errors.Wrapf(err, "cannot hand %s over", ch.Key()))
+			if ch.From != nil {
+				errs = append(errs, SetDesiredState(ctx, c, ch.From, v1.PackageRevisionActive))
+			}
 			continue
 		}
 		if ho.StartTime == nil {
 			ho.StartTime = &metav1.Time{Time: now}
 		}
-		ho.FinishTime = &metav1.Time{Time: now}
+		if ho.FinishTime == nil {
+			ho.FinishTime = &metav1.Time{Time: now}
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -342,26 +357,40 @@ func Restore(ctx context.Context, c client.Client, a Applier, cs []Change, names
 }
 
 // PointServices points the Services of each provider a LockRevision locks at
-// the revision it locks. A provider someone deleted, or whose runtime an
-// external controller runs, has no Services to point. A provider whose runtime
-// the LockRevision didn't finish handing over, or whose revision someone
-// deleted, may run only its old runtime, so we leave its Services pointing
-// there.
-func PointServices(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, namespace string, external map[string]bool) error {
+// the revision it locks, if that revision runs. A provider someone deleted, or
+// whose runtime an external controller runs, has no Services to point.
+//
+// The revision of each provider the LockRevision changes runs once its
+// hand-off finishes. A provider whose hand-off didn't finish, or whose new
+// revision someone deleted, may run only its old revision, so we leave its
+// Services pointing there. So may a provider the LockRevision doesn't change,
+// if an earlier LockRevision that rolled forward couldn't start the revision
+// it locks.
+func PointServices(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs []Change, namespace string, external map[string]bool) error {
 	if external[plan.KindProvider] {
 		return nil
 	}
+	changed := make(map[plan.Key]bool, len(cs))
+	for _, ch := range cs {
+		changed[ch.Key()] = true
+	}
 	unfinished := Unfinished(lr)
 	for _, p := range lr.Spec.Packages {
-		if p.Kind != plan.KindProvider || unfinished[plan.KeyOf(p)] {
+		k := plan.KeyOf(p)
+		if p.Kind != plan.KindProvider || unfinished[k] {
 			continue
 		}
-		_, err := GetRevision(ctx, c, p.Kind, p.Revision)
-		if kerrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return err
+		if !changed[k] {
+			rev, err := GetRevision(ctx, c, p.Kind, p.Revision)
+			if kerrors.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if rev.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
+				continue
+			}
 		}
 		if _, err := PointProviderServices(ctx, c, namespace, p.Name, p.Revision); err != nil {
 			return err
