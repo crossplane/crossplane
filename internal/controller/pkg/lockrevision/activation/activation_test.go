@@ -343,6 +343,39 @@ func TestActivation(t *testing.T) {
 				handingOver: 1,
 			},
 		},
+		"FailingHandOffKeepsItsTurn": {
+			reason: "A runtime whose hand-off keeps failing, here because activation can't start its new revision, keeps its turn, so the runtimes waiting theirs don't start handing over only to be restored when activation aborts.",
+			args: args{
+				objects:  upgradeABC(),
+				packages: abc,
+				cache: func(c client.WithWatch) client.Client {
+					return interceptor.NewClient(c, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						if obj.GetName() == providerB2.Revision {
+							return errBoom
+						}
+						return c.Patch(ctx, obj, patch, opts...)
+					}})
+				},
+				handoffs: 1,
+				until:    3 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Committed", Phase: v1alpha1.PhaseDone, Finalizer: true},
+						"lock-2": {Active: "Failed", Phase: v1alpha1.PhaseHandOff, OnFailure: v1alpha1.FailureActionAbort, Failures: []string{"Provider/provider-b"}},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionActive, "provider-a-2": v1.PackageRevisionInactive,
+						"provider-b-1": v1.PackageRevisionActive, "provider-b-2": v1.PackageRevisionInactive,
+						"provider-c-1": v1.PackageRevisionActive, "provider-c-2": v1.PackageRevisionInactive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-1", "provider-b": "provider-b-1", "provider-c": "provider-c-1"},
+					Starts:    map[string]int{"provider-a-1": 2, "provider-b-1": 2},
+				},
+				handingOver: 1,
+			},
+		},
 		"LaterRuntimeMissesItsDeadline": {
 			reason: "A runtime that hands over after others and never becomes ready aborts the activation once its own deadline passes, restoring every old runtime.",
 			args: args{
