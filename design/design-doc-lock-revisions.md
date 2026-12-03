@@ -532,10 +532,11 @@ The controller gives up on anything it waits for that takes longer than a
 deadline, ten minutes unless `--package-activation-deadline` says otherwise. A
 changed runtime has the deadline to become ready from when its own handoff
 starts, so an upgrade of more runtimes than hand over at once isn't cut short.
-Anything else, such as the API server serving a schema or a package reporting
-`Healthy`, has the deadline from when activation last made progress. An error
-leaves activation where it was, so the deadline bounds errors too, such as a
-package the registry no longer serves.
+Activation as a whole has the deadline to make progress, by finishing a phase
+or by starting or finishing a runtime's handoff. So the deadline bounds any
+other wait, such as the API server serving a schema or a package reporting
+`Healthy`. An error leaves activation where it was, and the deadline bounds it
+too, such as a package the registry no longer serves.
 
 A LockRevision that misses its deadline aborts. The controller stops each new
 runtime it started, and waits for it to stop. It then starts each old runtime
@@ -563,20 +564,23 @@ whose digest nothing pins can't run again. The controller decides which a
 LockRevision does before it would matter, and records it in
 `status.onFailure`. A LockRevision that rolls forward when it fails, or when
 someone deletes it, finishes activating without waiting for runtimes to become
-ready or packages to become healthy. It still stops each old runtime before it
-starts the new one. Anything else it can't finish within the deadline it records
-in `status.failures` and skips. It becomes active with the reason `Degraded`,
+ready or packages to report `Healthy`. It still stops each old runtime before
+it starts the new one. It records anything else it can't finish within the
+deadline in `status.failures`, and skips it. When handing over stalls for the
+deadline, it hands every runtime left over at once, leaving any runtime it
+can't start with its old one. It becomes active with the reason `Degraded`,
 and later changes build on it. A `Degraded` LockRevision doesn't contract its
-schemas, because its runtimes may not convert what's stored. The next
-LockRevision that changes those packages stages their schemas from the live
-ones, so it contracts what the `Degraded` one kept.
+schemas, because its runtimes may not convert what's stored. Planning and
+activating the next LockRevision that changes those packages stage their
+schemas from the live ones, so it contracts what the `Degraded` one kept.
 
 Stop-then-start has two exceptions. An external controller that runs package
 runtimes, under `--package-runtime=External`, doesn't say when an old runtime
-has stopped, so the controller trusts the health it reports and starts the new
-runtime without waiting. And a LockRevision that aborts or rolls forward starts
-a runtime even if the one it replaces hasn't stopped within the deadline, so
-that it finishes.
+has stopped. The controller starts the new runtime without waiting, and takes
+the health it reports as given. And so that it finishes, a LockRevision that
+aborts starts the old runtimes if the new ones haven't stopped within the
+deadline, and one that rolls forward starts a new runtime once the deadline has
+passed since its handoff started.
 
 A LockRevision's `Active` condition says where it is:
 
@@ -716,7 +720,7 @@ A LockRevision has these fields. Every field of the spec except
 | `status.conditions` | `Active`, whose reason says where the LockRevision is, and `Synced`, which is `False` while a step of activation fails. |
 | `status.phase` | The furthest phase activation has reached. |
 | `status.onFailure` | `Abort` or `RollForward`: what activation does if the LockRevision fails before it commits. |
-| `status.progressTime` | When activation last made progress. The deadline bounds every wait but a runtime's handoff from then. |
+| `status.progressTime` | When activation last finished a phase, or started or finished a runtime's handoff. Activation stops once it hasn't progressed for the deadline. |
 | `status.handOffs[]` | For each package the LockRevision changes, the revision it hands over `from`, and when its runtime's handoff started and finished. |
 | `status.migration` | Which API's stored objects activation is migrating while it contracts schemas, and where it got to. |
 | `status.failures[]` | The packages that failed to become ready, if the LockRevision failed or is degraded. |
