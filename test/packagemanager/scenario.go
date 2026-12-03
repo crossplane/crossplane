@@ -685,12 +685,21 @@ func (s AwaitLockRevision) Run(ctx context.Context, _ *testing.T, h *Harness) er
 	}
 	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
+	timedOut := errors.Errorf("no LockRevision became %s", s.Reason)
+	if len(s.Locks) > 0 {
+		timedOut = errors.Errorf("no LockRevision that locks %s became %s", strings.Join(s.Locks, ", "), s.Reason)
+	}
 	for {
+		var lrs []LockRevision
 		revs, err := h.revisions(ctx)
-		if err != nil {
-			return err
+		if err == nil {
+			lrs, err = h.lockRevisions(ctx, revisionNames(revs).normalise)
 		}
-		lrs, err := h.lockRevisions(ctx, revisionNames(revs).normalise)
+		// A request the timeout cut short failed because we waited too
+		// long, not because the API server failed.
+		if ctx.Err() != nil {
+			return timedOut
+		}
 		if err != nil {
 			return err
 		}
@@ -701,10 +710,7 @@ func (s AwaitLockRevision) Run(ctx context.Context, _ *testing.T, h *Harness) er
 		}
 		select {
 		case <-ctx.Done():
-			if len(s.Locks) > 0 {
-				return errors.Errorf("no LockRevision that locks %s became %s", strings.Join(s.Locks, ", "), s.Reason)
-			}
-			return errors.Errorf("no LockRevision became %s", s.Reason)
+			return timedOut
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
@@ -722,20 +728,23 @@ type AwaitHealthyRuntime struct {
 func (s AwaitHealthyRuntime) Run(ctx context.Context, _ *testing.T, h *Harness) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	timedOut := errors.Errorf("no active revision of %s reported its runtime healthy", s.Package)
 	for {
-		for _, l := range []pkgv1.PackageRevisionList{&pkgv1.ProviderRevisionList{}, &pkgv1.FunctionRevisionList{}} {
-			if err := h.client.List(ctx, l); err != nil {
-				return errors.Wrap(err, "cannot list package revisions")
-			}
-			for _, r := range l.GetRevisions() {
-				if r.GetPackageRevisionSpec().Package == s.Package && r.GetPackageRevisionSpec().DesiredState == pkgv1.PackageRevisionActive && r.GetCondition(pkgv1.TypeRuntimeHealthy).Status == corev1.ConditionTrue {
-					return nil
-				}
+		revs, err := h.revisions(ctx)
+		if ctx.Err() != nil {
+			return timedOut
+		}
+		if err != nil {
+			return err
+		}
+		for _, r := range revs {
+			if r.GetPackageRevisionSpec().Package == s.Package && r.GetPackageRevisionSpec().DesiredState == pkgv1.PackageRevisionActive && r.GetCondition(pkgv1.TypeRuntimeHealthy).Status == corev1.ConditionTrue {
+				return nil
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return errors.Errorf("no active revision of %s reported its runtime healthy", s.Package)
+			return timedOut
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
@@ -822,9 +831,15 @@ func (s Settle) Run(ctx context.Context, _ *testing.T, h *Harness) error {
 	var last State
 	var diff string
 	since := time.Now()
+	unsettled := func() error {
+		return errors.Errorf("control plane didn't settle. It last changed like this: -before, +after:\n%s", diff)
+	}
 
 	for {
 		s, err := h.Observe(ctx)
+		if ctx.Err() != nil {
+			return unsettled()
+		}
 		if err != nil {
 			return err
 		}
@@ -841,7 +856,7 @@ func (s Settle) Run(ctx context.Context, _ *testing.T, h *Harness) error {
 
 		select {
 		case <-ctx.Done():
-			return errors.Errorf("control plane didn't settle. It last changed like this: -before, +after:\n%s", diff)
+			return unsettled()
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
