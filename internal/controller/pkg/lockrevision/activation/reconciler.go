@@ -60,10 +60,10 @@ const (
 	// noticing a runtime's pods have stopped.
 	wait = 5 * time.Second
 
-	// migratePages is how many pages of stored objects we migrate in one
-	// reconcile. We record how far we got, so a large API migrates over
-	// many reconciles.
-	migratePages = 10
+	// migrateFor is how long we migrate stored objects for in one
+	// reconcile. We record how far we got, well before the reconcile times
+	// out, so a large API migrates over many reconciles.
+	migrateFor = timeout / 2
 )
 
 // Event reasons.
@@ -341,7 +341,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		var waiting []string
 		pkgs, err := FetchPackages(ctx, r.fetch, cs)
 		if err == nil {
-			m, waiting, err = Contract(ctx, r.client, r.apply, cs, pkgs, m, migratePages)
+			m, waiting, err = Contract(ctx, r.client, r.apply, cs, pkgs, m, time.Now().Add(migrateFor))
 		}
 
 		// Migrating a page of stored objects is progress, so a large

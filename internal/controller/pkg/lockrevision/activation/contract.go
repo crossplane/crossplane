@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
@@ -66,10 +67,10 @@ func Contracts(ctx context.Context, c client.Client, cs []Change, pkgs map[plan.
 // versions from what the CRD records it stores, which lets the API server
 // accept their removal.
 //
-// It migrates at most the supplied number of pages of stored objects, starting
-// where the supplied migration left off. It returns where it left off, which
+// It migrates stored objects until the supplied time, starting where the
+// supplied migration left off. It returns where it left off, which
 // is nil once it's not migrating, and what it waits for.
-func Contract(ctx context.Context, c client.Client, a Applier, cs []Change, pkgs map[plan.Key]*content.Package, m *v1alpha1.Migration, pages int) (*v1alpha1.Migration, []string, error) {
+func Contract(ctx context.Context, c client.Client, a Applier, cs []Change, pkgs map[plan.Key]*content.Package, m *v1alpha1.Migration, until time.Time) (*v1alpha1.Migration, []string, error) {
 	var waiting []string
 	for _, ch := range cs {
 		for _, o := range pkgs[ch.Key()].Objects {
@@ -81,7 +82,7 @@ func Contract(ctx context.Context, c client.Client, a Applier, cs []Change, pkgs
 				return m, nil, err
 			}
 			var done bool
-			m, done, err = ContractSchema(ctx, c, a, o, d, m, pages)
+			m, done, err = ContractSchema(ctx, c, a, o, d, m, until)
 			if err != nil {
 				return m, nil, err
 			}
@@ -106,7 +107,7 @@ func Contract(ctx context.Context, c client.Client, a Applier, cs []Change, pkgs
 // one of them, then applies the supplied desired schema. It returns true once
 // it has applied it, or if the schema needs no contracting. Otherwise it
 // returns where migrating left off.
-func ContractSchema(ctx context.Context, c client.Client, a Applier, nu, desired *unstructured.Unstructured, m *v1alpha1.Migration, pages int) (*v1alpha1.Migration, bool, error) {
+func ContractSchema(ctx context.Context, c client.Client, a Applier, nu, desired *unstructured.Unstructured, m *v1alpha1.Migration, until time.Time) (*v1alpha1.Migration, bool, error) {
 	live, err := apply.Live(ctx, c, nu)
 	if err != nil {
 		return m, false, err
@@ -123,7 +124,7 @@ func ContractSchema(ctx context.Context, c client.Client, a Applier, nu, desired
 		if m != nil && m.API == crd.GetName() {
 			from = m.Continue
 		}
-		next, done, err := Migrate(ctx, c, crd.GetName(), from, pages)
+		next, done, err := Migrate(ctx, c, crd.GetName(), from, until)
 		if err != nil {
 			// We keep any progress we made before the error.
 			if next != from {
@@ -139,12 +140,13 @@ func ContractSchema(ctx context.Context, c client.Client, a Applier, nu, desired
 	return m, true, a.Apply(ctx, desired)
 }
 
-// Migrate rewrites at most the supplied number of pages of the objects a CRD
-// stores, starting at the supplied continue token, so the API server stores
-// each at the CRD's storage version. Once it has rewritten every one it records
-// that the CRD only stores objects at its storage version, and returns true.
-// Otherwise it returns the continue token of the next page.
-func Migrate(ctx context.Context, c client.Client, name, from string, pages int) (string, bool, error) {
+// Migrate rewrites the objects a CRD stores, a page at a time from the supplied
+// continue token, so the API server stores each at the CRD's storage version.
+// It migrates at least one page, and starts no more once the supplied time has
+// passed. Once it has rewritten every object it records that the CRD only
+// stores objects at its storage version, and returns true. Otherwise it
+// returns the continue token of the next page.
+func Migrate(ctx context.Context, c client.Client, name, from string, until time.Time) (string, bool, error) {
 	crd := &extv1.CustomResourceDefinition{}
 	if err := c.Get(ctx, types.NamespacedName{Name: name}, crd); err != nil {
 		if resource.IgnoreNotFound(err) == nil {
@@ -164,17 +166,24 @@ func Migrate(ctx context.Context, c client.Client, name, from string, pages int)
 	}
 
 	cont := from
-	for range pages {
+	for first := true; first || time.Now().Before(until); first = false {
 		l := &unstructured.UnstructuredList{}
 		l.SetAPIVersion(crd.Spec.Group + "/" + storage)
 		l.SetKind(crd.Spec.Names.ListKind)
 		err := c.List(ctx, l, client.Limit(migratePageSize), client.Continue(cont))
 		if kerrors.IsResourceExpired(err) {
-			// The continue token is too old to use, so we start again.
-			// Rewriting an object that's already at the storage
-			// version changes nothing.
+			// The continue token is older than the list snapshot the
+			// API server keeps. It returns a token that continues
+			// from the same place in a newer snapshot. That's fine
+			// for migrating, because the API server stores an object
+			// written since at the storage version. Without one we
+			// start again. Rewriting an object that's already at the
+			// storage version changes nothing.
 			cont = ""
-			continue
+			if s := kerrors.APIStatus(nil); errors.As(err, &s) {
+				cont = s.Status().Continue
+			}
+			err = c.List(ctx, l, client.Limit(migratePageSize), client.Continue(cont))
 		}
 		if err != nil {
 			return cont, false, errors.Wrapf(err, "cannot list %s to migrate them", name)
