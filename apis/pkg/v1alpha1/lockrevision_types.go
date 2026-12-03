@@ -326,12 +326,14 @@ const (
 	SchemaAPIRemoved            SchemaChangeType = "APIRemoved"
 )
 
-// Breaking returns true if the schema change needs approval.
+// Breaking returns true if the schema change needs approval. Changing the
+// storage version is breaking because contracting the schema rewrites every
+// object the API stores at the new version, which can't be undone.
 func (t SchemaChangeType) Breaking() bool {
 	switch t {
-	case SchemaFieldRemoved, SchemaFieldTypeChanged, SchemaVersionRemoved:
+	case SchemaFieldRemoved, SchemaFieldTypeChanged, SchemaVersionRemoved, SchemaStorageVersionChanged:
 		return true
-	case SchemaFieldAdded, SchemaValidationChanged, SchemaVersionAdded, SchemaStorageVersionChanged, SchemaAPIAdded, SchemaAPIRemoved:
+	case SchemaFieldAdded, SchemaValidationChanged, SchemaVersionAdded, SchemaAPIAdded, SchemaAPIRemoved:
 		return false
 	}
 	return false
