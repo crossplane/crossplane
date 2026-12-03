@@ -229,7 +229,7 @@ func removeCondition(p v1.Package, t xpv2.ConditionType) {
 func externalRevisionRefs(cp *ControlPlane, fn *v1.Function) []corev1.LocalObjectReference {
 	var out []corev1.LocalObjectReference
 	for _, r := range cp.Revisions {
-		if RevisionKindOf(r) != plan.KindFunction || r.GetLabels()[v1.LabelParentPackage] != fn.GetName() || metav1.IsControlledBy(r, fn) {
+		if plan.KindOf(r) != plan.KindFunction || r.GetLabels()[v1.LabelParentPackage] != fn.GetName() || metav1.IsControlledBy(r, fn) {
 			continue
 		}
 		out = append(out, corev1.LocalObjectReference{Name: r.GetName()})

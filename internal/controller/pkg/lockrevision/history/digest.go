@@ -33,15 +33,7 @@ import (
 // of what a revision installs. Anyone who can update a revision can change
 // what it says.
 func Digest(lrs []v1alpha1.LockRevision, rev v1.PackageRevision) string {
-	var kind string
-	switch rev.(type) {
-	case *v1.ProviderRevision:
-		kind = v1.ProviderKind
-	case *v1.ConfigurationRevision:
-		kind = v1.ConfigurationKind
-	case *v1.FunctionRevision:
-		kind = v1.FunctionKind
-	}
+	kind := plan.KindOf(rev)
 	for _, lr := range lrs {
 		for _, p := range lr.Spec.Packages {
 			if p.Kind == kind && p.Revision == rev.GetName() {

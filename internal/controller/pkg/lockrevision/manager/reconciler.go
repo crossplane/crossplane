@@ -185,9 +185,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// installed takes it over. Planning treats it as a root from then on.
 	for _, p := range Release(cp) {
 		if err := r.client.Update(ctx, p, client.FieldOwner(FieldOwner)); err != nil {
-			return reconcile.Result{}, fail(p, reasonInstall, errors.Wrapf(err, "cannot make %s %s user-installed", KindOf(p), p.GetName()))
+			return reconcile.Result{}, fail(p, reasonInstall, errors.Wrapf(err, "cannot make %s %s user-installed", plan.KindOf(p), p.GetName()))
 		}
-		log.Debug("Package is user-installed now that its spec.package changed", "kind", KindOf(p), "name", p.GetName())
+		log.Debug("Package is user-installed now that its spec.package changed", "kind", plan.KindOf(p), "name", p.GetName())
 		r.record.Event(p, event.Normal(reasonInstall, "Package is user-installed now that its spec.package changed"))
 	}
 
@@ -247,7 +247,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 	for _, p := range missing {
 		if err := r.client.Create(ctx, p, client.FieldOwner(FieldOwner)); err != nil {
-			return reconcile.Result{}, fail(lock, reasonInstall, errors.Wrapf(err, "cannot create %s %s", KindOf(p), p.GetName()))
+			return reconcile.Result{}, fail(lock, reasonInstall, errors.Wrapf(err, "cannot create %s %s", plan.KindOf(p), p.GetName()))
 		}
 		cp.Packages = append(cp.Packages, p)
 	}
@@ -273,7 +273,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// active LockRevision installs.
 	for _, p := range Upgrade(cp) {
 		if err := r.client.Update(ctx, p, client.FieldOwner(FieldOwner)); err != nil {
-			return reconcile.Result{}, fail(p, reasonInstall, errors.Wrapf(err, "cannot update %s %s", KindOf(p), p.GetName()))
+			return reconcile.Result{}, fail(p, reasonInstall, errors.Wrapf(err, "cannot update %s %s", plan.KindOf(p), p.GetName()))
 		}
 	}
 
@@ -284,7 +284,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			continue
 		}
 		if err := r.client.Status().Update(ctx, p, client.FieldOwner(FieldOwner)); resource.IgnoreNotFound(err) != nil {
-			return reconcile.Result{}, fail(p, reasonStatus, errors.Wrapf(err, "cannot update the status of %s %s", KindOf(p), p.GetName()))
+			return reconcile.Result{}, fail(p, reasonStatus, errors.Wrapf(err, "cannot update the status of %s %s", plan.KindOf(p), p.GetName()))
 		}
 	}
 

@@ -25,6 +25,7 @@ import (
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
 
 // Retained is how many LockRevisions the package manager keeps, not counting
@@ -71,7 +72,7 @@ func Garbage(cp *ControlPlane, holding map[string]bool) ([]v1alpha1.LockRevision
 		}
 		var inactive []v1.PackageRevision
 		for _, rev := range cp.RevisionsOf(p) {
-			if locked[KindOf(p)+"/"+rev.GetName()] || rev.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
+			if locked[plan.KindOf(p)+"/"+rev.GetName()] || rev.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
 				continue
 			}
 			inactive = append(inactive, rev)

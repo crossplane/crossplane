@@ -438,7 +438,7 @@ func (a *Adopter) running(ctx context.Context, cp *manager.ControlPlane) ([]Runn
 			return nil, err
 		}
 		out = append(out, Running{
-			Kind:     manager.KindOf(p),
+			Kind:     plan.KindOf(p),
 			Name:     p.GetName(),
 			Ref:      rev.GetPackageRevisionSpec().Package,
 			Digest:   rev.GetAnnotations()[v1alpha1.AnnotationDigest],
@@ -487,7 +487,7 @@ func (a *Adopter) markInstalled(ctx context.Context, p v1.Package) error {
 	patch := client.MergeFrom(p.DeepCopyObject().(client.Object)) //nolint:forcetypeassert // A package is always a client.Object.
 	meta.AddLabels(p, map[string]string{v1alpha1.LabelInstalledBy: string(v1alpha1.InstalledByPackageManager)})
 	meta.AddAnnotations(p, map[string]string{manager.AnnotationInstalledPackage: p.GetPackageSpec().Package})
-	return errors.Wrapf(a.client.Patch(ctx, p, patch, client.FieldOwner(manager.FieldOwner)), "cannot mark %s %s as installed by the package manager", manager.KindOf(p), p.GetName())
+	return errors.Wrapf(a.client.Patch(ctx, p, patch, client.FieldOwner(manager.FieldOwner)), "cannot mark %s %s as installed by the package manager", plan.KindOf(p), p.GetName())
 }
 
 // settingsOf returns the settings a package revision runs with.

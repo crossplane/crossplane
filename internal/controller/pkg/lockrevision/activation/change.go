@@ -176,10 +176,11 @@ func Stray(ctx context.Context, c client.Reader, p v1alpha1.LockedPackage) (v1.P
 	if err != nil {
 		return nil, err
 	}
-	l, err := listRevisions(p.Kind)
+	o, err := plan.NewObjects(p.Kind)
 	if err != nil {
 		return nil, err
 	}
+	l := o.RevisionList
 	if err := c.List(ctx, l, client.MatchingLabels{v1.LabelParentPackage: p.Name}); err != nil {
 		return nil, errors.Wrapf(err, "cannot list the revisions of %s %s", p.Kind, p.Name)
 	}
@@ -391,17 +392,11 @@ func GetPackage(ctx context.Context, c client.Reader, k plan.Key) (client.Object
 
 // GetRevision gets a package revision of the supplied kind of package.
 func GetRevision(ctx context.Context, c client.Reader, kind, name string) (v1.PackageRevision, error) {
-	var rev v1.PackageRevision
-	switch kind {
-	case plan.KindProvider:
-		rev = &v1.ProviderRevision{}
-	case plan.KindConfiguration:
-		rev = &v1.ConfigurationRevision{}
-	case plan.KindFunction:
-		rev = &v1.FunctionRevision{}
-	default:
-		return nil, errors.Errorf("unknown kind of package %q", kind)
+	o, err := plan.NewObjects(kind)
+	if err != nil {
+		return nil, err
 	}
+	rev := o.Revision
 	if err := c.Get(ctx, types.NamespacedName{Name: name}, rev); err != nil {
 		return nil, errors.Wrapf(err, "cannot get %s revision %s", kind, name)
 	}
@@ -409,18 +404,6 @@ func GetRevision(ctx context.Context, c client.Reader, kind, name string) (v1.Pa
 	// revision's kind, and a typed object from a cache has none.
 	rev.GetObjectKind().SetGroupVersionKind(v1.SchemeGroupVersion.WithKind(kind + "Revision"))
 	return rev, nil
-}
-
-func listRevisions(kind string) (v1.PackageRevisionList, error) {
-	switch kind {
-	case plan.KindProvider:
-		return &v1.ProviderRevisionList{}, nil
-	case plan.KindConfiguration:
-		return &v1.ConfigurationRevisionList{}, nil
-	case plan.KindFunction:
-		return &v1.FunctionRevisionList{}, nil
-	}
-	return nil, errors.Errorf("unknown kind of package %q", kind)
 }
 
 // ProgressTime returns when an activation last made progress. It returns the

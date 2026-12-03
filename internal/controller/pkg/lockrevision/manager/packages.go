@@ -74,7 +74,7 @@ func Observe(ctx context.Context, c client.Reader) (*ControlPlane, error) {
 // Package returns a package, or nil if it doesn't exist.
 func (cp *ControlPlane) Package(k plan.Key) v1.Package {
 	for _, p := range cp.Packages {
-		if KindOf(p) == k.Kind && p.GetName() == k.Name {
+		if plan.KindOf(p) == k.Kind && p.GetName() == k.Name {
 			return p
 		}
 	}
@@ -84,7 +84,7 @@ func (cp *ControlPlane) Package(k plan.Key) v1.Package {
 // Revision returns a package revision, or nil if it doesn't exist.
 func (cp *ControlPlane) Revision(kind, name string) v1.PackageRevision {
 	for _, r := range cp.Revisions {
-		if RevisionKindOf(r) == kind && r.GetName() == name {
+		if plan.KindOf(r) == kind && r.GetName() == name {
 			return r
 		}
 	}
@@ -95,42 +95,16 @@ func (cp *ControlPlane) Revision(kind, name string) v1.PackageRevision {
 func (cp *ControlPlane) RevisionsOf(p v1.Package) []v1.PackageRevision {
 	var out []v1.PackageRevision
 	for _, r := range cp.Revisions {
-		if RevisionKindOf(r) == KindOf(p) && metav1.IsControlledBy(r, p) {
+		if plan.KindOf(r) == plan.KindOf(p) && metav1.IsControlledBy(r, p) {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
-// KindOf returns the kind of a package.
-func KindOf(p v1.Package) string {
-	switch p.(type) {
-	case *v1.Provider:
-		return plan.KindProvider
-	case *v1.Configuration:
-		return plan.KindConfiguration
-	case *v1.Function:
-		return plan.KindFunction
-	}
-	return ""
-}
-
-// RevisionKindOf returns the kind of package a revision installs.
-func RevisionKindOf(r v1.PackageRevision) string {
-	switch r.(type) {
-	case *v1.ProviderRevision:
-		return plan.KindProvider
-	case *v1.ConfigurationRevision:
-		return plan.KindConfiguration
-	case *v1.FunctionRevision:
-		return plan.KindFunction
-	}
-	return ""
-}
-
 // KeyOf returns the key of a package.
 func KeyOf(p v1.Package) plan.Key {
-	return plan.Key{Kind: KindOf(p), Name: p.GetName()}
+	return plan.Key{Kind: plan.KindOf(p), Name: p.GetName()}
 }
 
 // InstalledBy returns who installed a package.
@@ -173,7 +147,7 @@ func Plannable(pkgs []v1.Package) []plan.Package {
 			continue
 		}
 		out = append(out, plan.Package{
-			Kind:                   KindOf(p),
+			Kind:                   plan.KindOf(p),
 			Name:                   p.GetName(),
 			Ref:                    spec.Package,
 			InstalledBy:            InstalledBy(p),
@@ -197,17 +171,11 @@ func Edited(p v1.Package) bool {
 // LockRevision locks it. A package that replaces another has the settings of
 // the package it replaces, which planning recorded.
 func NewPackage(l v1alpha1.LockedPackage) (v1.Package, error) {
-	var p v1.Package
-	switch l.Kind {
-	case plan.KindProvider:
-		p = &v1.Provider{}
-	case plan.KindConfiguration:
-		p = &v1.Configuration{}
-	case plan.KindFunction:
-		p = &v1.Function{}
-	default:
-		return nil, errors.Errorf("unknown kind of package %q", l.Kind)
+	o, err := plan.NewObjects(l.Kind)
+	if err != nil {
+		return nil, err
 	}
+	p := o.Package
 	ref := plan.Ref(l.Source, l.Version)
 	p.SetName(l.Name)
 	p.SetLabels(map[string]string{v1alpha1.LabelInstalledBy: string(v1alpha1.InstalledByPackageManager)})
@@ -230,21 +198,15 @@ func NewPackage(l v1alpha1.LockedPackage) (v1.Package, error) {
 // the settings the LockRevision records, which its name hashes, whatever its
 // package's spec says now. It's inactive until activation activates it.
 func NewRevision(p v1.Package, l v1alpha1.LockedPackage, n int64) (v1.PackageRevision, error) {
-	var rev v1.PackageRevision
-	switch l.Kind {
-	case plan.KindProvider:
-		rev = &v1.ProviderRevision{}
-	case plan.KindConfiguration:
-		rev = &v1.ConfigurationRevision{}
-	case plan.KindFunction:
-		rev = &v1.FunctionRevision{}
-	default:
-		return nil, errors.Errorf("unknown kind of package %q", l.Kind)
+	o, err := plan.NewObjects(l.Kind)
+	if err != nil {
+		return nil, err
 	}
+	rev := o.Revision
 	rev.SetName(l.Revision)
 	rev.SetLabels(map[string]string{v1.LabelParentPackage: p.GetName()})
 	rev.SetAnnotations(map[string]string{v1alpha1.AnnotationDigest: l.Digest})
-	ref := meta.AsController(meta.TypedReferenceTo(p, v1.SchemeGroupVersion.WithKind(KindOf(p))))
+	ref := meta.AsController(meta.TypedReferenceTo(p, v1.SchemeGroupVersion.WithKind(plan.KindOf(p))))
 	ref.BlockOwnerDeletion = new(true)
 	rev.SetOwnerReferences([]metav1.OwnerReference{ref})
 
@@ -356,7 +318,7 @@ func MissingRevisions(cp *ControlPlane) ([]v1.PackageRevision, error) {
 func nextRevision(cp *ControlPlane, p v1.Package) int64 {
 	var n int64
 	for _, r := range cp.Revisions {
-		if RevisionKindOf(r) == KindOf(p) && r.GetLabels()[v1.LabelParentPackage] == p.GetName() {
+		if plan.KindOf(r) == plan.KindOf(p) && r.GetLabels()[v1.LabelParentPackage] == p.GetName() {
 			n = max(n, r.GetPackageRevisionSpec().Revision)
 		}
 	}
@@ -393,7 +355,7 @@ func Upgrade(cp *ControlPlane) []v1.Package {
 		out = append(out, p)
 	}
 	slices.SortFunc(out, func(a, b v1.Package) int {
-		return cmp.Or(cmp.Compare(KindOf(a), KindOf(b)), cmp.Compare(a.GetName(), b.GetName()))
+		return cmp.Or(cmp.Compare(plan.KindOf(a), plan.KindOf(b)), cmp.Compare(a.GetName(), b.GetName()))
 	})
 	return out
 }
