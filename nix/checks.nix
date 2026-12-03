@@ -28,7 +28,14 @@ in
       inherit version;
       src = self;
 
-      env.CGO_ENABLED = "0";
+      env = {
+        CGO_ENABLED = "0";
+      }
+      // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        # Unit tests that use envtest start kube-apiserver, which nixpkgs only
+        # builds for Linux. They skip without it.
+        KUBEBUILDER_ASSETS = "${envtest}";
+      };
 
       dontBuild = true;
 

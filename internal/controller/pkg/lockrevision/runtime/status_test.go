@@ -40,7 +40,7 @@ import (
 // writes, and that applying status built from a stale read conflicts rather
 // than removing what the controller wrote since. It runs only where
 // KUBEBUILDER_ASSETS points at an API server, as it does in the development
-// shell.
+// shell and in nix flake check on Linux.
 func TestApplyStatusAPIServer(t *testing.T) {
 	assets := os.Getenv("KUBEBUILDER_ASSETS")
 	if assets == "" {
@@ -51,6 +51,9 @@ func TestApplyStatusAPIServer(t *testing.T) {
 		CRDDirectoryPaths:     []string{"../../../../../cluster/crds/pkg.crossplane.io_providerrevisions.yaml"},
 		ErrorIfCRDPathMissing: true,
 	}
+	// Without an advertise address the API server derives one from the
+	// default route, which the Nix build sandbox doesn't have.
+	env.ControlPlane.GetAPIServer().Configure().Set("advertise-address", "127.0.0.1")
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)

@@ -25,14 +25,16 @@
         inheritPath = false;
         text = ''
           export CGO_ENABLED=0
-          go test -covermode=count github.com/crossplane/crossplane/apis/v2/... "$@"
-          go test -covermode=count ./cmd/... ./internal/... "$@"
 
-          # The scenarios start kube-apiserver, which nixpkgs only builds for
-          # Linux. They skip without it.
+          # The scenarios, and unit tests that use envtest, start
+          # kube-apiserver, which nixpkgs only builds for Linux. They skip
+          # without it.
           ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "export KUBEBUILDER_ASSETS=${
             import ./envtest.nix { inherit pkgs; }
           }"}
+
+          go test -covermode=count github.com/crossplane/crossplane/apis/v2/... "$@"
+          go test -covermode=count ./cmd/... ./internal/... "$@"
           go test -timeout 60m ./test/packagemanager/... "$@"
         '';
       }
