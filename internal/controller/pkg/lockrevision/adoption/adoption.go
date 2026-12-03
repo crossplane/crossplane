@@ -265,7 +265,7 @@ func (d *PodDigester) RuntimeDigest(ctx context.Context, rev v1.PackageRevision)
 				continue
 			}
 			if s, v, err := plan.ParseRef(c.Image); err != nil || s != src || v != ver {
-				return "", nil
+				return "", nil //nolint:nilerr // An image we can't parse doesn't say which digest runs.
 			}
 		}
 		for _, cs := range p.Status.ContainerStatuses {

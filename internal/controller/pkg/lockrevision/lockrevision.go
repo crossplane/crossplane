@@ -196,31 +196,37 @@ func Relinquish(ctx context.Context, c client.Client) error {
 		if !end {
 			continue
 		}
-		if err := c.Delete(ctx, lr); resource.IgnoreNotFound(err) != nil {
-			errs = append(errs, errors.Wrapf(err, "cannot delete LockRevision %s", lr.GetName()))
-			continue
-		}
-		if !history.IsActivating(lr) {
-			continue
-		}
-
-		// Another finalizer may keep a LockRevision we delete. If
-		// LockRevisions were turned on again before it was gone, adoption
-		// would wait for it to finish activating, and activation would
-		// abort it or roll it forward, starting runtimes beside the ones
-		// the other package manager runs. So we mark it failed. We do so
-		// after deleting it, because a failed LockRevision that isn't
-		// deleted holds back the changes it made.
-		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			if err := c.Get(ctx, types.NamespacedName{Name: lr.GetName()}, lr); err != nil {
-				return err
-			}
-			lr.SetConditions(v1alpha1.Failed().WithMessage("Ended because LockRevisions were turned off"))
-			return c.Status().Update(ctx, lr)
-		})
-		if resource.IgnoreNotFound(err) != nil {
+		if err := EndActivation(ctx, c, lr); err != nil {
 			errs = append(errs, errors.Wrapf(err, "cannot end LockRevision %s", lr.GetName()))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// EndActivation ends a LockRevision that's activating or hasn't started. It
+// deletes the LockRevision, and marks it failed if it was activating.
+//
+// TODO(negz): Delete with the old package manager.
+func EndActivation(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision) error {
+	if err := c.Delete(ctx, lr); resource.IgnoreNotFound(err) != nil {
+		return errors.Wrap(err, "cannot delete LockRevision")
+	}
+	if !history.IsActivating(lr) {
+		return nil
+	}
+
+	// Another finalizer may keep a LockRevision we delete. If LockRevisions
+	// were turned on again before it was gone, adoption would wait for it to
+	// finish activating, and activation would abort it or roll it forward,
+	// starting runtimes beside the ones the other package manager runs. So
+	// we mark it failed. We do so after deleting it, because a failed
+	// LockRevision that isn't deleted holds back the changes it made.
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := c.Get(ctx, types.NamespacedName{Name: lr.GetName()}, lr); err != nil {
+			return err
+		}
+		lr.SetConditions(v1alpha1.Failed().WithMessage("Ended because LockRevisions were turned off"))
+		return c.Status().Update(ctx, lr)
+	})
+	return errors.Wrap(resource.IgnoreNotFound(err), "cannot mark LockRevision failed")
 }

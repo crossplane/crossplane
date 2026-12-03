@@ -132,6 +132,12 @@ func Reinstall(ctx context.Context, c client.Client, rd client.Reader, a Applier
 	if waiting, err := busy(); err != nil || len(waiting) > 0 {
 		return waiting, err
 	}
+	return StartRuntimes(ctx, c, cs, o)
+}
+
+// StartRuntimes starts the runtimes of packages that run nothing, by activating
+// their revisions. It returns what it waits for.
+func StartRuntimes(ctx context.Context, c client.Client, cs []Change, o Options) ([]string, error) {
 	var waiting []string
 	for _, ch := range cs {
 		if !ch.HasRuntime() {
@@ -155,6 +161,7 @@ func Reinstall(ctx context.Context, c client.Client, rd client.Reader, a Applier
 	}
 	return waiting, nil
 }
+
 // Busy returns what the supplied active LockRevision waits for before it
 // installs packages again, or an empty string if it needn't wait. It waits
 // until nothing else activates, contracts schemas, or is next to activate,
