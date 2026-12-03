@@ -922,6 +922,31 @@ existing controllers will change the packages those LockRevisions were planned
 against. Turning the flag on again adopts what they ran. A user who approved a
 LockRevision that hadn't started approves its replacement again.
 
+### Known Limitations
+
+The package manager this design describes doesn't yet handle these:
+
+* The `crossplane` CLI finds a package's dependencies in the Lock by exact
+  registry and repository. It doesn't find a dependency matched by API, or one
+  installed from another registry.
+* Planning keeps its hold backoff and the digests followed tags resolve to in
+  memory. A restarted Crossplane retries held back changes at once, and
+  resolves followed tags again.
+* A `Degraded` LockRevision keeps the fields, versions, and objects its changes
+  removed. A package that never changes again keeps them.
+* A healthy runtime keeps reporting healthy through errors reconciling it,
+  with only a warning event. If someone deletes its Deployment and the
+  controller can't create it again, it and its package report healthy with
+  nothing running.
+* With `--package-runtime=External`, old and new runtimes can run at once.
+* Adoption pins a configuration, or a runtime whose pods don't say which digest
+  they run, to the digest its tag resolves to, which may not be what installed
+  its schemas. Planning compares the next upgrade's schemas with that digest's
+  rather than the live ones, so it may miss a breaking change.
+* A package the package manager creates for a LockRevision that never
+  activates, such as one awaiting approval that a newer plan replaces, stays
+  until a dependency takes it over or a user deletes it.
+
 ## Future Improvements
 
 The package manager could resolve dependencies when someone builds a package
