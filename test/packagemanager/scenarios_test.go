@@ -22,6 +22,7 @@ import (
 	"flag"
 	"maps"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -47,8 +48,7 @@ func TestScenarios(t *testing.T) {
 	// Scenarios that set an activation deadline or readiness window wait on
 	// timers, and take longest. They start first, so the run doesn't end
 	// waiting on one that started late. Go starts parallel subtests in no
-	// particular order, so workers take scenarios from a queue instead, as
-	// many at once as -parallel allows.
+	// particular order, so workers take scenarios from a queue instead.
 	untimed := func(name string) int {
 		if sc := scenarios[name]; sc.ActivationDeadline != 0 || sc.ReadyFor != 0 {
 			return 0
@@ -69,8 +69,17 @@ func TestScenarios(t *testing.T) {
 	}
 	close(queue)
 
+	// Scenarios spend most of their time waiting for the control plane to
+	// settle, so by default two run per CPU.
+	workers := 2 * runtime.GOMAXPROCS(0)
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "test.parallel" {
+			workers = f.Value.(flag.Getter).Get().(int)
+		}
+	})
+
 	wg := sync.WaitGroup{}
-	for range flag.Lookup("test.parallel").Value.(flag.Getter).Get().(int) {
+	for range workers {
 		wg.Go(func() {
 			for r := range queue {
 				t.Run(r.name+"/"+r.set.Name, func(t *testing.T) {
