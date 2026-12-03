@@ -508,15 +508,17 @@ type runtimes struct {
 	// stopping is when each inactive revision's runtime stops.
 	stopping map[string]time.Time
 
-	// running are the revisions whose runtimes run.
+	// running are the revisions whose runtimes run, and uids the UID of the
+	// revision each runs for.
 	running map[string]bool
+	uids    map[string]types.UID
 
 	starts   map[string]int
 	overlaps map[string]bool
 }
 
 func newRuntimes(rollouts map[string]Rollout) *runtimes {
-	return &runtimes{rollouts: rollouts, stopping: map[string]time.Time{}, running: map[string]bool{}, starts: map[string]int{}, overlaps: map[string]bool{}}
+	return &runtimes{rollouts: rollouts, stopping: map[string]time.Time{}, running: map[string]bool{}, uids: map[string]types.UID{}, starts: map[string]int{}, overlaps: map[string]bool{}}
 }
 
 // observe the runtimes that run when the world starts. Each has started once.
@@ -525,6 +527,7 @@ func (rt *runtimes) observe(t *testing.T, c client.Client) {
 	for _, rev := range revisions(t, c) {
 		if _, ok := rev.(v1.PackageRevisionWithRuntime); ok && rev.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
 			rt.running[rev.GetName()] = true
+			rt.uids[rev.GetName()] = rev.GetUID()
 			rt.starts[rev.GetName()] = 1
 		}
 	}
@@ -536,10 +539,12 @@ func (rt *runtimes) step(t *testing.T, c client.Client, now time.Time) {
 	ctx := context.Background()
 	revs := revisions(t, c)
 
-	// Deleting a revision deletes its runtime.
+	// Deleting a revision deletes its runtime, even if someone creates the
+	// revision again.
 	for name := range rt.running {
-		if !slices.ContainsFunc(revs, func(r v1.PackageRevision) bool { return r.GetName() == name }) {
+		if !slices.ContainsFunc(revs, func(r v1.PackageRevision) bool { return r.GetName() == name && r.GetUID() == rt.uids[name] }) {
 			delete(rt.running, name)
+			delete(rt.stopping, name)
 		}
 	}
 
@@ -556,6 +561,7 @@ func (rt *runtimes) step(t *testing.T, c client.Client, now time.Time) {
 			delete(rt.stopping, name)
 			if !rt.running[name] {
 				rt.running[name] = true
+				rt.uids[name] = rev.GetUID()
 				rt.starts[name]++
 			}
 			want = v1.RuntimeHealthy()

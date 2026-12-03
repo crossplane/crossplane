@@ -18,6 +18,7 @@ package activation
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -66,11 +67,6 @@ func TestActivation(t *testing.T) {
 
 		// until is how long the test runs.
 		until time.Duration
-
-		// offset is how long after t0 the test starts. Status records times
-		// to the second, so an offset of part of a second shows what a
-		// status round trip loses.
-		offset time.Duration
 	}
 	type want struct {
 		world world
@@ -934,14 +930,7 @@ func TestActivation(t *testing.T) {
 				rollouts: map[string]Rollout{"provider-a-2": {Crashloops: true}},
 				at: map[time.Duration]func(*testing.T, client.Client, *fakeApplier){70 * time.Second: func(t *testing.T, c client.Client, _ *fakeApplier) {
 					t.Helper()
-					rev := &v1.ProviderRevision{}
-					rev.SetName(providerB2.Revision)
-					if err := c.Delete(context.Background(), rev); err != nil {
-						t.Fatalf("cannot delete revision: %v", err)
-					}
-					if err := c.Create(context.Background(), revision(providerB2, v1.PackageRevisionInactive)); err != nil {
-						t.Fatalf("cannot create revision: %v", err)
-					}
+					recreate(t, c, providerB2)
 				}},
 				until: 3 * time.Minute,
 			},
@@ -978,14 +967,7 @@ func TestActivation(t *testing.T) {
 				},
 				at: map[time.Duration]func(*testing.T, client.Client, *fakeApplier){70 * time.Second: func(t *testing.T, c client.Client, _ *fakeApplier) {
 					t.Helper()
-					rev := &v1.ProviderRevision{}
-					rev.SetName(providerB2.Revision)
-					if err := c.Delete(context.Background(), rev); err != nil {
-						t.Fatalf("cannot delete revision: %v", err)
-					}
-					if err := c.Create(context.Background(), revision(providerB2, v1.PackageRevisionInactive)); err != nil {
-						t.Fatalf("cannot create revision: %v", err)
-					}
+					recreate(t, c, providerB2)
 					broken[providerB2.Revision] = true
 				}},
 				until: 4 * time.Minute,
@@ -1026,7 +1008,6 @@ func TestActivation(t *testing.T) {
 				},
 				handoffs: 1,
 				until:    3 * time.Minute,
-				offset:   500 * time.Millisecond,
 			},
 			want: want{
 				world: world{
@@ -1422,59 +1403,63 @@ func TestActivation(t *testing.T) {
 		},
 	}
 
+	// Status records times to the second, so we run each case starting on a
+	// second and part way through one. Neither may change how it ends.
 	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			clear(broken)
-			deleted = nil
-			server := newServer(tc.args.objects...)
-			var c client.Client = server
-			if tc.args.cache != nil {
-				c = tc.args.cache(server)
-			}
-			rt := newRuntimes(tc.args.rollouts)
-			rt.external = tc.args.external
-			rt.observe(t, server)
-			a := newFakeApplier(server)
-			start := t0.Add(tc.args.offset)
-			clk := &clock{now: start}
-			opts := []ReconcilerOption{
-				WithAPIReader(server),
-				WithFetcher(fetcher(tc.args.packages)),
-				WithApplier(a),
-				WithImageConfigStore(imageConfigs()),
-				WithNamespace(ns),
-				WithDeadline(deadline),
-				WithReadyFor(readyFor),
-				WithClock(clk.Now),
-			}
-			if tc.args.handoffs > 0 {
-				opts = append(opts, WithMaxConcurrentHandoffs(tc.args.handoffs))
-			}
-			if tc.args.external {
-				opts = append(opts, WithExternalRuntimes(plan.KindProvider, plan.KindFunction))
-			}
-			r := NewReconciler(c, opts...)
-
-			handingOver := 0
-			for ; !clk.now.After(start.Add(tc.args.until)); clk.now = clk.now.Add(tick) {
-				if fn := tc.args.at[clk.now.Sub(start)]; fn != nil {
-					fn(t, server, a)
+		for _, offset := range []time.Duration{0, 500 * time.Millisecond} {
+			t.Run(fmt.Sprintf("%s/StartsAt+%s", name, offset), func(t *testing.T) {
+				clear(broken)
+				deleted = nil
+				server := newServer(tc.args.objects...)
+				var c client.Client = server
+				if tc.args.cache != nil {
+					c = tc.args.cache(server)
 				}
-				m := mode(t, server)
-				if since := clk.now.Sub(start); since < tc.args.down[0] || since >= tc.args.down[1] {
-					_ = reconcileAll(t, r, c)
+				rt := newRuntimes(tc.args.rollouts)
+				rt.external = tc.args.external
+				rt.observe(t, server)
+				a := newFakeApplier(server)
+				start := t0.Add(offset)
+				clk := &clock{now: start}
+				opts := []ReconcilerOption{
+					WithAPIReader(server),
+					WithFetcher(fetcher(tc.args.packages)),
+					WithApplier(a),
+					WithImageConfigStore(imageConfigs()),
+					WithNamespace(ns),
+					WithDeadline(deadline),
+					WithReadyFor(readyFor),
+					WithClock(clk.Now),
 				}
-				rt.step(t, server, clk.now)
-				handingOver = max(handingOver, rt.handingOver(t, server, clk.now, m))
-			}
+				if tc.args.handoffs > 0 {
+					opts = append(opts, WithMaxConcurrentHandoffs(tc.args.handoffs))
+				}
+				if tc.args.external {
+					opts = append(opts, WithExternalRuntimes(plan.KindProvider, plan.KindFunction))
+				}
+				r := NewReconciler(c, opts...)
 
-			if diff := cmp.Diff(tc.want.world, observe(t, server, rt), cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("\n%s\nReconcile(...) until %s: -want world, +got world:\n%s", tc.reason, tc.args.until, diff)
-			}
-			if diff := cmp.Diff(tc.want.handingOver, handingOver); diff != "" {
-				t.Errorf("\n%s\nReconcile(...) until %s: -want most runtimes handed over at once, +got:\n%s", tc.reason, tc.args.until, diff)
-			}
-		})
+				handingOver := 0
+				for ; !clk.now.After(start.Add(tc.args.until)); clk.now = clk.now.Add(tick) {
+					if fn := tc.args.at[clk.now.Sub(start)]; fn != nil {
+						fn(t, server, a)
+					}
+					m := mode(t, server)
+					if since := clk.now.Sub(start); since < tc.args.down[0] || since >= tc.args.down[1] {
+						_ = reconcileAll(t, r, c)
+					}
+					rt.step(t, server, clk.now)
+					handingOver = max(handingOver, rt.handingOver(t, server, clk.now, m))
+				}
+
+				if diff := cmp.Diff(tc.want.world, observe(t, server, rt), cmpopts.EquateEmpty()); diff != "" {
+					t.Errorf("\n%s\nReconcile(...) until %s: -want world, +got world:\n%s", tc.reason, tc.args.until, diff)
+				}
+				if diff := cmp.Diff(tc.want.handingOver, handingOver); diff != "" {
+					t.Errorf("\n%s\nReconcile(...) until %s: -want most runtimes handed over at once, +got:\n%s", tc.reason, tc.args.until, diff)
+				}
+			})
+		}
 	}
 }
 
@@ -1554,4 +1539,19 @@ func (rt *runtimes) handingOver(t *testing.T, c client.Client, now time.Time, re
 		}
 	}
 	return n
+}
+
+// recreate deletes a locked package's revision and creates it again, inactive,
+// as the package manager would.
+func recreate(t *testing.T, c client.Client, p v1alpha1.LockedPackage) {
+	t.Helper()
+	old := revision(p, v1.PackageRevisionInactive)
+	if err := c.Delete(context.Background(), old); err != nil {
+		t.Fatalf("cannot delete revision %s: %v", p.Revision, err)
+	}
+	nu := revision(p, v1.PackageRevisionInactive)
+	nu.SetUID(old.GetUID() + "-again")
+	if err := c.Create(context.Background(), nu); err != nil {
+		t.Fatalf("cannot create revision %s: %v", p.Revision, err)
+	}
 }
