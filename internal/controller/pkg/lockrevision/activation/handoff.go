@@ -49,14 +49,20 @@ type HandOffOptions struct {
 	// MaxConcurrent is how many runtimes hand over at once.
 	MaxConcurrent int
 
+	// Deadline is how long a runtime that rolls forward waits for its old
+	// runtime to stop before it starts anyway, from when its hand-off
+	// started.
+	Deadline time.Duration
+
 	// RollForward hands each runtime over without waiting for it to become
 	// ready.
 	RollForward bool
 
-	// Expired is true if a LockRevision that rolls forward has waited for
-	// the deadline. It then starts each new runtime even if the old one
-	// hasn't stopped, so the activation ends.
-	Expired bool
+	// GiveUp hands every runtime left over at once, without waiting for
+	// anything, so the activation ends. A LockRevision that rolls forward
+	// gives up once handing over makes no progress for the deadline. A
+	// runtime that fails to hand over stays as it is.
+	GiveUp bool
 
 	// External is the kinds of package whose runtimes an external
 	// controller runs.
@@ -75,7 +81,8 @@ type HandOffOptions struct {
 // for. It hands at most MaxConcurrent runtimes over at once, starting each in
 // the order the LockRevision recorded them. It records when each hand-off
 // starts and finishes in the LockRevision's status, so the deadline bounds
-// each runtime from when its own hand-off starts.
+// each runtime from when its own hand-off starts. Starting or finishing a
+// hand-off is progress, which it records too, unless it gave up waiting.
 func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs []Change, o HandOffOptions) ([]string, error) {
 	changes := make(map[plan.Key]Change, len(cs))
 	for _, ch := range cs {
@@ -83,8 +90,13 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 	}
 	busy := 0
 	for _, ho := range lr.Status.HandOffs {
-		if ho.StartTime != nil && ho.FinishTime == nil {
+		if _, ok := changes[plan.Key{Kind: ho.Kind, Name: ho.Name}]; ok && ho.StartTime != nil && ho.FinishTime == nil {
 			busy++
+		}
+	}
+	progress := func(t *metav1.Time) {
+		if !o.GiveUp {
+			lr.Status.ProgressTime = t.DeepCopy()
 		}
 	}
 
@@ -96,28 +108,38 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 			continue
 		}
 		if ho.StartTime == nil {
-			if busy >= o.MaxConcurrent {
+			if busy >= o.MaxConcurrent && !o.GiveUp {
 				waiting = append(waiting, fmt.Sprintf("%s waits its turn to hand over", ch.Key()))
 				continue
 			}
 			// We record that a hand-off started before we take a
-			// step, so we never start or stop a runtime whose
-			// hand-off we haven't recorded. Aborting only stops what
-			// we recorded.
+			// step, so we never touch a runtime whose hand-off we
+			// haven't recorded. Slots are counted from the record,
+			// and aborting waits for the runtimes it records to
+			// stop. A LockRevision that gives up never aborts, and
+			// ignores slots, so it needn't wait.
 			ho.StartTime = &metav1.Time{Time: o.Now}
+			progress(ho.StartTime)
 			busy++
-			waiting = append(waiting, fmt.Sprintf("starting to hand %s over", ch.Key()))
-			continue
+			if !o.GiveUp {
+				waiting = append(waiting, fmt.Sprintf("starting to hand %s over", ch.Key()))
+				continue
+			}
 		}
+		ch.HandOff = *ho
 		finished, msg, err := HandOver(ctx, c, ch, o)
-		if err != nil {
+		switch {
+		case err != nil && o.GiveUp:
+			waiting = append(waiting, fmt.Sprintf("cannot hand %s over: %s", ch.Key(), err))
+			continue
+		case err != nil:
 			return nil, errors.Wrapf(err, "cannot hand %s over", ch.Key())
-		}
-		if !finished {
+		case !finished:
 			waiting = append(waiting, msg)
 			continue
 		}
 		ho.FinishTime = &metav1.Time{Time: o.Now}
+		progress(ho.FinishTime)
 		busy--
 	}
 	return waiting, nil
@@ -127,48 +149,19 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 // It returns true once the new runtime is ready, or, if rolling forward, once
 // it starts the new runtime. Otherwise it says what it waits for.
 //
-// A provider whose old and new revisions both have the SafeHandoff capability
-// starts its new runtime beside the old one, then stops the old one once the
-// new one has started. The new one takes over when the old one releases its
-// lease. Otherwise the old runtime stops before the new one starts, because two
-// providers writing at once could fight over external resources. A function's
-// new runtime starts beside the old one, which keeps serving until the
-// LockRevision commits.
-//
-// An external controller that runs runtimes knows nothing of LockRevisions. It
-// doesn't say when a runtime has stopped, or which generation of a revision
-// its health is about, so we trust what it says about health, and don't wait
-// for an old runtime to stop.
+// A function's new runtime starts beside the old one, which keeps serving until
+// the LockRevision commits. ReplaceProvider says how a provider's runtime hands
+// over.
 func HandOver(ctx context.Context, c client.Client, ch Change, o HandOffOptions) (bool, string, error) {
-	to, from := ch.Revision, ch.From
+	to := ch.Revision
 	external := o.External[ch.HandOff.Kind]
 	toActive := to.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive
 
-	// We can't tell whether a provider can hand off safely until the
-	// revision controller reads its package's capabilities.
-	if ch.HandOff.Kind == plan.KindProvider && from != nil && !toActive && to.GetCondition(v1.TypeRevisionHealthy).Status == corev1.ConditionUnknown {
-		return false, fmt.Sprintf("waiting for the revision controller to validate %s", to.GetName()), nil
-	}
-
-	if ch.HandOff.Kind == plan.KindProvider && from != nil {
-		safe, err := SafeHandoff(ctx, c, o.Config, from, to)
-		if err != nil {
-			return false, "", err
-		}
-		fromActive := from.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive
-		switch {
-		case safe && !toActive:
-			return false, fmt.Sprintf("starting %s", to.GetName()), SetDesiredState(ctx, c, to, v1.PackageRevisionActive)
-		case safe && !Started(to, external) && !o.RollForward:
-			return false, fmt.Sprintf("waiting for %s to start", to.GetName()), nil
-		case safe && fromActive:
-			if err := SetDesiredState(ctx, c, from, v1.PackageRevisionInactive); err != nil {
-				return false, "", err
-			}
-		case !safe && fromActive:
-			return false, fmt.Sprintf("stopping %s", from.GetName()), SetDesiredState(ctx, c, from, v1.PackageRevisionInactive)
-		case !safe && !toActive && !Stopped(from, external) && !o.Expired:
-			return false, fmt.Sprintf("waiting for %s to stop", from.GetName()), nil
+	if ch.HandOff.Kind == plan.KindProvider && ch.From != nil {
+		var waiting string
+		var err error
+		if toActive, waiting, err = ReplaceProvider(ctx, c, ch, o); err != nil || waiting != "" {
+			return false, waiting, err
 		}
 	}
 
@@ -179,8 +172,9 @@ func HandOver(ctx context.Context, c client.Client, ch Change, o HandOffOptions)
 	}
 
 	// Crossplane doesn't run the Services of a provider whose runtime an
-	// external controller runs.
-	if ch.HandOff.Kind == plan.KindProvider && !external {
+	// external controller runs. Giving up, we leave pointing Services to
+	// committing, which points them again.
+	if ch.HandOff.Kind == plan.KindProvider && !external && !o.GiveUp {
 		found, err := PointProviderServices(ctx, c, o.Namespace, ch.HandOff.Name, to.GetName())
 		if err != nil {
 			return false, "", err
@@ -194,6 +188,72 @@ func HandOver(ctx context.Context, c client.Client, ch Change, o HandOffOptions)
 		return true, "", nil
 	}
 	return false, fmt.Sprintf("waiting for %s to be ready: %s", to.GetName(), to.GetCondition(v1.TypeRuntimeHealthy).Message), nil
+}
+
+// ReplaceProvider takes a step to replace a provider's old runtime with its new
+// one. It returns whether the new revision is active, and what it waits for
+// before it may activate it, if anything.
+//
+// A provider whose old and new revisions both have the SafeHandoff capability
+// starts its new runtime beside the old one, then stops the old one once the
+// new one has started. The new one takes over when the old one releases its
+// lease. Otherwise the old runtime stops before the new one starts, because two
+// providers writing at once could fight over external resources.
+//
+// An external controller that runs runtimes knows nothing of LockRevisions. It
+// doesn't say when a runtime has stopped, or which generation of a revision
+// its health is about, so we don't wait for an old runtime to stop.
+//
+// Rolling forward, we start a new runtime even if the old one hasn't stopped
+// once the deadline has passed since its hand-off started, so the activation
+// ends. Giving up, we wait for nothing.
+func ReplaceProvider(ctx context.Context, c client.Client, ch Change, o HandOffOptions) (bool, string, error) {
+	to, from := ch.Revision, ch.From
+	external := o.External[ch.HandOff.Kind]
+	toActive := to.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive
+	impatient := o.GiveUp || o.RollForward && ch.HandOff.StartTime != nil && o.Now.After(ch.HandOff.StartTime.Add(o.Deadline))
+
+	// We can't tell whether a provider can hand off safely until the
+	// revision controller reads its package's capabilities. Giving up, we
+	// hand it off as if it can't.
+	safe := false
+	switch {
+	case toActive || to.GetCondition(v1.TypeRevisionHealthy).Status != corev1.ConditionUnknown:
+		var err error
+		if safe, err = SafeHandoff(ctx, c, o.Config, from, to); err != nil && !o.GiveUp {
+			return toActive, "", err
+		}
+	case !o.GiveUp:
+		return toActive, fmt.Sprintf("waiting for the revision controller to validate %s", to.GetName()), nil
+	}
+
+	// Once we don't wait for the old runtime to stop we start the new one
+	// first, so if we can't, the old one keeps running.
+	if (safe || impatient) && !toActive {
+		if err := SetDesiredState(ctx, c, to, v1.PackageRevisionActive); err != nil {
+			return toActive, "", err
+		}
+		if !o.RollForward {
+			return true, fmt.Sprintf("starting %s", to.GetName()), nil
+		}
+		toActive = true
+	}
+	if safe && !o.RollForward && !Started(to, external) {
+		return toActive, fmt.Sprintf("waiting for %s to start", to.GetName()), nil
+	}
+	if from.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
+		if err := SetDesiredState(ctx, c, from, v1.PackageRevisionInactive); err != nil {
+			return toActive, "", err
+		}
+		if !safe && !impatient {
+			return toActive, fmt.Sprintf("stopping %s", from.GetName()), nil
+		}
+		return toActive, "", nil
+	}
+	if !safe && !toActive && !impatient && !Stopped(from, external) {
+		return toActive, fmt.Sprintf("waiting for %s to stop", from.GetName()), nil
+	}
+	return toActive, "", nil
 }
 
 // StopNew stops each changed package's new runtime, and returns the runtimes
@@ -250,13 +310,16 @@ func Restore(ctx context.Context, c client.Client, a Applier, cs []Change, names
 
 // PointServices points the Services of each provider a LockRevision locks at
 // the revision it locks. A provider someone deleted, or whose runtime an
-// external controller runs, has no Services to point.
+// external controller runs, has no Services to point. A provider whose runtime
+// the LockRevision didn't finish handing over may run only its old runtime,
+// so we leave its Services pointing there.
 func PointServices(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, namespace string, external map[string]bool) error {
 	if external[plan.KindProvider] {
 		return nil
 	}
+	unfinished := Unfinished(lr)
 	for _, p := range lr.Spec.Packages {
-		if p.Kind != plan.KindProvider {
+		if p.Kind != plan.KindProvider || unfinished[plan.KeyOf(p)] {
 			continue
 		}
 		if _, err := PointProviderServices(ctx, c, namespace, p.Name, p.Revision); err != nil {

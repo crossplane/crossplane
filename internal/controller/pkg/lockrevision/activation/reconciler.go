@@ -424,26 +424,35 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, fail(reasonActivate, errors.Wrap(err, "cannot load the packages the LockRevision changes"))
 	}
 	now := r.now()
-	expired := now.After(ProgressTime(lr).Add(r.deadline))
+
+	// expired returns true if the LockRevision has made no progress for the
+	// deadline. Each phase it moves to is progress, as is each runtime that
+	// starts or finishes handing over.
+	expired := func() bool { return now.After(ProgressTime(lr).Add(r.deadline)) }
+
+	// stop activating, recording why. Updating the LockRevision's status
+	// reconciles it again, to abort or roll forward.
+	stop := func(fs []v1alpha1.PackageFailure) error {
+		lr.Status.Failures = fs
+		lr.Status.ProgressTime = new(metav1.NewTime(now))
+		if lr.Status.OnFailure == v1alpha1.FailureActionRollForward {
+			lr.SetConditions(v1alpha1.RollingForward().WithMessage(Describe(fs)))
+			r.record.Event(lr, event.Warning(reasonRollForward, errors.Errorf("Rolling forward: %s", Describe(fs))))
+		} else {
+			lr.SetConditions(v1alpha1.Aborting().WithMessage(Describe(fs)))
+			r.record.Event(lr, event.Warning(reasonAbort, errors.Errorf("Aborting: %s", Describe(fs))))
+		}
+		return update()
+	}
 
 	// Decide whether to stop activating before we take another step, so we
 	// don't start a hand-off that aborting would undo at once. Deleting the
-	// LockRevision, or a package it changes, stops it. So does any wait
-	// that passes the deadline. Every error we hit while activating leaves
-	// the LockRevision activating, so the deadline bounds them too.
+	// LockRevision, or a package it changes, stops it, as does a runtime
+	// that isn't ready within the deadline. A step that makes no progress
+	// for the deadline stops it too, which we check once we've tried it.
 	if lr.GetCondition(v1alpha1.TypeActive).Reason == v1alpha1.ReasonActivating {
 		if fs := Failures(lr, cs, now, r.deadline, r.readyFor, r.external); len(fs) > 0 {
-			lr.Status.Failures = fs
-			lr.Status.ProgressTime = new(metav1.NewTime(now))
-			if lr.Status.OnFailure == v1alpha1.FailureActionRollForward {
-				lr.SetConditions(v1alpha1.RollingForward().WithMessage(Describe(fs)))
-				r.record.Event(lr, event.Warning(reasonRollForward, errors.Errorf("Rolling forward: %s", Describe(fs))))
-			} else {
-				lr.SetConditions(v1alpha1.Aborting().WithMessage(Describe(fs)))
-				r.record.Event(lr, event.Warning(reasonAbort, errors.Errorf("Aborting: %s", Describe(fs))))
-			}
-			// Updating the LockRevision's status reconciles it again.
-			return reconcile.Result{}, update()
+			return reconcile.Result{}, stop(fs)
 		}
 	}
 
@@ -457,14 +466,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// doesn't stop within the deadline won't stop us restoring the
 		// old one, or the activation would never end.
 		waiting, err := StopNew(ctx, r.client, cs, r.external)
-		if err != nil && !expired {
+		if err != nil && !expired() {
 			return reconcile.Result{}, fail(reasonAbort, errors.Wrap(err, "cannot stop new runtimes"))
 		}
-		if len(waiting) > 0 && !expired {
+		if len(waiting) > 0 && !expired() {
 			return waitFor(v1alpha1.Aborting().WithMessage(Describe(lr.Status.Failures) + ". Waiting for new runtimes to stop: " + strings.Join(waiting, "; ")))
 		}
 		if err := Restore(ctx, r.client, r.apply, cs, r.namespace, r.external); err != nil {
-			if !expired {
+			if !expired() {
 				return reconcile.Result{}, fail(reasonAbort, errors.Wrap(err, "cannot restore old runtimes"))
 			}
 			r.record.Event(lr, event.Warning(reasonAbort, errors.Wrap(err, "Gave up restoring old runtimes after the activation deadline")))
@@ -478,15 +487,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// Activate, or roll forward, in phases. Each phase waits for the one
-	// before it, and we take as many as we can in one reconcile. Rolling
+	// before it, and we take as many as we can in one reconcile. A phase
+	// that makes no progress for the deadline stops activating. Rolling
 	// forward doesn't wait for runtimes to become ready or packages to
-	// become healthy, and gives up on anything else that doesn't happen
-	// within the deadline, recording it as a failure.
+	// become healthy, and gives up on a phase that makes no progress for
+	// the deadline, recording it as a failure.
 	rollForward := lr.GetCondition(v1alpha1.TypeActive).Reason == v1alpha1.ReasonRollingForward
 	var pkgs map[plan.Key]*content.Package
 	for {
 		var waiting []string
 		var err error
+		contracts := false
 		switch lr.Status.Phase {
 		case v1alpha1.PhaseExpand:
 			// Expand each schema with the fields its new version adds,
@@ -513,16 +524,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			waiting, err = Stage(ctx, r.client, r.apply, cs, pkgs, schema.Expand, ExpandOwner, true)
 
 		case v1alpha1.PhaseHandOff:
+			// Rolling forward, we give up waiting once handing over
+			// makes no progress for the deadline, and hand every
+			// runtime left over at once, so the activation ends. We
+			// record what we were waiting for.
+			giveUp := rollForward && expired()
 			waiting, err = HandOff(ctx, r.client, lr, cs, HandOffOptions{
 				Now:           now,
 				ReadyFor:      r.readyFor,
+				Deadline:      r.deadline,
 				MaxConcurrent: r.handoffs,
 				RollForward:   rollForward,
-				Expired:       expired,
+				GiveUp:        giveUp,
 				External:      r.external,
 				Namespace:     r.namespace,
 				Config:        r.config,
 			})
+			if giveUp {
+				was := strings.TrimPrefix(lr.GetCondition(v1alpha1.TypeActive).Message, fmt.Sprintf("Phase %s: ", lr.Status.Phase))
+				waiting = append([]string{was}, waiting...)
+			}
 
 		case v1alpha1.PhasePromote:
 			// Promote each schema to its new version, keeping the
@@ -544,11 +565,40 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		case v1alpha1.PhaseCommit:
 			// Wait for every package the LockRevision changes to
-			// report it's healthy, unless we're rolling forward. A
-			// failing package it didn't change doesn't stop it.
+			// report it's healthy, then decide whether to contract
+			// schemas, before we change anything. A failing package
+			// it didn't change doesn't stop it. A LockRevision that
+			// rolls forward doesn't wait, and doesn't contract. Its
+			// runtimes may not be able to convert what's stored. The
+			// next LockRevision that changes those packages stages
+			// their schemas against the live ones, so it contracts
+			// what this one kept.
 			if !rollForward {
-				waiting = Unhealthy(cs)
+				if waiting = Unhealthy(cs); len(waiting) > 0 {
+					break
+				}
+				if pkgs == nil {
+					if pkgs, err = FetchPackages(ctx, r.fetch, cs); err != nil {
+						break
+					}
+				}
+				if contracts, err = Contracts(ctx, r.client, cs, pkgs); err != nil {
+					err = errors.Wrap(err, "cannot tell whether schemas need contracting")
+					break
+				}
 			}
+
+			// Stop the revisions the LockRevision handed over from,
+			// delete what they installed that the new revisions
+			// don't, and delete the packages it replaced. Then point
+			// each provider's Services at the revision that serves,
+			// even if the revision didn't change. Another package
+			// manager may have run since the previous LockRevision
+			// activated. We do both even if one fails.
+			err = errors.Join(
+				errors.Wrap(Retire(ctx, r.client, lr, cs, !rollForward), "cannot retire old revisions"),
+				errors.Wrap(PointServices(ctx, r.client, lr, r.namespace, r.external), "cannot point provider Services"),
+			)
 
 		case v1alpha1.PhaseContract, v1alpha1.PhaseDone:
 			// Only a LockRevision that committed contracts, or is done.
@@ -558,19 +608,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 
 		if err != nil || len(waiting) > 0 {
-			if !rollForward || !expired {
-				if err != nil {
-					return reconcile.Result{}, fail(reasonActivate, errors.Wrapf(err, "cannot activate phase %s", lr.Status.Phase))
-				}
-				return waitFor(lr.GetCondition(v1alpha1.TypeActive).WithMessage(fmt.Sprintf("Phase %s: %s", lr.Status.Phase, strings.Join(waiting, "; "))))
-			}
-
-			// We're rolling forward, and gave up waiting. We record
-			// what we gave up on, and carry on.
 			why := strings.Join(waiting, "; ")
 			if err != nil {
 				why = err.Error()
 			}
+			switch {
+			case !expired() && err != nil:
+				return reconcile.Result{}, fail(reasonActivate, errors.Wrapf(err, "cannot activate phase %s", lr.Status.Phase))
+			case !expired():
+				return waitFor(lr.GetCondition(v1alpha1.TypeActive).WithMessage(fmt.Sprintf("Phase %s: %s", lr.Status.Phase, why)))
+			case !rollForward:
+				return reconcile.Result{}, stop(Stalled(lr, cs, r.deadline, why))
+			}
+
+			// We're rolling forward, and gave up on the phase. We
+			// record what we gave up on, and carry on.
 			f := v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: fmt.Sprintf("gave up on phase %s after the activation deadline: %s", lr.Status.Phase, why)}
 			lr.Status.Failures = append(lr.Status.Failures, f)
 			r.record.Event(lr, event.Warning(reasonRollForward, errors.New(f.Message)))
@@ -579,7 +631,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		if lr.Status.Phase != v1alpha1.PhaseCommit {
 			lr.Status.Phase = NextPhase(lr.Status.Phase)
 			lr.Status.ProgressTime = new(metav1.NewTime(now))
-			expired = false
 			if lr.Status.Phase == v1alpha1.PhasePromote {
 				// Promoting a schema changes its validation, versions,
 				// and storage version, which an old runtime may not
@@ -592,44 +643,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			}
 			before = lr.Status.DeepCopy()
 			continue
-		}
-
-		// Commit. A LockRevision that rolled forward doesn't contract its
-		// schemas. Its runtimes may not be able to convert what's stored.
-		// The next LockRevision that changes those packages stages their
-		// schemas against the live ones, so it contracts what this one
-		// kept. We decide whether to contract before we change anything,
-		// so an error leaves the LockRevision committing.
-		contracts := false
-		if !rollForward {
-			if pkgs == nil {
-				if pkgs, err = FetchPackages(ctx, r.fetch, cs); err != nil {
-					return reconcile.Result{}, fail(reasonCommit, errors.Wrap(err, "cannot tell whether schemas need contracting"))
-				}
-			}
-			if contracts, err = Contracts(ctx, r.client, cs, pkgs); err != nil {
-				return reconcile.Result{}, fail(reasonCommit, errors.Wrap(err, "cannot tell whether schemas need contracting"))
-			}
-		}
-
-		// Stop the revisions the LockRevision handed over from, delete
-		// what they installed that the new revisions don't, and delete
-		// the packages it replaced.
-		if err := Retire(ctx, r.client, lr, cs, !rollForward); err != nil {
-			if !rollForward || !expired {
-				return reconcile.Result{}, fail(reasonCommit, errors.Wrap(err, "cannot retire old revisions"))
-			}
-			lr.Status.Failures = append(lr.Status.Failures, v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: "cannot retire old revisions: " + err.Error()})
-		}
-
-		// Point each provider's Services at the revision that serves,
-		// even if the revision didn't change. Another package manager
-		// may have run since the previous LockRevision activated.
-		if err := PointServices(ctx, r.client, lr, r.namespace, r.external); err != nil {
-			if !rollForward || !expired {
-				return reconcile.Result{}, fail(reasonCommit, errors.Wrap(err, "cannot point provider Services"))
-			}
-			lr.Status.Failures = append(lr.Status.Failures, v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: "cannot point provider Services: " + err.Error()})
 		}
 
 		cond := v1alpha1.Committed()

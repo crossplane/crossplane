@@ -253,14 +253,17 @@ func LoadChanges(ctx context.Context, c, confirm client.Reader, lr *v1alpha1.Loc
 	return out, nil
 }
 
-// Failures returns why an activating LockRevision must stop activating, as
-// the failures it records, or nil if it may carry on. It stops if:
+// Failures returns why an activating LockRevision must stop activating before
+// it takes another step, as the failures it records, or nil if it may carry
+// on. It stops if:
 //
 //   - someone deletes it, or a package a user installed that it changes;
-//   - a package it changes, or the revision it locks, doesn't exist;
+//   - a package it changes, or the revision it locks, doesn't exist; or
 //   - a runtime it hands over isn't ready within the deadline of starting to
-//     hand over, and still isn't; or
-//   - it has made no progress for the deadline otherwise.
+//     hand over, and still isn't.
+//
+// It also stops if a step makes no progress for the deadline. Stalled returns
+// those failures.
 func Failures(lr *v1alpha1.LockRevision, cs []Change, now time.Time, deadline, readyFor time.Duration, external map[string]bool) []v1alpha1.PackageFailure {
 	if meta.WasDeleted(lr) {
 		return []v1alpha1.PackageFailure{{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: "the LockRevision was deleted"}}
@@ -280,21 +283,25 @@ func Failures(lr *v1alpha1.LockRevision, cs []Change, now time.Time, deadline, r
 	// hand it over, however many hand over before it. A runtime that's
 	// ready now didn't fail, even if we didn't see it become ready in
 	// time, for example because Crossplane was down.
-	if lr.Status.Phase == v1alpha1.PhaseHandOff {
-		var out []v1alpha1.PackageFailure
-		for _, c := range cs {
-			ho := c.HandOff
-			if ho.StartTime == nil || ho.FinishTime != nil || !now.After(ho.StartTime.Add(deadline)) || Ready(c.Revision, now, readyFor, external[ho.Kind]) {
-				continue
-			}
-			out = append(out, v1alpha1.PackageFailure{Kind: ho.Kind, Name: ho.Name, Message: fmt.Sprintf("runtime wasn't ready within %s: %s", deadline, v1.PackageHealth(c.Revision).Message)})
-		}
-		return out
-	}
-
-	if !now.After(ProgressTime(lr).Add(deadline)) {
+	if lr.Status.Phase != v1alpha1.PhaseHandOff {
 		return nil
 	}
+	var out []v1alpha1.PackageFailure
+	for _, c := range cs {
+		ho := c.HandOff
+		if ho.StartTime == nil || ho.FinishTime != nil || !now.After(ho.StartTime.Add(deadline)) || Ready(c.Revision, now, readyFor, external[ho.Kind]) {
+			continue
+		}
+		out = append(out, v1alpha1.PackageFailure{Kind: ho.Kind, Name: ho.Name, Message: fmt.Sprintf("runtime wasn't ready within %s: %s", deadline, v1.PackageHealth(c.Revision).Message)})
+	}
+	return out
+}
+
+// Stalled returns why an activating LockRevision whose phase made no progress
+// for the deadline must stop activating, as the failures it records. It blames
+// each package it changes whose new revision is active but not healthy. If
+// there's none it blames itself, saying why the phase didn't progress.
+func Stalled(lr *v1alpha1.LockRevision, cs []Change, deadline time.Duration, why string) []v1alpha1.PackageFailure {
 	var out []v1alpha1.PackageFailure
 	for _, c := range cs {
 		if c.Revision.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
@@ -307,10 +314,7 @@ func Failures(lr *v1alpha1.LockRevision, cs []Change, now time.Time, deadline, r
 	if len(out) > 0 {
 		return out
 	}
-	msg := fmt.Sprintf("phase %s made no progress within %s", lr.Status.Phase, deadline)
-	if m := lr.GetCondition(v1alpha1.TypeActive).Message; m != "" {
-		msg += ": " + m
-	}
+	msg := fmt.Sprintf("phase %s made no progress within %s: %s", lr.Status.Phase, deadline, why)
 	return []v1alpha1.PackageFailure{{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: msg}}
 }
 

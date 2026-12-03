@@ -157,9 +157,14 @@ func Compose(ctx context.Context, c client.Client, a Applier, cs []Change, pkgs 
 // packages it replaced. If prune is true it also deletes the objects each old
 // revision installed that its new revision doesn't. CRDs, MRDs, and XRDs stay,
 // because an API only moves forward.
+//
+// A LockRevision that gave up rolling forward may not have handed every
+// runtime over. The old runtime may then be the only one its package runs, so
+// we leave it, and the package it replaced.
 func Retire(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs []Change, prune bool) error {
+	unfinished := Unfinished(lr)
 	for _, ch := range cs {
-		if ch.From == nil {
+		if ch.From == nil || unfinished[ch.Key()] {
 			continue
 		}
 		if err := SetDesiredState(ctx, c, ch.From, v1.PackageRevisionInactive); err != nil {
@@ -175,7 +180,7 @@ func Retire(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs 
 		}
 	}
 	for _, pc := range lr.Spec.Changes {
-		if pc.ReplacedBy == "" {
+		if pc.ReplacedBy == "" || unfinished[plan.Key{Kind: pc.Kind, Name: pc.ReplacedBy}] {
 			continue
 		}
 		p, err := GetPackage(ctx, c, plan.Key{Kind: pc.Kind, Name: pc.Name})
@@ -190,6 +195,18 @@ func Retire(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs 
 		}
 	}
 	return nil
+}
+
+// Unfinished returns the packages whose runtimes a LockRevision didn't finish
+// handing over.
+func Unfinished(lr *v1alpha1.LockRevision) map[plan.Key]bool {
+	out := map[plan.Key]bool{}
+	for _, ho := range lr.Status.HandOffs {
+		if ch := (Change{HandOff: ho}); ch.HasRuntime() && ho.FinishTime == nil {
+			out[ch.Key()] = true
+		}
+	}
+	return out
 }
 
 // Prune deletes the objects an old revision of the package of the supplied kind

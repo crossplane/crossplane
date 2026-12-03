@@ -108,6 +108,25 @@ func TestActivation(t *testing.T) {
 	abc := map[string]*content.Package{
 		ref(providerA2): pkg(), ref(providerB2): pkg(), ref(providerC2): pkg(),
 	}
+
+	// Providers a, b, c, and d upgrade from 1 to 2 together, in lock-2.
+	// Provider b has no Service if noServiceB is true.
+	upgradeABCD := func(noServiceB bool, ms ...lrModifier) []client.Object {
+		objs := []client.Object{
+			committed("lock-1", 1, providerA1, providerB1, providerC1, providerD1),
+			lockRevision("lock-2", 2, append([]lrModifier{withPackages(providerA2, providerB2, providerC2, providerD2), withBase("lock-1")}, ms...)...),
+		}
+		for _, p := range [][2]v1alpha1.LockedPackage{{providerA1, providerA2}, {providerB1, providerB2}, {providerC1, providerC2}, {providerD1, providerD2}} {
+			objs = append(objs, pkgObject(p[0]), revision(p[0], v1.PackageRevisionActive, healthy(t0.Add(-time.Hour))), revision(p[1], v1.PackageRevisionInactive))
+			if p[0].Name != "provider-b" || !noServiceB {
+				objs = append(objs, service(p[0].Name, p[0].Revision))
+			}
+		}
+		return objs
+	}
+	abcd := map[string]*content.Package{
+		ref(providerA2): pkg(), ref(providerB2): pkg(), ref(providerC2): pkg(), ref(providerD2): pkg(),
+	}
 	breaking := withChanges(v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-a", NeedsApproval: v1alpha1.ApprovalBreakingSchemaChange})
 
 	// flaky is a registry a case can stop serving packages from.
@@ -543,6 +562,163 @@ func TestActivation(t *testing.T) {
 					Controllers:   map[string]string{"CustomResourceDefinition/widgets.example.org": "provider-a-2"},
 					Fields:        map[string][]string{"widgets.example.org": {"a"}},
 					Versions:      map[string][]string{"widgets.example.org": {"v1"}},
+				},
+				handingOver: 1,
+			},
+		},
+		"RollForwardHandsOverEveryRuntime": {
+			reason: "Rolling forward hands each runtime over in turn, however long that takes in all. Each runtime that starts or finishes handing over is progress, so the deadline doesn't cut off the ones still waiting their turn.",
+			args: args{
+				objects:  upgradeABCD(false, breaking),
+				packages: abcd,
+				rollouts: map[string]Rollout{
+					"provider-a-2": {Crashloops: true},
+					"provider-a-1": {StopsAfter: 25 * time.Second},
+					"provider-b-1": {StopsAfter: 25 * time.Second},
+					"provider-c-1": {StopsAfter: 25 * time.Second},
+					"provider-d-1": {StopsAfter: 25 * time.Second},
+				},
+				handoffs: 1,
+				until:    4 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a"}, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive,
+						"provider-b-1": v1.PackageRevisionInactive, "provider-b-2": v1.PackageRevisionActive,
+						"provider-c-1": v1.PackageRevisionInactive, "provider-c-2": v1.PackageRevisionActive,
+						"provider-d-1": v1.PackageRevisionInactive, "provider-d-2": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-b": "provider-b-2", "provider-c": "provider-c-2", "provider-d": "provider-d-2"},
+				},
+				handingOver: 1,
+			},
+		},
+		"RollForwardStartsRuntimeWhoseOldOneWontStop": {
+			reason: "Rolling forward starts a new runtime without waiting for its old one to stop once the deadline has passed since its own hand-off started, while other runtimes keep handing over.",
+			args: args{
+				objects:  upgradeABCD(false, breaking),
+				packages: abcd,
+				rollouts: map[string]Rollout{
+					"provider-a-2": {Crashloops: true},
+					"provider-c-1": {StopsAfter: 3 * time.Minute},
+					"provider-d-1": {StopsAfter: 25 * time.Second},
+				},
+				handoffs: 2,
+				until:    4 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a"}, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive,
+						"provider-b-1": v1.PackageRevisionInactive, "provider-b-2": v1.PackageRevisionActive,
+						"provider-c-1": v1.PackageRevisionInactive, "provider-c-2": v1.PackageRevisionActive,
+						"provider-d-1": v1.PackageRevisionInactive, "provider-d-2": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-b": "provider-b-2", "provider-c": "provider-c-2", "provider-d": "provider-d-2"},
+					Overlaps:  []string{"provider-c"},
+				},
+				handingOver: 2,
+			},
+		},
+		"RollForwardGivesUpOnStuckHandOff": {
+			reason: "Rolling forward gives up once handing over makes no progress for the deadline, here because provider b's Service never appears. It then hands every runtime left over at once, starting each new runtime without waiting for the old one to stop, so every provider runs its new runtime.",
+			args: args{
+				objects:  upgradeABCD(true, breaking),
+				packages: abcd,
+				rollouts: map[string]Rollout{
+					"provider-a-2": {Crashloops: true},
+					"provider-c-1": {StopsAfter: 15 * time.Second},
+					"provider-d-1": {StopsAfter: 15 * time.Second},
+				},
+				handoffs: 1,
+				until:    4 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a", "LockRevision/lock-2"}, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive,
+						"provider-b-1": v1.PackageRevisionInactive, "provider-b-2": v1.PackageRevisionActive,
+						"provider-c-1": v1.PackageRevisionInactive, "provider-c-2": v1.PackageRevisionActive,
+						"provider-d-1": v1.PackageRevisionInactive, "provider-d-2": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-c": "provider-c-2", "provider-d": "provider-d-2"},
+					Overlaps:  []string{"provider-c", "provider-d"},
+				},
+				handingOver: 1,
+			},
+		},
+		"RollForwardLeavesRuntimeItCantStart": {
+			reason: "A runtime rolling forward can't hand over to stays as it was when activation gives up. Its old runtime keeps running and serving its Service, rather than leave the provider with no runtime.",
+			args: args{
+				objects:  upgradeABCD(true, breaking),
+				packages: abcd,
+				rollouts: map[string]Rollout{"provider-a-2": {Crashloops: true}},
+				cache: func(c client.WithWatch) client.Client {
+					return interceptor.NewClient(c, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						if obj.GetName() == providerC2.Revision {
+							return errBoom
+						}
+						return c.Patch(ctx, obj, patch, opts...)
+					}})
+				},
+				handoffs: 1,
+				until:    4 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a", "LockRevision/lock-2"}, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive,
+						"provider-b-1": v1.PackageRevisionInactive, "provider-b-2": v1.PackageRevisionActive,
+						"provider-c-1": v1.PackageRevisionActive, "provider-c-2": v1.PackageRevisionInactive,
+						"provider-d-1": v1.PackageRevisionInactive, "provider-d-2": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-c": "provider-c-1", "provider-d": "provider-d-2"},
+				},
+				handingOver: 1,
+			},
+		},
+		"WaitingForServiceAbortsAtDeadline": {
+			reason: "An activation that makes no progress for the deadline aborts, even once the new runtime is ready. Here the runtime controller never creates the provider's Service.",
+			args: args{
+				objects: []client.Object{
+					committed("lock-1", 1, providerA1),
+					lockRevision("lock-2", 2, withPackages(providerA2), withBase("lock-1")),
+					pkgObject(providerA1),
+					withRefs(revision(providerA1, v1.PackageRevisionActive, healthy(t0.Add(-time.Hour))), widgetsV1()),
+					revision(providerA2, v1.PackageRevisionInactive),
+					crdObject(owned(widgetsV1(), providerA1, providerA1)),
+				},
+				packages: map[string]*content.Package{ref(providerA2): pkg(widgetsV1())},
+				until:    3 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Committed", Phase: v1alpha1.PhaseDone, Finalizer: true},
+						"lock-2": {Active: "Failed", Phase: v1alpha1.PhaseHandOff, OnFailure: v1alpha1.FailureActionAbort, Failures: []string{"LockRevision/lock-2"}},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{"provider-a-1": v1.PackageRevisionActive, "provider-a-2": v1.PackageRevisionInactive},
+					Controllers:   map[string]string{"CustomResourceDefinition/widgets.example.org": "provider-a-1"},
+					Fields:        map[string][]string{"widgets.example.org": {"a"}},
+					Versions:      map[string][]string{"widgets.example.org": {"v1"}},
+					Starts:        map[string]int{"provider-a-1": 2},
 				},
 				handingOver: 1,
 			},
