@@ -594,9 +594,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			continue
 		}
 
-		// Commit. Stop the revisions the LockRevision handed over from,
-		// delete what they installed that the new revisions don't, and
-		// delete the packages it replaced.
+		// Commit. A LockRevision that rolled forward doesn't contract its
+		// schemas. Its runtimes may not be able to convert what's stored.
+		// The next LockRevision that changes those packages stages their
+		// schemas against the live ones, so it contracts what this one
+		// kept. We decide whether to contract before we change anything,
+		// so an error leaves the LockRevision committing.
+		contracts := false
+		if !rollForward {
+			if pkgs == nil {
+				if pkgs, err = FetchPackages(ctx, r.fetch, cs); err != nil {
+					return reconcile.Result{}, fail(reasonCommit, errors.Wrap(err, "cannot tell whether schemas need contracting"))
+				}
+			}
+			if contracts, err = Contracts(ctx, r.client, cs, pkgs); err != nil {
+				return reconcile.Result{}, fail(reasonCommit, errors.Wrap(err, "cannot tell whether schemas need contracting"))
+			}
+		}
+
+		// Stop the revisions the LockRevision handed over from, delete
+		// what they installed that the new revisions don't, and delete
+		// the packages it replaced.
 		if err := Retire(ctx, r.client, lr, cs, !rollForward); err != nil {
 			if !rollForward || !expired {
 				return reconcile.Result{}, fail(reasonCommit, errors.Wrap(err, "cannot retire old revisions"))
@@ -614,28 +632,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			lr.Status.Failures = append(lr.Status.Failures, v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: "cannot point provider Services: " + err.Error()})
 		}
 
-		// A LockRevision that rolled forward doesn't contract its
-		// schemas. Its runtimes may not be able to convert what's
-		// stored. The next LockRevision that changes those packages
-		// stages their schemas against the live ones, so it contracts
-		// what this one kept.
 		cond := v1alpha1.Committed()
-		lr.Status.Phase = v1alpha1.PhaseDone
 		if rollForward {
 			cond = v1alpha1.Degraded().WithMessage(Describe(lr.Status.Failures))
-		} else {
-			if pkgs == nil {
-				if pkgs, err = FetchPackages(ctx, r.fetch, cs); err != nil {
-					return reconcile.Result{}, fail(reasonCommit, errors.Wrap(err, "cannot tell whether schemas need contracting"))
-				}
-			}
-			contracts, err := Contracts(ctx, r.client, cs, pkgs)
-			if err != nil {
-				return reconcile.Result{}, fail(reasonCommit, errors.Wrap(err, "cannot tell whether schemas need contracting"))
-			}
-			if contracts {
-				lr.Status.Phase = v1alpha1.PhaseContract
-			}
+		}
+		lr.Status.Phase = v1alpha1.PhaseDone
+		if contracts {
+			lr.Status.Phase = v1alpha1.PhaseContract
 		}
 		lr.Status.ProgressTime = new(metav1.NewTime(now))
 		lr.SetConditions(cond)

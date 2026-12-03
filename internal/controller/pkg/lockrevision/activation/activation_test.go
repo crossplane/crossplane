@@ -110,6 +110,9 @@ func TestActivation(t *testing.T) {
 	}
 	breaking := withChanges(v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-a", NeedsApproval: v1alpha1.ApprovalBreakingSchemaChange})
 
+	// flaky is a registry a case can stop serving packages from.
+	flaky := map[string]*content.Package{ref(configC2): pkg()}
+
 	deleteLR := func(name string) func(t *testing.T, c client.Client, _ *fakeApplier) {
 		return func(t *testing.T, c client.Client, _ *fakeApplier) {
 			t.Helper()
@@ -615,6 +618,46 @@ func TestActivation(t *testing.T) {
 					},
 					DesiredStates: map[string]v1.PackageRevisionDesiredState{"config-c-1": v1.PackageRevisionInactive, "config-c-2": v1.PackageRevisionActive},
 					Controllers:   map[string]string{"Composition/comp-a": "config-c-2"},
+				},
+			},
+		},
+		"CommitSurvivesFetchError": {
+			reason: "An error while committing, here fetching the package to tell whether its schemas need contracting, leaves the LockRevision committing, so it commits once the error clears.",
+			args: args{
+				objects: []client.Object{
+					committed("lock-1", 1, configC1),
+					lockRevision("lock-2", 2, withPackages(configC2), withBase("lock-1")),
+					pkgObject(configC1),
+					revision(configC1, v1.PackageRevisionActive),
+					// The revision controller is still checking the new
+					// revision, so committing waits for it.
+					revision(configC2, v1.PackageRevisionInactive, v1.RevisionUnknownHealth()),
+				},
+				packages: flaky,
+				at: map[time.Duration]func(*testing.T, client.Client, *fakeApplier){
+					10 * time.Second: func(_ *testing.T, _ client.Client, _ *fakeApplier) { delete(flaky, ref(configC2)) },
+					20 * time.Second: func(t *testing.T, c client.Client, _ *fakeApplier) {
+						t.Helper()
+						rev := &v1.ConfigurationRevision{}
+						if err := c.Get(context.Background(), types.NamespacedName{Name: configC2.Revision}, rev); err != nil {
+							t.Fatalf("cannot get revision: %v", err)
+						}
+						rev.SetConditions(v1.RevisionHealthy())
+						if err := c.Status().Update(context.Background(), rev); err != nil {
+							t.Fatalf("cannot update revision: %v", err)
+						}
+					},
+					40 * time.Second: func(_ *testing.T, _ client.Client, _ *fakeApplier) { flaky[ref(configC2)] = pkg() },
+				},
+				until: time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Committed", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{"config-c-1": v1.PackageRevisionInactive, "config-c-2": v1.PackageRevisionActive},
 				},
 			},
 		},
