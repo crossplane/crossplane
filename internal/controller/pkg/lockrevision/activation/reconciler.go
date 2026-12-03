@@ -510,7 +510,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 					return reconcile.Result{}, update()
 				}
 			}
-			waiting, err = Stage(ctx, r.client, r.apply, cs, pkgs, schema.Expand, ExpandOwner)
+			waiting, err = Stage(ctx, r.client, r.apply, cs, pkgs, schema.Expand, ExpandOwner, true)
 
 		case v1alpha1.PhaseHandOff:
 			waiting, err = HandOff(ctx, r.client, lr, cs, HandOffOptions{
@@ -532,7 +532,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 					break
 				}
 			}
-			waiting, err = Stage(ctx, r.client, r.apply, cs, pkgs, schema.Promote, PromoteOwner)
+			waiting, err = Stage(ctx, r.client, r.apply, cs, pkgs, schema.Promote, PromoteOwner, false)
 
 		case v1alpha1.PhaseCompose:
 			if pkgs == nil {

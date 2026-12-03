@@ -67,9 +67,14 @@ func PromoteOwner(c Change) client.Object { return c.Package }
 // package installed. The live schema may keep fields and versions an earlier
 // LockRevision didn't contract, which we must keep until we migrate the
 // objects stored at them. And we needn't fetch the old package, which the
-// registry may no longer serve. Applying a schema is expensive for a large
-// provider, so we only apply one the live schema doesn't already match.
-func Stage(ctx context.Context, c client.Client, a Applier, cs []Change, pkgs map[plan.Key]*content.Package, stage StageFn, owner OwnerFn) ([]string, error) {
+// registry may no longer serve.
+//
+// Applying a schema is expensive for a large provider. A stage that only adds
+// to the live schema, as expanding does, skips a schema the live one already
+// contains. Any other stage always applies, because containing what it applies
+// doesn't mean the live schema lacks what it removes, like validation the new
+// schema drops.
+func Stage(ctx context.Context, c client.Client, a Applier, cs []Change, pkgs map[plan.Key]*content.Package, stage StageFn, owner OwnerFn, additive bool) ([]string, error) {
 	var waiting []string
 	for _, ch := range cs {
 		for _, o := range pkgs[ch.Key()].Objects {
@@ -84,7 +89,7 @@ func Stage(ctx context.Context, c client.Client, a Applier, cs []Change, pkgs ma
 			if err != nil {
 				return nil, err
 			}
-			if live == nil || !apply.Contains(live.Object, d.Object) {
+			if !additive || live == nil || !apply.Contains(live.Object, d.Object) {
 				if err := a.Apply(ctx, d); err != nil {
 					return nil, err
 				}
