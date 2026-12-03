@@ -920,6 +920,87 @@ func TestActivation(t *testing.T) {
 				handingOver: 3,
 			},
 		},
+		"RollForwardRestartsRuntimeWhenRecreatedRevisionWontStart": {
+			reason: "A new revision someone deleted after its hand-off finished, and the package manager created again but activation can't start, gets its old runtime back when rolling forward commits, and its Service points there again.",
+			args: args{
+				objects:  upgradeABC(breaking),
+				packages: abc,
+				rollouts: map[string]Rollout{"provider-a-2": {Crashloops: true}},
+				cache: func(c client.WithWatch) client.Client {
+					return interceptor.NewClient(c, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						if broken[providerB2.Revision] && obj.GetName() == providerB2.Revision {
+							return errBoom
+						}
+						return c.Patch(ctx, obj, patch, opts...)
+					}})
+				},
+				at: map[time.Duration]func(*testing.T, client.Client, *fakeApplier){70 * time.Second: func(t *testing.T, c client.Client, _ *fakeApplier) {
+					t.Helper()
+					rev := &v1.ProviderRevision{}
+					rev.SetName(providerB2.Revision)
+					if err := c.Delete(context.Background(), rev); err != nil {
+						t.Fatalf("cannot delete revision: %v", err)
+					}
+					if err := c.Create(context.Background(), revision(providerB2, v1.PackageRevisionInactive)); err != nil {
+						t.Fatalf("cannot create revision: %v", err)
+					}
+					broken[providerB2.Revision] = true
+				}},
+				until: 4 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a", "LockRevision/lock-2"}, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive,
+						"provider-b-1": v1.PackageRevisionActive, "provider-b-2": v1.PackageRevisionInactive,
+						"provider-c-1": v1.PackageRevisionInactive, "provider-c-2": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-b": "provider-b-1", "provider-c": "provider-c-2"},
+					Starts:    map[string]int{"provider-b-1": 2},
+				},
+				handingOver: 3,
+			},
+		},
+		"RollForwardDoesntRestartRuntimeItJustReplaced": {
+			reason: "Committing in the reconcile in which the last runtime finishes handing over doesn't start that runtime again, so an error doing so can't start its old runtime beside it.",
+			args: args{
+				objects:  upgradeABC(breaking),
+				packages: abc,
+				rollouts: map[string]Rollout{"provider-a-2": {Crashloops: true}},
+				cache: func(c client.WithWatch) client.Client {
+					patches := 0
+					return interceptor.NewClient(c, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						if obj.GetName() == providerC2.Revision {
+							if patches++; patches == 2 {
+								return errBoom
+							}
+						}
+						return c.Patch(ctx, obj, patch, opts...)
+					}})
+				},
+				handoffs: 1,
+				until:    3 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a"}, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive,
+						"provider-b-1": v1.PackageRevisionInactive, "provider-b-2": v1.PackageRevisionActive,
+						"provider-c-1": v1.PackageRevisionInactive, "provider-c-2": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-b": "provider-b-2", "provider-c": "provider-c-2"},
+				},
+				handingOver: 1,
+			},
+		},
 		"RollForwardLeavesRuntimeItCantStart": {
 			reason: "A runtime rolling forward can't start stays as it was. Giving up on handing over, then on committing, leaves its old runtime running and serving its Service, rather than leave the provider with no runtime.",
 			args: args{

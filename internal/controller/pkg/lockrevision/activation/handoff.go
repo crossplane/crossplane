@@ -155,9 +155,14 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 // error may have stopped a hand-off when we gave up waiting, and someone may
 // have deleted a new revision the package manager then created again,
 // inactive. It starts each new runtime that isn't active, and records its
-// hand-off finished, so Retire then stops the old one. If it can't start a new
-// runtime, it starts the old one again, so the package keeps running.
-func FinishHandOffs(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs []Change, now time.Time) error {
+// hand-off finished, so Retire then stops the old one.
+//
+// If it can't start a new runtime, it starts the old one again, points the
+// provider's Services back at it, and records the hand-off unfinished, so the
+// package keeps running and committing leaves it alone. A hand-off that
+// finished in this reconcile started its new runtime, whatever the supplied
+// changes, which we loaded before it did, say.
+func FinishHandOffs(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs []Change, now time.Time, namespace string, external map[string]bool) error {
 	changes := make(map[plan.Key]Change, len(cs))
 	for _, ch := range cs {
 		changes[ch.Key()] = ch
@@ -169,13 +174,19 @@ func FinishHandOffs(ctx context.Context, c client.Client, lr *v1alpha1.LockRevis
 		if !ok || !ch.HasRuntime() {
 			continue
 		}
-		if ho.FinishTime != nil && ch.Revision.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
+		if ho.FinishTime != nil && (ho.FinishTime.Equal(&metav1.Time{Time: now}) || ch.Revision.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive) {
 			continue
 		}
 		if err := SetDesiredState(ctx, c, ch.Revision, v1.PackageRevisionActive); err != nil {
 			errs = append(errs, errors.Wrapf(err, "cannot hand %s over", ch.Key()))
-			if ch.From != nil {
-				errs = append(errs, SetDesiredState(ctx, c, ch.From, v1.PackageRevisionActive))
+			ho.FinishTime = nil
+			if ch.From == nil {
+				continue
+			}
+			errs = append(errs, SetDesiredState(ctx, c, ch.From, v1.PackageRevisionActive))
+			if ch.HandOff.Kind == plan.KindProvider && !external[ch.HandOff.Kind] {
+				_, err := PointProviderServices(ctx, c, namespace, ch.HandOff.From.Package, ch.From.GetName())
+				errs = append(errs, err)
 			}
 			continue
 		}

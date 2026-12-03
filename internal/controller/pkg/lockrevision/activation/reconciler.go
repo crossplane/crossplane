@@ -682,7 +682,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// do each even if another fails.
 			var finish, restore error
 			if rollForward {
-				finish = FinishHandOffs(ctx, r.client, lr, cs, now)
+				finish = FinishHandOffs(ctx, r.client, lr, cs, now, r.namespace, r.external)
 				restore = errors.Wrap(Restore(ctx, r.client, r.apply, gone, r.namespace, r.external), "cannot restore old runtimes")
 			}
 			err = errors.Join(
