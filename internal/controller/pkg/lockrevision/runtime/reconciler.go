@@ -297,6 +297,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot determine whether runtime awaits activation"))
 		}
 		d = deployment.ProviderDeployment(rev, rc, r.options.Namespace, sa.Name, img, pullSecrets, awaiting)
+
+		// Two pods of a provider would both reconcile its managed
+		// resources, unless it uses leader election. So unless its
+		// runtime config says how, a rollout of its Deployment, like
+		// the restart adopting it causes, waits for every old pod to
+		// stop before it starts a new one.
+		if d.Spec.Strategy.Type == "" && d.Spec.Strategy.RollingUpdate == nil {
+			d.Spec.Strategy.Type = appsv1.RecreateDeploymentStrategyType
+		}
 	case *v1.FunctionRevision:
 		// Each function revision has its own Service and TLS server
 		// certificate. A provider's belong to the provider.
@@ -322,6 +331,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 	}
 
+	if err := ClearRollingUpdate(ctx, r.client, d); err != nil {
+		return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot prepare runtime Deployment to be recreated"))
+	}
 	if err := r.apply.Apply(ctx, d); err != nil {
 		return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot apply runtime Deployment"))
 	}
@@ -660,4 +672,29 @@ func ApplyStatus(ctx context.Context, c client.Client, rev v1.PackageRevisionWit
 	//nolint:staticcheck // Applying with client.Apply needs typed apply configurations, which Crossplane's APIs don't have.
 	err = c.Status().Patch(ctx, u, client.Apply, client.FieldOwner(FieldOwner), client.ForceOwnership)
 	return errors.Wrap(resource.IgnoreNotFound(err), "cannot apply package revision status")
+}
+
+// ClearRollingUpdate prepares an existing Deployment to roll out as the
+// supplied one does, if the supplied one is recreated. The API server defaults
+// how a Deployment rolls out to rolling updates, and rejects one that's
+// recreated but says how to roll it out with updates. Server-side apply doesn't
+// remove the defaults, because no field manager owns them, so we patch them
+// away first.
+func ClearRollingUpdate(ctx context.Context, c client.Client, d *appsv1.Deployment) error {
+	if d.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+		return nil
+	}
+	live := &appsv1.Deployment{}
+	err := c.Get(ctx, types.NamespacedName{Namespace: d.GetNamespace(), Name: d.GetName()}, live)
+	if kerrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return errors.Wrap(err, "cannot get Deployment")
+	}
+	if live.Spec.Strategy.RollingUpdate == nil {
+		return nil
+	}
+	p := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}`))
+	return errors.Wrap(c.Patch(ctx, live, p, client.FieldOwner(FieldOwner)), "cannot patch Deployment")
 }

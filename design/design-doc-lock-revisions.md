@@ -481,19 +481,22 @@ runs. When activation starts, the controller records in the LockRevision's
 never needs the LockRevision that was active before.
 
 Each runtime Deployment runs the digest the LockRevision pins, at the location
-an ImageConfig rewrites it to, so a pod that restarts after a tag moves runs the
-same package. The revision and runtime controllers read that digest from the
-LockRevisions that lock a revision, whose packages can't change, so updating a
-locked revision can't change what it runs. A revision no LockRevision locks
-runs only if its package reference pins a digest. A provider's Service and TLS
-Secrets belong to the Provider rather than a revision, and the controller points
-the Services the Provider controls at the revision that serves. Its webhook
-configurations and conversion webhooks call the Service the Provider controls,
-which the provider's runtime configuration may name. An external controller
-that runs runtimes must serve them at the Service named after the provider,
-with the certificate in the Secret `<provider>-tls-server`. Each revision that
-runs with a ServiceAccount a DeploymentRuntimeConfig names becomes one of its
-owners, without controlling it. A revision activation hasn't activated yet has
+an ImageConfig rewrites it to, so a pod that restarts after a tag moves runs
+the same package. The revision and runtime controllers read that digest
+from the LockRevisions that lock a revision, whose packages can't change,
+so updating a locked revision can't change what it runs. Unless its runtime
+configuration says how, a provider's Deployment is recreated when it rolls
+out, for example when adoption pins its digest: every old pod stops before
+a new one starts. A revision no LockRevision locks runs only if its package
+reference pins a digest. A provider's Service and TLS Secrets belong to the
+Provider rather than a revision, and the controller points the Services the
+Provider controls at the revision that serves. Its webhook configurations and
+conversion webhooks call the Service the Provider controls, which the provider's
+runtime configuration may name. An external controller that runs runtimes must
+serve them at the Service named after the provider, with the certificate in the
+Secret `<provider>-tls-server`. Each revision that runs with a ServiceAccount a
+DeploymentRuntimeConfig names becomes one of its owners, without controlling
+it. A revision activation hasn't activated yet has
 `spec.desiredState: Inactive`.
 
 A provider that declares the new `SafeHandoff` capability uses leader election
@@ -828,17 +831,18 @@ package whose running version the registry no longer serves, which no retry
 would fetch, and a package or dependency that isn't valid. Its revision keeps
 running, unlocked, and planning installs the package as if it were new.
 
-Turning the flag off returns control to the existing controllers, which find the
-Lock they expect. Their revision names differ, so they replace each revision
-with one that runs the same package, and each runtime restarts once. Crossplane
-removes the deletion finalizer from every package, and the activation finalizer
-from every LockRevision, when it starts with the flag off. It also deletes each
-LockRevision that's activating or hasn't started, marks those that were
-activating failed in case another finalizer keeps them, and stops contracting
-schemas, because the existing controllers will change the packages those
-LockRevisions were planned against. Turning the flag on again adopts what they
-ran. A user who approved a LockRevision that hadn't started approves its
-replacement again.
+Turning the flag off returns control to the existing controllers, which find
+the Lock they expect. Their revision names differ, so they replace each revision
+with one that runs the same package, and each runtime restarts once. A provider
+Deployment the existing controllers keep, such as an adopted revision's,
+stays recreated when it rolls out. Crossplane removes the deletion finalizer
+from every package, and the activation finalizer from every LockRevision,
+when it starts with the flag off. It also deletes each LockRevision that's
+activating or hasn't started, marks those that were activating failed in
+case another finalizer keeps them, and stops contracting schemas, because the
+existing controllers will change the packages those LockRevisions were planned
+against. Turning the flag on again adopts what they ran. A user who approved a
+LockRevision that hadn't started approves its replacement again.
 
 ## Future Improvements
 

@@ -112,7 +112,12 @@ type runtimeDeployment struct {
 	Replicas         *int32
 	ImagePullSecrets []corev1.LocalObjectReference
 	ServiceAccount   string
+	Strategy         appsv1.DeploymentStrategy
 }
+
+// stopFirst is how a provider's Deployment rolls out by default: it stops
+// every old pod before it starts a new one.
+var stopFirst = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
 
 func typeName(o any) string {
 	return reflect.TypeOf(o).Elem().Name()
@@ -243,6 +248,7 @@ func (c *cluster) applier(w *writes) ApplyFn {
 				Replicas:         o.Spec.Replicas,
 				ImagePullSecrets: o.Spec.Template.Spec.ImagePullSecrets,
 				ServiceAccount:   o.Spec.Template.Spec.ServiceAccountName,
+				Strategy:         o.Spec.Strategy,
 			}
 			o.SetGeneration(1)
 			o.Status = c.deployment
@@ -546,6 +552,44 @@ func TestReconcile(t *testing.T) {
 					Image:          "mirror.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
+				},
+				ServiceAccount: providerSA,
+				Status: providerStatus(
+					providerTLS,
+					withConditions(v1.RuntimeHealthy(), v1.RuntimeActive()),
+				),
+			}},
+		},
+		"RuntimeConfigStrategy": {
+			reason: "A provider's Deployment should roll out as its DeploymentRuntimeConfig says, if it says.",
+			params: params{
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects: []client.Object{
+						providerRevision(
+							withResolvedPackage("mirror.example.io/org/provider-a:v1.0.0"),
+							withConditions(v1.RevisionHealthy()),
+						),
+						&v1beta1.DeploymentRuntimeConfig{
+							ObjectMeta: metav1.ObjectMeta{Name: "default"},
+							Spec: v1beta1.DeploymentRuntimeConfigSpec{DeploymentTemplate: &v1beta1.DeploymentTemplate{
+								Spec: &appsv1.DeploymentSpec{Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}},
+							}},
+						},
+						core,
+						pinned,
+					},
+					deployment: available,
+				},
+			},
+			want: want{writes: writes{
+				Deployment: &runtimeDeployment{
+					Name:           "rev-1",
+					Image:          "mirror.example.io/org/provider-a:v1.0.0@" + digest,
+					Replicas:       new(int32(1)),
+					ServiceAccount: "rev-1",
+					Strategy:       appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 				},
 				ServiceAccount: providerSA,
 				Status: providerStatus(
@@ -582,6 +626,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "shared-sa",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: &corev1.ServiceAccount{
 					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
@@ -704,6 +749,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: providerSA,
 				Status: providerStatus(
@@ -750,6 +796,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: providerSA,
 				Status: providerStatus(
@@ -772,6 +819,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -800,6 +848,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -823,6 +872,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -850,6 +900,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -877,6 +928,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -904,6 +956,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -935,6 +988,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -970,6 +1024,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -998,6 +1053,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -1022,6 +1078,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(0)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: providerSA,
 				Status: providerStatus(
@@ -1048,6 +1105,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: providerSA,
 				Status: providerStatus(
@@ -1077,6 +1135,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: providerSA,
 				Status: providerStatus(
@@ -1149,6 +1208,7 @@ func TestReconcile(t *testing.T) {
 					Replicas:         new(int32(1)),
 					ImagePullSecrets: []corev1.LocalObjectReference{{Name: "ic-pull"}},
 					ServiceAccount:   "rev-1",
+					Strategy:         stopFirst,
 				},
 				ServiceAccount: &corev1.ServiceAccount{
 					TypeMeta:         metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
@@ -1208,6 +1268,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "users-sa",
+					Strategy:       stopFirst,
 				},
 				Status: providerStatus(
 					providerTLS,
@@ -1247,6 +1308,7 @@ func TestReconcile(t *testing.T) {
 					Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 					Replicas:       new(int32(1)),
 					ServiceAccount: "rev-1",
+					Strategy:       stopFirst,
 				},
 				ServiceAccount: &corev1.ServiceAccount{
 					ObjectMeta: metav1.ObjectMeta{
@@ -1296,6 +1358,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
@@ -1319,6 +1382,7 @@ func TestReconcile(t *testing.T) {
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
 						Replicas:       new(int32(1)),
 						ServiceAccount: "rev-1",
+						Strategy:       stopFirst,
 					},
 					ServiceAccount: providerSA,
 				},
@@ -1641,6 +1705,113 @@ func TestReconcile(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.want.writes, got, cmpopts.EquateEmpty(), test.EquateConditions()); diff != "" {
 				t.Errorf("\n%s\nr.Reconcile(...): -want writes, +got writes:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestClearRollingUpdate(t *testing.T) {
+	type args struct {
+		c client.Client
+		d *appsv1.Deployment
+	}
+	type want struct {
+		patch string
+		err   error
+	}
+
+	recreated := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "crossplane-system", Name: "rev-1"},
+		Spec:       appsv1.DeploymentSpec{Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}},
+	}
+	// patched is the patch the mock client last got.
+	var patched string
+	live := func(s appsv1.DeploymentStrategy) test.MockGetFn {
+		return func(_ context.Context, key client.ObjectKey, obj client.Object) error {
+			if key != (client.ObjectKey{Namespace: "crossplane-system", Name: "rev-1"}) {
+				return kerrors.NewNotFound(schema.GroupResource{}, key.Name)
+			}
+			d := obj.(*appsv1.Deployment)
+			d.ObjectMeta = recreated.ObjectMeta
+			d.Spec.Strategy = s
+			return nil
+		}
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"RollingUpdate": {
+			reason: "A Deployment that's recreated doesn't need the live Deployment's rolling update defaults removed.",
+			args: args{
+				c: &test.MockClient{},
+				d: &appsv1.Deployment{ObjectMeta: recreated.ObjectMeta},
+			},
+		},
+		"NotFound": {
+			reason: "A Deployment that doesn't exist yet has no defaults to remove.",
+			args: args{
+				c: &test.MockClient{MockGet: test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{}, "rev-1"))},
+				d: recreated,
+			},
+		},
+		"GetError": {
+			reason: "We should return an error if we can't get the live Deployment.",
+			args: args{
+				c: &test.MockClient{MockGet: test.NewMockGetFn(errBoom)},
+				d: recreated,
+			},
+			want: want{err: cmpopts.AnyError},
+		},
+		"AlreadyRecreated": {
+			reason: "A live Deployment that's already recreated has no defaults to remove.",
+			args: args{
+				c: &test.MockClient{MockGet: live(appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType})},
+				d: recreated,
+			},
+		},
+		"Defaulted": {
+			reason: "We should remove the rolling update defaults the API server gave a live Deployment, and recreate it, so applying the Deployment doesn't fail validation.",
+			args: args{
+				c: &test.MockClient{
+					MockGet: live(appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{}}),
+					MockPatch: func(_ context.Context, obj client.Object, p client.Patch, _ ...client.PatchOption) error {
+						if obj.GetName() != "rev-1" || p.Type() != types.MergePatchType {
+							return errBoom
+						}
+						b, err := p.Data(obj)
+						patched = string(b)
+						return err
+					},
+				},
+				d: recreated,
+			},
+			want: want{patch: `{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}`},
+		},
+		"PatchError": {
+			reason: "We should return an error if we can't patch the live Deployment.",
+			args: args{
+				c: &test.MockClient{
+					MockGet:   live(appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{}}),
+					MockPatch: test.NewMockPatchFn(errBoom),
+				},
+				d: recreated,
+			},
+			want: want{err: cmpopts.AnyError},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			patched = ""
+			err := ClearRollingUpdate(context.Background(), tc.args.c, tc.args.d)
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\nClearRollingUpdate(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.patch, patched); diff != "" {
+				t.Errorf("\n%s\nClearRollingUpdate(...): -want patch, +got patch:\n%s", tc.reason, diff)
 			}
 		})
 	}
