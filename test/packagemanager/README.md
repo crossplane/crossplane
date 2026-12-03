@@ -99,9 +99,10 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
   * `CurrentBug`: `Want` is correct, and the current package manager has a
     bug.
 * `Divergences`: what a controller set does instead. A deliberate change says
-  what state the current package manager reaches. A current bug lists the
-  fields it differs in, and the scenario fails if the current package manager
-  stops diverging, or diverges in any other field.
+  what state the current package manager reaches. So does a current bug,
+  unless that state varies between runs, when it lists the fields it differs
+  in instead. Either way the scenario fails if the current package manager
+  stops diverging, or diverges in any other way.
 
 A controller set that fails a scenario because of a bug nobody has fixed yet
 gets an entry in `ExpectedFailures` for each bug, naming the finding or issue

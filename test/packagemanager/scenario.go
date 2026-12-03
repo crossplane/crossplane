@@ -192,13 +192,15 @@ type Divergence struct {
 	// Differs lists the fields of State, like Lock or Revisions, that a
 	// current bug makes differ from what the scenario wants. Every other field
 	// must match, which catches a mistake in the rest of the scenario's Want
-	// even before anyone fixes the bug.
+	// even before anyone fixes the bug. Use it for a bug whose state varies
+	// between runs, and Want for any other.
 	Differs []string
 
-	// Want is the state the controller set reaches instead, for a
-	// deliberate change. It's nil for a current bug. The controller set must
-	// still fail to reach the scenario's state, so fixing the bug fails the
-	// scenario until someone removes the divergence.
+	// Want is the state the controller set reaches instead. A deliberate
+	// change always says it. A current bug says it, or lists the fields it
+	// Differs in. The controller set must reach exactly this state, which
+	// isn't the scenario's, so fixing a bug fails the scenario until someone
+	// removes the divergence.
 	Want *State
 }
 
@@ -317,8 +319,12 @@ func (sc Scenario) run(t *testing.T, f *Fixtures, set ControllerSet, log bool) (
 		}
 		return failure, ""
 	case d.Want != nil:
-		if diff := cmp.Diff(sc.decided(*d.Want), got, cmpopts.EquateEmpty()); diff != "" {
-			return fmt.Sprintf("\n%s\n%s package manager (deliberate change: %s): -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx)), ""
+		dw := sc.decided(*d.Want)
+		if cmp.Diff(want, dw, cmpopts.EquateEmpty()) == "" {
+			return fmt.Sprintf("\n%s\n%s package manager's known divergence (%s) wants the state the scenario wants. Remove the known divergence.", sc.Reason, set.Name, d.Reason), ""
+		}
+		if diff := cmp.Diff(dw, got, cmpopts.EquateEmpty()); diff != "" {
+			return fmt.Sprintf("\n%s\n%s package manager (known divergence: %s): -want, +got:\n%s\n\nGot:\n%s\n\nConditions:\n%s", sc.Reason, set.Name, d.Reason, diff, toYAML(raw), h.Explain(ctx)), ""
 		}
 	default:
 		diff := cmp.Diff(want, got, cmpopts.EquateEmpty())
@@ -387,8 +393,8 @@ func (sc Scenario) validate(set ControllerSet) error {
 			return errors.New("a deliberate change needs a divergence for the current package manager that says what it wants")
 		}
 	case CurrentBug:
-		if set.Name == CurrentPackageManager && (!diverges || d.Want != nil || len(d.Differs) == 0) {
-			return errors.New("a current bug needs a divergence for the current package manager that lists the fields it differs in, without a Want")
+		if set.Name == CurrentPackageManager && (!diverges || (d.Want != nil) == (len(d.Differs) > 0)) {
+			return errors.New("a current bug needs a divergence for the current package manager that either says the state it reaches or lists the fields it differs in")
 		}
 		if err := stateFields(d.Differs); err != nil {
 			return errors.Wrap(err, "invalid divergence")
