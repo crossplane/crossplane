@@ -643,16 +643,20 @@ func TestAdopt(t *testing.T) {
 		// The first failures attempts can't observe the control plane.
 		failures int
 
-		// deadline is how long Adopt may take. It defaults to five
-		// seconds.
-		deadline time.Duration
-		reg      plan.Registry
-		opts     []Option
+		// cancel is true if Adopt's context ends while it waits to
+		// try again.
+		cancel bool
+		reg    plan.Registry
+		opts   []Option
 	}
 	type want struct {
 		err     error
 		created []client.Object
 		status  []client.Object
+
+		// waits are how long Adopt waited before each attempt after
+		// the first.
+		waits []time.Duration
 	}
 
 	p := &v1.Provider{}
@@ -687,17 +691,18 @@ func TestAdopt(t *testing.T) {
 		want   want
 	}{
 		"RetriesUntilAdopted": {
-			reason: "Adopt retries for as long as it can't adopt, however many attempts that takes, and says why on the Lock each time.",
-			args:   args{failures: 10, reg: reg(), opts: []Option{WithBackoff(time.Millisecond, 2*time.Millisecond)}},
+			reason: "Adopt retries for as long as it can't adopt, however many attempts that takes, doubling how long it waits up to the most, and says why on the Lock each time.",
+			args:   args{failures: 4, reg: reg(), opts: []Option{WithBackoff(time.Second, 3*time.Second)}},
 			want: want{
 				created: []client.Object{adopted(lNop)},
-				status:  slices.Repeat([]client.Object{cantObserve}, 10),
+				status:  slices.Repeat([]client.Object{cantObserve}, 4),
+				waits:   []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 3 * time.Second},
 			},
 		},
 		"StopsWhenContextEnds": {
 			reason: "Adopt stops retrying when its context ends.",
-			args:   args{failures: math.MaxInt, deadline: 10 * time.Millisecond, reg: reg(), opts: []Option{WithBackoff(time.Hour, time.Hour)}},
-			want:   want{err: cmpopts.AnyError, status: []client.Object{cantObserve}},
+			args:   args{failures: math.MaxInt, cancel: true, reg: reg(), opts: []Option{WithBackoff(time.Hour, time.Hour)}},
+			want:   want{err: cmpopts.AnyError, status: []client.Object{cantObserve}, waits: []time.Duration{time.Hour}},
 		},
 		"AttemptHasDeadline": {
 			reason: "Each attempt has a deadline, so a fetch that hangs fails the attempt rather than stalling adoption.",
@@ -705,6 +710,7 @@ func TestAdopt(t *testing.T) {
 			want: want{
 				created: []client.Object{adopted(lNop)},
 				status:  []client.Object{cantAdopt(errors.Wrap(context.DeadlineExceeded, "cannot create LockRevision lock-1"))},
+				waits:   []time.Duration{time.Millisecond},
 			},
 		},
 	}
@@ -722,13 +728,22 @@ func TestAdopt(t *testing.T) {
 				return list(ctx, l, opts...)
 			}
 
-			deadline := 5 * time.Second
-			if tc.args.deadline != 0 {
-				deadline = tc.args.deadline
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), deadline)
+			// Adopt doesn't wait between attempts, unless its context
+			// ends while it waits.
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			err := NewAdopter(c, tc.args.reg, tc.args.opts...).Adopt(ctx)
+			var waits []time.Duration
+			after := func(d time.Duration) <-chan time.Time {
+				waits = append(waits, d)
+				if tc.args.cancel {
+					cancel()
+					return nil
+				}
+				ch := make(chan time.Time, 1)
+				ch <- time.Time{}
+				return ch
+			}
+			err := NewAdopter(c, tc.args.reg, append(tc.args.opts, WithAfter(after))...).Adopt(ctx)
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nAdopt(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
@@ -737,6 +752,9 @@ func TestAdopt(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.want.status, w.status, cmpopts.EquateEmpty(), cmpopts.IgnoreFields(xpv2.Condition{}, "LastTransitionTime")); diff != "" {
 				t.Errorf("\n%s\nAdopt(...): -want Lock status, +got Lock status:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.waits, waits, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nAdopt(...): -want waits, +got waits:\n%s", tc.reason, diff)
 			}
 		})
 	}

@@ -212,6 +212,7 @@ type Adopter struct {
 	minDelay time.Duration
 	maxDelay time.Duration
 	timeout  time.Duration
+	after    func(time.Duration) <-chan time.Time
 
 	log    logging.Logger
 	record event.Recorder
@@ -241,6 +242,12 @@ func WithAttemptTimeout(d time.Duration) Option {
 	return func(a *Adopter) { a.timeout = d }
 }
 
+// WithAfter sets how the Adopter waits between attempts to adopt: until the
+// supplied function's channel receives. By default it uses time.After.
+func WithAfter(after func(time.Duration) <-chan time.Time) Option {
+	return func(a *Adopter) { a.after = after }
+}
+
 // NewAdopter returns an Adopter that fetches packages from the supplied
 // registry. By default it retries after a second, doubling up to a minute,
 // and gives each attempt five minutes, because adopting fetches every package
@@ -252,6 +259,7 @@ func NewAdopter(c client.Client, r plan.Registry, opts ...Option) *Adopter {
 		minDelay: time.Second,
 		maxDelay: time.Minute,
 		timeout:  5 * time.Minute,
+		after:    time.After,
 		log:      logging.NewNopLogger(),
 		record:   event.NewNopRecorder(),
 	}
@@ -280,7 +288,7 @@ func (a *Adopter) Adopt(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(delay):
+		case <-a.after(delay):
 		}
 		delay = min(2*delay, a.maxDelay)
 	}
