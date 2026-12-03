@@ -680,7 +680,9 @@ dependency from the active and activating LockRevisions, rather than granting
 every member of a provider family the APIs of every other to write. It also
 reads from them which APIs each revision defines, rather than only which CRDs
 it owns, because activation makes a new revision the controller of the
-schemas it changes before the old runtime hands over. A provider that skips
+schemas it changes before the old runtime hands over. A revision a
+LockRevision hands over from may use the APIs of the revision it hands over
+to, whether or not a LockRevision locks it. A provider that skips
 dependency resolution depends on the locked provider from each repository it
 declares a dependency on.
 

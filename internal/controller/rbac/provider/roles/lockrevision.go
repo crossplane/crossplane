@@ -159,15 +159,30 @@ func dependencies(lr v1alpha1.LockRevision) (providers map[string]v1alpha1.Locke
 // Defines returns the APIs each provider revision the supplied LockRevisions
 // lock defines, as they record them: the names of the CRDs its CRDs and MRDs
 // define.
+//
+// A revision a LockRevision hands a provider over from defines the APIs of the
+// revision it hands over to, too. Its runtime runs until its hand-off, but
+// activation makes the new revision the controller of those APIs first. The
+// revision may be one no LockRevision locks, such as one adoption couldn't
+// lock.
 func Defines(lrs []v1alpha1.LockRevision) map[string][]string {
 	out := map[string][]string{}
 	for _, lr := range lrs {
+		locked := history.Packages(&lr)
 		for _, p := range lr.Spec.Packages {
 			if p.Kind != v1.ProviderKind {
 				continue
 			}
 			for _, api := range p.APIs {
 				out[p.Revision] = appendNew(out[p.Revision], api)
+			}
+		}
+		for _, ho := range lr.Status.HandOffs {
+			if ho.Kind != v1.ProviderKind || ho.From == nil {
+				continue
+			}
+			for _, api := range locked[plan.Key{Kind: ho.Kind, Name: ho.Name}].APIs {
+				out[ho.From.Revision] = appendNew(out[ho.From.Revision], api)
 			}
 		}
 	}
@@ -217,7 +232,8 @@ type EnqueueRequestForUsers struct {
 	client client.Reader
 }
 
-// ForLockRevision enqueues every provider revision a LockRevision locks.
+// ForLockRevision enqueues every provider revision a LockRevision locks, or
+// hands a provider over from.
 func (e *EnqueueRequestForUsers) ForLockRevision(_ context.Context, obj client.Object) []reconcile.Request {
 	lr, ok := obj.(*v1alpha1.LockRevision)
 	if !ok {
@@ -227,6 +243,11 @@ func (e *EnqueueRequestForUsers) ForLockRevision(_ context.Context, obj client.O
 	for _, p := range lr.Spec.Packages {
 		if p.Kind == v1.ProviderKind {
 			out = append(out, request(p.Revision))
+		}
+	}
+	for _, ho := range lr.Status.HandOffs {
+		if ho.Kind == v1.ProviderKind && ho.From != nil {
+			out = append(out, request(ho.From.Revision))
 		}
 	}
 	return out

@@ -319,22 +319,25 @@ func (r *Reconciler) definedResources(ctx context.Context, pr *v1.ProviderRevisi
 		// TODO(negz): Delete the family code below with the old package
 		// manager.
 		running := Running(lrs.Items)
+
+		// A revision may use the APIs the running LockRevisions say it
+		// defines, as well as those it owns. Activation makes a new
+		// revision the controller of the APIs it shares with the old
+		// one before the old runtime hands over, so the old one may own
+		// none of them.
+		defines := Defines(running)
+		own, err := r.definedBy(ctx, defines[pr.GetName()])
+		if err != nil {
+			return nil, err
+		}
+		resources = append(resources, own...)
+
 		if a, ok := Accesses(running)[pr.GetName()]; ok {
-			// A locked revision may use the APIs its LockRevision
-			// says it defines, as well as those it owns. Activation
-			// makes a new revision the controller of the APIs it
-			// shares with the old one before the old runtime hands
-			// over, so the old one may own none of them.
-			defines := Defines(running)
-			own, err := r.definedBy(ctx, defines[pr.GetName()])
-			if err != nil {
-				return nil, err
-			}
 			others, err := r.accessibleResources(ctx, pr, a, defines)
 			if err != nil {
 				return nil, err
 			}
-			resources = slices.Concat(resources, own, others)
+			resources = append(resources, others...)
 			if !a.Unresolved {
 				return resources, nil
 			}
@@ -412,12 +415,20 @@ func (r *Reconciler) accessibleResources(ctx context.Context, pr *v1.ProviderRev
 }
 
 // revisionResources returns the resources defined by the CRDs the named
-// provider revisions own, or that LockRevisions say they define. It skips
-// revisions that don't exist yet. Watching ProviderRevisions reconciles a
-// revision again once they do.
+// provider revisions own, or that LockRevisions say they define. A revision
+// that doesn't exist owns nothing, but the CRDs a LockRevision says it defines
+// may. For example another package manager may have replaced the revision
+// while LockRevisions were off. Watching ProviderRevisions reconciles a
+// revision again once one that doesn't exist yet does.
 func (r *Reconciler) revisionResources(ctx context.Context, names []string, defines map[string][]string) ([]Resource, error) {
 	var out []Resource
 	for _, name := range names {
+		defined, err := r.definedBy(ctx, defines[name])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, defined...)
+
 		pr := &v1.ProviderRevision{}
 		if err := r.client.Get(ctx, types.NamespacedName{Name: name}, pr); err != nil {
 			if kerrors.IsNotFound(err) {
@@ -429,11 +440,7 @@ func (r *Reconciler) revisionResources(ctx context.Context, names []string, defi
 		if err != nil {
 			return nil, err
 		}
-		defined, err := r.definedBy(ctx, defines[name])
-		if err != nil {
-			return nil, err
-		}
-		out = slices.Concat(out, DefinedResources(crds), defined)
+		out = append(out, DefinedResources(crds)...)
 	}
 	return out, nil
 }

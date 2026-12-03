@@ -64,6 +64,12 @@ func provider(source, name, revision string, deps ...v1alpha1.LockedDependency) 
 	return v1alpha1.LockedPackage{Kind: v1.ProviderKind, Name: name, Source: source, Revision: revision, Dependencies: deps}
 }
 
+// withHandOffs returns a LockRevision that records the supplied hand-offs.
+func withHandOffs(lr v1alpha1.LockRevision, hos ...v1alpha1.HandOff) v1alpha1.LockRevision {
+	lr.Status.HandOffs = hos
+	return lr
+}
+
 // withAPIs returns a locked package that defines the supplied APIs.
 func withAPIs(p v1alpha1.LockedPackage, apis ...string) v1alpha1.LockedPackage {
 	p.APIs = apis
@@ -263,17 +269,20 @@ func TestDefines(t *testing.T) {
 			withAPIs(provider(account, "account", "account-1"), "accounts.aws.example.org"),
 			v1alpha1.LockedPackage{Kind: v1.ConfigurationKind, Name: "platform", Revision: "platform-1", APIs: []string{"xplatforms.example.org"}},
 		),
-		lockRevision("b", 2, v1alpha1.ReasonActivating,
-			withAPIs(provider(account, "account", "account-1"), "accounts.aws.example.org"),
+		withHandOffs(lockRevision("b", 2, v1alpha1.ReasonActivating,
 			withAPIs(provider(account, "account", "account-2"), "accounts.aws.example.org", "users.aws.example.org"),
-		),
+			withAPIs(provider(ec2, "ec2", "ec2-2"), "instances.ec2.example.org"),
+		), v1alpha1.HandOff{Kind: v1.ProviderKind, Name: "account", From: &v1alpha1.HandOffRevision{Package: "account", Revision: "account-1"}},
+			v1alpha1.HandOff{Kind: v1.ProviderKind, Name: "ec2", From: &v1alpha1.HandOffRevision{Package: "ec2", Revision: "ec2-unlocked"}}),
 	}
 	want := map[string][]string{
-		"account-1": {"accounts.aws.example.org"},
-		"account-2": {"accounts.aws.example.org", "users.aws.example.org"},
+		"account-1":    {"accounts.aws.example.org", "users.aws.example.org"},
+		"account-2":    {"accounts.aws.example.org", "users.aws.example.org"},
+		"ec2-2":        {"instances.ec2.example.org"},
+		"ec2-unlocked": {"instances.ec2.example.org"},
 	}
 	if diff := cmp.Diff(want, Defines(lrs)); diff != "" {
-		t.Errorf("\nEach provider revision defines the APIs its LockRevisions record, once. Other packages define none a provider may use.\nDefines(...): -want, +got:\n%s", diff)
+		t.Errorf("\nEach provider revision defines the APIs its LockRevisions record, once, and a revision a LockRevision hands a provider over from also defines those of the revision it hands over to. Other packages define none a provider may use.\nDefines(...): -want, +got:\n%s", diff)
 	}
 }
 
@@ -515,6 +524,36 @@ func TestReconcileLockRevisions(t *testing.T) {
 				{Group: "aws.example.org", Plural: "providerconfigs"},
 			}},
 		},
+		"HandingOverFromUnlockedRevision": {
+			reason: "A revision no running LockRevision locks, that one hands its provider over from, may use the resources of the revision it hands over to until its hand-off. Activation already made the new revision their controller, and the old runtime still runs.",
+			cluster: cluster{
+				revisions: []v1.ProviderRevision{providerRevision("account-1", account+":v1", nil), providerRevision("account-2", account+":v2", nil)},
+				crds:      []metav1.PartialObjectMetadata{ownedCRD("accounts.aws.example.org", "account-2")},
+				lrs: []v1alpha1.LockRevision{withHandOffs(lockRevision("b", 2, v1alpha1.ReasonActivating,
+					withAPIs(provider(account, "account", "account-2"), "accounts.aws.example.org"),
+				), v1alpha1.HandOff{Kind: v1.ProviderKind, Name: "account", From: &v1alpha1.HandOffRevision{Package: "account", Revision: "account-1"}})},
+			},
+			want: want{resources: []Resource{{Group: "aws.example.org", Plural: "accounts"}}},
+		},
+		"DependencyRevisionGone": {
+			reason: "A revision may use the resources its LockRevision says a provider it depends on defines, though that provider's revision no longer exists. Another package manager may have replaced it while LockRevisions were off.",
+			cluster: cluster{
+				revisions: []v1.ProviderRevision{accountRev, providerRevision("family-2", family+":v2", member)},
+				crds: []metav1.PartialObjectMetadata{
+					ownedCRD("accounts.aws.example.org", "account-1"),
+					ownedCRD("providerconfigs.aws.example.org", "family-2"),
+				},
+				lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
+					withAPIs(provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "family")), "accounts.aws.example.org"),
+					withAPIs(provider(family, "family", "family-1"), "providerconfigs.aws.example.org"),
+				)},
+			},
+			want: want{resources: []Resource{
+				{Group: "aws.example.org", Plural: "accounts"},
+				{Group: "aws.example.org", Plural: "accounts"},
+				{Group: "aws.example.org", Plural: "providerconfigs"},
+			}},
+		},
 		"UnresolvedDependency": {
 			reason: "A revision with a dependency no running LockRevision locks a provider for may also use its family's resources, as it would without LockRevisions. Adoption may not have been able to fetch its family provider.",
 			cluster: cluster{
@@ -712,6 +751,20 @@ func TestEnqueueRequestForUsers(t *testing.T) {
 				obj:     &lr,
 			},
 			want: []string{"account-1", "ec2-1", "family-1"},
+		},
+		"LockRevisionHandsOverFrom": {
+			reason: "A change to a LockRevision reconciles the provider revisions it hands over from, which may use the APIs of those it hands over to.",
+			args: args{
+				handler: (*EnqueueRequestForUsers).ForLockRevision,
+				obj: func() client.Object {
+					lr := withHandOffs(lockRevision("b", 2, v1alpha1.ReasonActivating, provider(account, "account", "account-2")),
+						v1alpha1.HandOff{Kind: v1.ProviderKind, Name: "account", From: &v1alpha1.HandOffRevision{Package: "account", Revision: "account-1"}},
+						v1alpha1.HandOff{Kind: v1.FunctionKind, Name: "fn", From: &v1alpha1.HandOffRevision{Package: "fn", Revision: "fn-1"}},
+					)
+					return &lr
+				}(),
+			},
+			want: []string{"account-1", "account-2"},
 		},
 		"NotALockRevision": {
 			reason: "The LockRevision handler ignores other objects.",
