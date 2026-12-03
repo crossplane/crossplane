@@ -719,17 +719,29 @@ func TestPodDigester(t *testing.T) {
 		err    error
 	}
 
+	// The revision's package comes from a mirror an ImageConfig rewrites it
+	// to.
+	const mirror = "mirror.example.org/crossplane-contrib/provider-nop"
 	rev := &v1.ProviderRevision{}
 	rev.SetName("provider-nop-0123456789ab")
+	rev.Spec.Package = nop + ":v0.2.1"
+	rev.Status.ResolvedPackage = mirror + ":v0.2.1"
 
 	// pod returns a pod of the revision's runtime, in the runtime
-	// namespace, whose containers run the supplied image IDs, by name.
+	// namespace, whose containers run the supplied image IDs, by name. The
+	// runtime container runs the revision's resolved package, and others
+	// another image.
 	pod := func(name string, ids map[string]string) corev1.Pod {
 		p := corev1.Pod{}
 		p.SetNamespace("crossplane-system")
 		p.SetName(name)
 		p.SetLabels(map[string]string{v1.LabelRevision: rev.GetName()})
 		for _, c := range slices.Sorted(maps.Keys(ids)) {
+			image := "example.org/sidecar:v1"
+			if c == "package-runtime" {
+				image = rev.Status.ResolvedPackage
+			}
+			p.Spec.Containers = append(p.Spec.Containers, corev1.Container{Name: c, Image: image})
 			p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, corev1.ContainerStatus{Name: c, ImageID: ids[c]})
 		}
 		return p
@@ -743,16 +755,16 @@ func TestPodDigester(t *testing.T) {
 		"PodsAgree": {
 			reason: "Every pod's runtime container runs the same digest, which is what the runtime runs. Other containers, like sidecars, don't count.",
 			args: args{pods: []corev1.Pod{
-				pod("a", map[string]string{"package-runtime": nop + "@" + dNop031, "sidecar": "example.org/sidecar@" + dNop040}),
-				pod("b", map[string]string{"package-runtime": "docker-pullable://" + nop + "@" + dNop031}),
+				pod("a", map[string]string{"package-runtime": mirror + "@" + dNop031, "sidecar": "example.org/sidecar@" + dNop040}),
+				pod("b", map[string]string{"package-runtime": "docker-pullable://" + mirror + "@" + dNop031}),
 			}},
 			want: want{digest: dNop031},
 		},
 		"PodsDisagree": {
 			reason: "The runtime runs no one digest if its pods run different ones, for example because nodes pulled a tag that moved at different times.",
 			args: args{pods: []corev1.Pod{
-				pod("a", map[string]string{"package-runtime": nop + "@" + dNop031}),
-				pod("b", map[string]string{"package-runtime": nop + "@" + dNop040}),
+				pod("a", map[string]string{"package-runtime": mirror + "@" + dNop031}),
+				pod("b", map[string]string{"package-runtime": mirror + "@" + dNop040}),
 			}},
 		},
 		"NotARegistryDigest": {
@@ -765,7 +777,7 @@ func TestPodDigester(t *testing.T) {
 			reason: "A container that hasn't pulled its image yet has no image ID, and says nothing.",
 			args: args{pods: []corev1.Pod{
 				pod("a", map[string]string{"package-runtime": ""}),
-				pod("b", map[string]string{"package-runtime": nop + "@" + dNop031}),
+				pod("b", map[string]string{"package-runtime": mirror + "@" + dNop031}),
 			}},
 			want: want{digest: dNop031},
 		},
@@ -773,11 +785,11 @@ func TestPodDigester(t *testing.T) {
 			reason: "A pod that's being deleted doesn't count.",
 			args: args{pods: []corev1.Pod{
 				func() corev1.Pod {
-					p := pod("a", map[string]string{"package-runtime": nop + "@" + dNop021})
+					p := pod("a", map[string]string{"package-runtime": mirror + "@" + dNop021})
 					p.SetDeletionTimestamp(new(metav1.Now()))
 					return p
 				}(),
-				pod("b", map[string]string{"package-runtime": nop + "@" + dNop031}),
+				pod("b", map[string]string{"package-runtime": mirror + "@" + dNop031}),
 			}},
 			want: want{digest: dNop031},
 		},
@@ -785,18 +797,50 @@ func TestPodDigester(t *testing.T) {
 			reason: "Only the pods of the revision's runtime, in the runtime namespace, count.",
 			args: args{pods: []corev1.Pod{
 				func() corev1.Pod {
-					p := pod("a", map[string]string{"package-runtime": nop + "@" + dNop021})
+					p := pod("a", map[string]string{"package-runtime": mirror + "@" + dNop021})
 					p.SetLabels(map[string]string{v1.LabelRevision: "provider-nop-other"})
 					return p
 				}(),
 				func() corev1.Pod {
-					p := pod("b", map[string]string{"package-runtime": nop + "@" + dNop040})
+					p := pod("b", map[string]string{"package-runtime": mirror + "@" + dNop040})
 					p.SetNamespace("default")
 					return p
 				}(),
-				pod("c", map[string]string{"package-runtime": nop + "@" + dNop031}),
+				pod("c", map[string]string{"package-runtime": mirror + "@" + dNop031}),
 			}},
 			want: want{digest: dNop031},
+		},
+		"TerminatedPod": {
+			reason: "A pod that has terminated, like an evicted one, doesn't count.",
+			args: args{pods: []corev1.Pod{
+				func() corev1.Pod {
+					p := pod("a", map[string]string{"package-runtime": mirror + "@" + dNop021})
+					p.Status.Phase = corev1.PodFailed
+					return p
+				}(),
+				pod("b", map[string]string{"package-runtime": mirror + "@" + dNop031}),
+			}},
+			want: want{digest: dNop031},
+		},
+		"OtherRepository": {
+			reason: "A runtime container that runs an image from another repository than the revision's package, as a DeploymentRuntimeConfig may say it does, doesn't say which digest of the package the runtime runs.",
+			args: args{pods: []corev1.Pod{
+				func() corev1.Pod {
+					p := pod("a", map[string]string{"package-runtime": "example.org/debug/provider-nop@" + dNop031})
+					p.Spec.Containers[0].Image = "example.org/debug/provider-nop:v0.2.1"
+					return p
+				}(),
+			}},
+		},
+		"OtherVersion": {
+			reason: "A runtime container that runs another version of the revision's package, such as a debug build, doesn't say which digest of the revision's version the runtime runs.",
+			args: args{pods: []corev1.Pod{
+				func() corev1.Pod {
+					p := pod("a", map[string]string{"package-runtime": mirror + "@" + dNop031})
+					p.Spec.Containers[0].Image = mirror + ":v0.2.1-debug"
+					return p
+				}(),
+			}},
 		},
 		"NoPods": {
 			reason: "A runtime with no pods, for example one scaled to zero, doesn't say which digest it runs.",

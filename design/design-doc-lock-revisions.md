@@ -800,7 +800,12 @@ user turns it on, the package manager creates the first LockRevision from the
 active PackageRevisions. Each package keeps the revision it runs, pinned to the
 digest its runtime's pods run. The existing controllers record no digest, and a
 tag may have moved since they pulled it. A configuration, or a runtime whose
-pods don't say, pins the digest its tag resolves to. It labels a package as
+pods don't say, pins the digest its tag resolves to. Pods don't say if they
+disagree, if a DeploymentRuntimeConfig runs an image from another repository,
+or if the kubelet reports an image ID that isn't a registry digest. The image
+ID's form is up to the container runtime. One that reports a platform's
+manifest digest rather than the index's would pin that manifest, which nodes
+of another architecture can't run. It labels a package as
 installed by the package manager if its name matches the name the package
 manager would derive for it, and another active package depends on it. Users
 can remove the label from any package it gets wrong. Where the cluster already
@@ -818,10 +823,10 @@ objects, so a tag that moved can't change them. Each time Crossplane starts
 with the flag on, the package manager also locks any revision the existing
 controllers activated while the flag was off. It doesn't plan until it has
 locked what the control plane runs. While it can't, for example because the
-registry is down, the Lock's `Synced` condition says why. The exception is a
+registry is down, the Lock's `Synced` condition says why. The exceptions are a
 package whose running version the registry no longer serves, which no retry
-would fetch. Its revision keeps running, unlocked, and planning installs the
-package as if it were new.
+would fetch, and a package or dependency that isn't valid. Its revision keeps
+running, unlocked, and planning installs the package as if it were new.
 
 Turning the flag off returns control to the existing controllers, which find the
 Lock they expect. Their revision names differ, so they replace each revision

@@ -243,17 +243,30 @@ func NewPodDigester(pods client.Reader, namespace string) *PodDigester {
 
 // RuntimeDigest returns the digest every running pod of a revision's runtime
 // runs. It returns an empty string if no pod runs, if the pods run different
-// digests, or if the kubelet reports an image ID that isn't a registry digest,
-// such as that of an image loaded onto a node rather than pulled.
+// digests, if a pod's runtime container runs another image than the
+// revision's package, as a DeploymentRuntimeConfig may say it does, or if the kubelet reports an image ID that isn't a registry digest, such as
+// that of an image loaded onto a node rather than pulled.
 func (d *PodDigester) RuntimeDigest(ctx context.Context, rev v1.PackageRevision) (string, error) {
+	src, ver, err := plan.ParseRef(cmp.Or(rev.GetPackageRevisionStatus().ResolvedPackage, rev.GetPackageRevisionSpec().Package))
+	if err != nil {
+		return "", errors.Wrapf(err, "cannot parse the package of revision %s", rev.GetName())
+	}
 	l := &corev1.PodList{}
 	if err := d.pods.List(ctx, l, client.InNamespace(d.namespace), client.MatchingLabels{v1.LabelRevision: rev.GetName()}); err != nil {
 		return "", errors.Wrapf(err, "cannot list the runtime pods of revision %s", rev.GetName())
 	}
 	digest := ""
 	for _, p := range l.Items {
-		if meta.WasDeleted(&p) {
+		if meta.WasDeleted(&p) || p.Status.Phase == corev1.PodFailed || p.Status.Phase == corev1.PodSucceeded {
 			continue
+		}
+		for _, c := range p.Spec.Containers {
+			if c.Name != deployment.ContainerName {
+				continue
+			}
+			if s, v, err := plan.ParseRef(c.Image); err != nil || s != src || v != ver {
+				return "", nil
+			}
 		}
 		for _, cs := range p.Status.ContainerStatuses {
 			// A container that hasn't pulled its image yet has no
