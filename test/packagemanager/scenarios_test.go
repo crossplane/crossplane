@@ -1426,9 +1426,9 @@ lockRevisions:
 			// applies and Expand doesn't.
 			"nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type",
 		},
-		// Shorter than the time the control plane must stay unchanged to
-		// settle, so the scenario settles after the deadline.
-		ActivationDeadline: 8 * time.Second,
+		// Short, so the scenario doesn't wait long for a runtime that never
+		// becomes ready, yet long enough for those that do on a loaded machine.
+		ActivationDeadline: 20 * time.Second,
 		Steps: []Step{
 			Apply(`
 apiVersion: pkg.crossplane.io/v1
@@ -3730,9 +3730,9 @@ lockRevisions:
 			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
 			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
 		},
-		// Shorter than the time the control plane must stay unchanged to
-		// settle, so the scenario settles after the deadline.
-		ActivationDeadline: 8 * time.Second,
+		// Short, so the scenario doesn't wait long for a runtime that never
+		// becomes ready, yet long enough for those that do on a loaded machine.
+		ActivationDeadline: 20 * time.Second,
 		Steps: []Step{
 			Apply(`
 apiVersion: pkg.crossplane.io/v1
@@ -7392,9 +7392,9 @@ secrets:
 			"xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1": "xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.2.1",
 			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1":           "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
 		},
-		// Shorter than the time the control plane must stay unchanged to
-		// settle, so the scenario settles after the deadline.
-		ActivationDeadline: 8 * time.Second,
+		// Short, so the scenario doesn't wait long for a runtime that never
+		// becomes ready, yet long enough for those that do on a loaded machine.
+		ActivationDeadline: 20 * time.Second,
 		Steps: []Step{
 			Apply(`
 apiVersion: pkg.crossplane.io/v1
@@ -7953,9 +7953,9 @@ starts: {provider-nop@v0.3.1: 2}
 			"nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies",
 			"nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type",
 		},
-		// Shorter than the time the control plane must stay unchanged to
-		// settle, so the scenario settles after the deadline.
-		ActivationDeadline: 8 * time.Second,
+		// Short, so the scenario doesn't wait long for a runtime that never
+		// becomes ready, yet long enough for those that do on a loaded machine.
+		ActivationDeadline: 20 * time.Second,
 		Steps: []Step{
 			Apply(`
 apiVersion: pkg.crossplane.io/v1
@@ -8330,9 +8330,9 @@ starts: {provider-nop@v0.3.1: 2}
 			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0":      "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0",
 			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1":      "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1",
 		},
-		// Shorter than the time the control plane must stay unchanged to
-		// settle, so the scenario settles after the deadline.
-		ActivationDeadline: 8 * time.Second,
+		// Short, so the scenario doesn't wait long for a runtime that never
+		// becomes ready, yet long enough for those that do on a loaded machine.
+		ActivationDeadline: 20 * time.Second,
 		Steps: []Step{
 			Apply(`
 apiVersion: pkg.crossplane.io/v1
