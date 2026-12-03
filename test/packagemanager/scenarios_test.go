@@ -9555,7 +9555,9 @@ spec:
 			Settle{},
 			// Activation hands over provider-aws-account and
 			// provider-aws-scheduler first, and provider-aws-sfn once one
-			// of them is ready. provider-aws-account never is.
+			// of them is ready. provider-aws-account never is. Handing all
+			// three over at once would restart provider-aws-sfn's old
+			// runtime too.
 			Roll{Image: "xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0", Rollout: RolloutCrashlooping},
 			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
