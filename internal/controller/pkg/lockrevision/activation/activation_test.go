@@ -66,6 +66,11 @@ func TestActivation(t *testing.T) {
 
 		// until is how long the test runs.
 		until time.Duration
+
+		// offset is how long after t0 the test starts. Status records times
+		// to the second, so an offset of part of a second shows what a
+		// status round trip loses.
+		offset time.Duration
 	}
 	type want struct {
 		world world
@@ -135,6 +140,10 @@ func TestActivation(t *testing.T) {
 	// failGets makes the reconciler's client fail to get objects of the
 	// supplied kind once a case breaks it.
 	broken := map[string]bool{}
+
+	// deleted is a revision a case deleted, which a lagging cache may still
+	// show.
+	var deleted *v1.ProviderRevision
 	failGets := func(kind string) func(c client.WithWatch) client.Client {
 		return func(c client.WithWatch) client.Client {
 			return interceptor.NewClient(c, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -1017,6 +1026,7 @@ func TestActivation(t *testing.T) {
 				},
 				handoffs: 1,
 				until:    3 * time.Minute,
+				offset:   500 * time.Millisecond,
 			},
 			want: want{
 				world: world{
@@ -1032,6 +1042,51 @@ func TestActivation(t *testing.T) {
 					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-b": "provider-b-2", "provider-c": "provider-c-2"},
 				},
 				handingOver: 1,
+			},
+		},
+		"RollForwardRestoresRuntimeWhenCacheLagsDeletion": {
+			reason: "A new revision someone deleted after its hand-off finished, which activation's cache still shows, gets its old runtime back when rolling forward commits, because committing reads the revision from the API server.",
+			args: args{
+				objects:  upgradeABC(breaking),
+				packages: abc,
+				rollouts: map[string]Rollout{"provider-a-2": {Crashloops: true}},
+				cache: func(c client.WithWatch) client.Client {
+					return interceptor.NewClient(c, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if stale, ok := obj.(*v1.ProviderRevision); ok && key.Name == providerB2.Revision && deleted != nil {
+							deleted.DeepCopyInto(stale)
+							return nil
+						}
+						return c.Get(ctx, key, obj, opts...)
+					}})
+				},
+				at: map[time.Duration]func(*testing.T, client.Client, *fakeApplier){70 * time.Second: func(t *testing.T, c client.Client, _ *fakeApplier) {
+					t.Helper()
+					rev := &v1.ProviderRevision{}
+					if err := c.Get(context.Background(), types.NamespacedName{Name: providerB2.Revision}, rev); err != nil {
+						t.Fatalf("cannot get revision: %v", err)
+					}
+					if err := c.Delete(context.Background(), rev); err != nil {
+						t.Fatalf("cannot delete revision: %v", err)
+					}
+					deleted = rev
+				}},
+				until: 4 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a", "LockRevision/lock-2"}, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive,
+						"provider-b-1": v1.PackageRevisionActive,
+						"provider-c-1": v1.PackageRevisionInactive, "provider-c-2": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-b": "provider-b-1", "provider-c": "provider-c-2"},
+					Starts:    map[string]int{"provider-b-1": 2},
+				},
+				handingOver: 3,
 			},
 		},
 		"RollForwardLeavesRuntimeItCantStart": {
@@ -1370,6 +1425,7 @@ func TestActivation(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			clear(broken)
+			deleted = nil
 			server := newServer(tc.args.objects...)
 			var c client.Client = server
 			if tc.args.cache != nil {
@@ -1379,7 +1435,8 @@ func TestActivation(t *testing.T) {
 			rt.external = tc.args.external
 			rt.observe(t, server)
 			a := newFakeApplier(server)
-			clk := &clock{now: t0}
+			start := t0.Add(tc.args.offset)
+			clk := &clock{now: start}
 			opts := []ReconcilerOption{
 				WithAPIReader(server),
 				WithFetcher(fetcher(tc.args.packages)),
@@ -1399,12 +1456,12 @@ func TestActivation(t *testing.T) {
 			r := NewReconciler(c, opts...)
 
 			handingOver := 0
-			for ; !clk.now.After(t0.Add(tc.args.until)); clk.now = clk.now.Add(tick) {
-				if fn := tc.args.at[clk.now.Sub(t0)]; fn != nil {
+			for ; !clk.now.After(start.Add(tc.args.until)); clk.now = clk.now.Add(tick) {
+				if fn := tc.args.at[clk.now.Sub(start)]; fn != nil {
 					fn(t, server, a)
 				}
 				m := mode(t, server)
-				if since := clk.now.Sub(t0); since < tc.args.down[0] || since >= tc.args.down[1] {
+				if since := clk.now.Sub(start); since < tc.args.down[0] || since >= tc.args.down[1] {
 					_ = reconcileAll(t, r, c)
 				}
 				rt.step(t, server, clk.now)

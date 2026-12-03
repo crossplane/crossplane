@@ -146,9 +146,11 @@ type Reconciler struct {
 type ReconcilerOption func(*Reconciler)
 
 // WithAPIReader sets how the Reconciler reads a package or revision its cache
-// doesn't have yet. The package manager creates them just before the
-// LockRevision that needs them, so a lagging cache may not have them. By
-// default the Reconciler reads them through its client.
+// may not show as it is. The package manager creates them just before the
+// LockRevision that needs them, so a lagging cache may not have them. And
+// committing a LockRevision that rolled forward must see whether activation
+// just started a new revision, or someone deleted it. The reader should read
+// from the API server. By default the Reconciler reads through its client.
 func WithAPIReader(rd client.Reader) ReconcilerOption {
 	return func(r *Reconciler) { r.reader = rd }
 }
@@ -682,7 +684,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// do each even if another fails.
 			var finish, restore error
 			if rollForward {
-				finish = FinishHandOffs(ctx, r.client, lr, cs, now, r.namespace, r.external)
+				finish = FinishHandOffs(ctx, r.client, r.reader, lr, cs, now, r.namespace, r.external)
 				restore = errors.Wrap(Restore(ctx, r.client, r.apply, gone, r.namespace, r.external), "cannot restore old runtimes")
 			}
 			err = errors.Join(

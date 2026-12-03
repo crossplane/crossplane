@@ -159,10 +159,11 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 //
 // If it can't start a new runtime, it starts the old one again, points the
 // provider's Services back at it, and records the hand-off unfinished, so the
-// package keeps running and committing leaves it alone. A hand-off that
-// finished in this reconcile started its new runtime, whatever the supplied
-// changes, which we loaded before it did, say.
-func FinishHandOffs(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs []Change, now time.Time, namespace string, external map[string]bool) error {
+// package keeps running and committing leaves it alone. We read each new
+// revision with the supplied reader, which should read from the API server.
+// The supplied changes, and a cache, may not show that a hand-off has just
+// started a new runtime, and we mustn't start the old one beside it.
+func FinishHandOffs(ctx context.Context, c client.Client, rd client.Reader, lr *v1alpha1.LockRevision, cs []Change, now time.Time, namespace string, external map[string]bool) error {
 	changes := make(map[plan.Key]Change, len(cs))
 	for _, ch := range cs {
 		changes[ch.Key()] = ch
@@ -174,10 +175,17 @@ func FinishHandOffs(ctx context.Context, c client.Client, lr *v1alpha1.LockRevis
 		if !ok || !ch.HasRuntime() {
 			continue
 		}
-		if ho.FinishTime != nil && (ho.FinishTime.Equal(&metav1.Time{Time: now}) || ch.Revision.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive) {
+		// The supplied changes may show a new revision someone has
+		// deleted. Its package must run its old runtime.
+		to, err := GetRevision(ctx, rd, ho.Kind, ch.Revision.GetName())
+		if err != nil && !kerrors.IsNotFound(err) {
+			errs = append(errs, err)
 			continue
 		}
-		if err := SetDesiredState(ctx, c, ch.Revision, v1.PackageRevisionActive); err != nil {
+		if err == nil && to.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
+			err = SetDesiredState(ctx, c, to, v1.PackageRevisionActive)
+		}
+		if err != nil {
 			errs = append(errs, errors.Wrapf(err, "cannot hand %s over", ch.Key()))
 			ho.FinishTime = nil
 			if ch.From == nil {
