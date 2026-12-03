@@ -552,7 +552,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// become healthy, and gives up on a phase that makes no progress for
 	// the deadline, recording it as a failure.
 	rollForward := mode == v1alpha1.ReasonRollingForward
+
+	// fetch the packages the LockRevision changes, once a phase needs them.
 	var pkgs map[plan.Key]*content.Package
+	fetch := func() (err error) {
+		if pkgs == nil {
+			pkgs, err = FetchPackages(ctx, r.fetch, cs)
+		}
+		return err
+	}
 	for {
 		var waiting []string
 		var err error
@@ -564,7 +572,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// An old runtime would drop those fields from objects it
 			// updates, so once we add fields we can no longer abort.
 			// We record that before we add any.
-			if pkgs, err = FetchPackages(ctx, r.fetch, cs); err != nil {
+			if err = fetch(); err != nil {
 				break
 			}
 			if lr.Status.OnFailure == v1alpha1.FailureActionAbort {
@@ -605,20 +613,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		case v1alpha1.PhasePromote:
 			// Promote each schema to its new version, keeping the
 			// fields and versions it removes until we contract it.
-			if pkgs == nil {
-				if pkgs, err = FetchPackages(ctx, r.fetch, cs); err != nil {
-					break
-				}
+			if err = fetch(); err == nil {
+				waiting, err = Stage(ctx, r.client, r.apply, cs, pkgs, schema.Promote, PromoteOwner, false)
 			}
-			waiting, err = Stage(ctx, r.client, r.apply, cs, pkgs, schema.Promote, PromoteOwner, false)
 
 		case v1alpha1.PhaseCompose:
-			if pkgs == nil {
-				if pkgs, err = FetchPackages(ctx, r.fetch, cs); err != nil {
-					break
-				}
+			if err = fetch(); err == nil {
+				err = Compose(ctx, r.client, r.apply, cs, pkgs)
 			}
-			err = Compose(ctx, r.client, r.apply, cs, pkgs)
 
 		case v1alpha1.PhaseCommit:
 			// Wait for every package the LockRevision changes to
@@ -634,10 +636,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 				if waiting = Unhealthy(cs); len(waiting) > 0 {
 					break
 				}
-				if pkgs == nil {
-					if pkgs, err = FetchPackages(ctx, r.fetch, cs); err != nil {
-						break
-					}
+				if err = fetch(); err != nil {
+					break
 				}
 				if contracts, err = Contracts(ctx, r.client, cs, pkgs); err != nil {
 					err = errors.Wrap(err, "cannot tell whether schemas need contracting")
