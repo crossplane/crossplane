@@ -352,7 +352,22 @@ func TestLockRevisionReinstallsDeletedDependency(t *testing.T) {
 				funcs.DeleteResources(manifests, "configuration.yaml"),
 				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "configuration.yaml"),
 				// The package manager leaves the provider installed after
-				// the configuration that needed it goes.
+				// the configuration that needed it goes. We delete it once
+				// the active LockRevision no longer locks the
+				// configuration. Until then the configuration still needs
+				// it, so the package manager would install it again.
+				funcs.ListedResourcesValidatedWithin(3*time.Minute, &v1alpha1.LockRevisionList{}, 1, func(o k8s.Object) bool {
+					lr, ok := o.(*v1alpha1.LockRevision)
+					if !ok || lr.GetCondition(v1alpha1.TypeActive).Status != corev1.ConditionTrue {
+						return false
+					}
+					for _, p := range lr.Spec.Packages {
+						if p.Kind == pkgv1.ConfigurationKind && p.Name == "e2e-lock-revisions-reinstall" {
+							return false
+						}
+					}
+					return true
+				}),
 				deleteObject(dependency),
 				funcs.ResourceDeletedWithin(3*time.Minute, dependency),
 			)).
