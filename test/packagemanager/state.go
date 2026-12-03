@@ -34,6 +34,7 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
@@ -330,28 +331,29 @@ func (h *Harness) Observe(ctx context.Context) (State, error) { //nolint:gocogni
 		return ref.Kind + "/" + norm(ref.Name)
 	}
 
-	installed := []client.ObjectList{
-		&extv1.CustomResourceDefinitionList{},
-		&apiextensionsv1alpha1.ManagedResourceDefinitionList{},
-		&apiextensionsv2.CompositeResourceDefinitionList{},
-		&apiextensionsv1.CompositionList{},
-		&admv1.ValidatingWebhookConfigurationList{},
-		&admv1.MutatingWebhookConfigurationList{},
+	// Only their metadata matters. CRDs and MRDs carry whole schemas, which
+	// cost the API server and the harness a lot of CPU to list in full
+	// several times a second.
+	installed := []schema.GroupVersionKind{
+		extv1.SchemeGroupVersion.WithKind("CustomResourceDefinition"),
+		apiextensionsv1alpha1.ManagedResourceDefinitionGroupVersionKind,
+		apiextensionsv2.CompositeResourceDefinitionGroupVersionKind,
+		apiextensionsv1.CompositionGroupVersionKind,
+		admv1.SchemeGroupVersion.WithKind("ValidatingWebhookConfiguration"),
+		admv1.SchemeGroupVersion.WithKind("MutatingWebhookConfiguration"),
 	}
-	for _, l := range installed {
+	for _, gvk := range installed {
+		l := &metav1.PartialObjectMetadataList{}
+		l.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
 		if err := c.List(ctx, l); err != nil {
 			return State{}, errors.Wrap(err, "cannot list objects packages install")
 		}
-		objs, err := metaObjects(l)
-		if err != nil {
-			return State{}, err
-		}
-		for _, o := range objs {
-			kind := h.kind(o)
-			if kind == "CustomResourceDefinition" && h.coreCRDs[o.GetName()] {
+		for i := range l.Items {
+			o := &l.Items[i]
+			if gvk.Kind == "CustomResourceDefinition" && h.coreCRDs[o.GetName()] {
 				continue
 			}
-			s.Controllers = append(s.Controllers, Controlled{Object: kind + "/" + o.GetName(), Controller: controller(o)})
+			s.Controllers = append(s.Controllers, Controlled{Object: gvk.Kind + "/" + o.GetName(), Controller: controller(o)})
 		}
 	}
 
@@ -579,39 +581,6 @@ func conditions(o conditioned, types []xpv2.ConditionType) []Condition {
 		return nil
 	}
 	return out
-}
-
-func metaObjects(l client.ObjectList) ([]client.Object, error) {
-	var out []client.Object
-	switch l := l.(type) {
-	case *extv1.CustomResourceDefinitionList:
-		for i := range l.Items {
-			out = append(out, &l.Items[i])
-		}
-	case *apiextensionsv1alpha1.ManagedResourceDefinitionList:
-		for i := range l.Items {
-			out = append(out, &l.Items[i])
-		}
-	case *apiextensionsv2.CompositeResourceDefinitionList:
-		for i := range l.Items {
-			out = append(out, &l.Items[i])
-		}
-	case *apiextensionsv1.CompositionList:
-		for i := range l.Items {
-			out = append(out, &l.Items[i])
-		}
-	case *admv1.ValidatingWebhookConfigurationList:
-		for i := range l.Items {
-			out = append(out, &l.Items[i])
-		}
-	case *admv1.MutatingWebhookConfigurationList:
-		for i := range l.Items {
-			out = append(out, &l.Items[i])
-		}
-	default:
-		return nil, errors.Errorf("unsupported list %T", l)
-	}
-	return out, nil
 }
 
 // revisionNames maps each revision's name to its normalised name.
