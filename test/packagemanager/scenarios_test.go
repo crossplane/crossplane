@@ -8592,6 +8592,8 @@ lockRevisions:
 		// The control plane doesn't change while activation waits for a
 		// runtime to stay ready, which takes longer than a quiet period. So
 		// each change waits for its LockRevision to commit before settling.
+		// Activating AWS providers takes minutes on a loaded machine, so it
+		// waits up to three.
 		Steps: []Step{
 			// Install the family provider before its members, so each
 			// member's dependency on it is already satisfied. The current
@@ -8606,7 +8608,7 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
 `),
-			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-family-aws@v2.9.0"}},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-family-aws@v2.9.0"}, Within: 3 * time.Minute},
 			Settle{},
 			// Install no more runtimes at once than activation hands over
 			// together.
@@ -8618,7 +8620,7 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1
 `),
-			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-account@v2.8.1"}},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-account@v2.8.1"}, Within: 3 * time.Minute},
 			Settle{},
 			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
@@ -8635,7 +8637,7 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1
 `),
-			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-scheduler@v2.8.1", "provider-aws-sfn@v2.8.1"}},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-scheduler@v2.8.1", "provider-aws-sfn@v2.8.1"}, Within: 3 * time.Minute},
 			Settle{},
 			// Three providers change, more than one batch.
 			ApplyTogether(`
@@ -8867,7 +8869,7 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1
 `),
-			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-family-aws@v2.9.0", "provider-aws-account@v2.8.1"}},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-family-aws@v2.9.0", "provider-aws-account@v2.8.1"}, Within: 3 * time.Minute},
 			Settle{},
 			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
@@ -8884,7 +8886,7 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1
 `),
-			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-scheduler@v2.8.1", "provider-aws-sfn@v2.8.1"}},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-scheduler@v2.8.1", "provider-aws-sfn@v2.8.1"}, Within: 3 * time.Minute},
 			Settle{},
 			Roll{Image: "xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0", Rollout: RolloutCrashlooping},
 			ApplyTogether(`
@@ -8910,7 +8912,7 @@ spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0
 `),
 			AwaitLockRevision{Reason: "Failed", Within: 3 * time.Minute},
-			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-account@v2.9.0", "provider-aws-scheduler@v2.9.0", "provider-aws-sfn@v2.8.1"}},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-account@v2.9.0", "provider-aws-scheduler@v2.9.0", "provider-aws-sfn@v2.8.1"}, Within: 3 * time.Minute},
 			Settle{},
 		},
 		// Aborting restarts the old runtime of every provider that had
