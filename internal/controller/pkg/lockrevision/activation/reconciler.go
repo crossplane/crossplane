@@ -667,14 +667,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 				}
 			}
 
-			// Stop the revisions the LockRevision handed over from,
-			// delete what they installed that the new revisions
-			// don't, and delete the packages it replaced. Then point
-			// each provider's Services at the revision that serves,
-			// even if the revision didn't change. Another package
-			// manager may have run since the previous LockRevision
-			// activated. We do both even if one fails.
+			// A LockRevision that gave up rolling forward may not
+			// have finished handing every runtime over, because an
+			// error stopped it. We finish, then stop the revisions
+			// the LockRevision handed over from, delete what they
+			// installed that the new revisions don't, and delete the
+			// packages it replaced. Then we point each provider's
+			// Services at the revision that serves, even if the
+			// revision didn't change. Another package manager may
+			// have run since the previous LockRevision activated. We
+			// do each even if another fails.
+			var finish error
+			if rollForward {
+				finish = FinishHandOffs(ctx, r.client, lr, cs, now)
+			}
 			err = errors.Join(
+				finish,
 				errors.Wrap(Retire(ctx, r.client, lr, cs, !rollForward), "cannot retire old revisions"),
 				errors.Wrap(PointServices(ctx, r.client, lr, r.namespace, r.external), "cannot point provider Services"),
 			)

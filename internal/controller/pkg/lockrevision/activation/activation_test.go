@@ -778,8 +778,44 @@ func TestActivation(t *testing.T) {
 				handingOver: 1,
 			},
 		},
+		"RollForwardFinishesHandOffsAfterErrors": {
+			reason: "Errors while giving up on handing over, here failing once to stop one old runtime and for a while to start another new one, don't leave a provider running two runtimes or none. Committing finishes each hand-off, retrying until it can.",
+			args: args{
+				objects:  upgradeABCD(true, breaking),
+				packages: abcd,
+				rollouts: map[string]Rollout{"provider-a-2": {Crashloops: true}},
+				cache: func(c client.WithWatch) client.Client {
+					failures := map[string]int{providerC2.Revision: 5, providerD1.Revision: 1}
+					return interceptor.NewClient(c, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						if failures[obj.GetName()] > 0 {
+							failures[obj.GetName()]--
+							return errBoom
+						}
+						return c.Patch(ctx, obj, patch, opts...)
+					}})
+				},
+				handoffs: 1,
+				until:    4 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a", "LockRevision/lock-2"}, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive,
+						"provider-b-1": v1.PackageRevisionInactive, "provider-b-2": v1.PackageRevisionActive,
+						"provider-c-1": v1.PackageRevisionInactive, "provider-c-2": v1.PackageRevisionActive,
+						"provider-d-1": v1.PackageRevisionInactive, "provider-d-2": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-c": "provider-c-2", "provider-d": "provider-d-2"},
+				},
+				handingOver: 1,
+			},
+		},
 		"RollForwardLeavesRuntimeItCantStart": {
-			reason: "A runtime rolling forward can't hand over to stays as it was when activation gives up. Its old runtime keeps running and serving its Service, rather than leave the provider with no runtime.",
+			reason: "A runtime rolling forward can't start stays as it was. Giving up on handing over, then on committing, leaves its old runtime running and serving its Service, rather than leave the provider with no runtime.",
 			args: args{
 				objects:  upgradeABCD(true, breaking),
 				packages: abcd,
@@ -799,7 +835,7 @@ func TestActivation(t *testing.T) {
 				world: world{
 					LockRevisions: map[string]summary{
 						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
-						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a", "LockRevision/lock-2"}, Finalizer: true},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a", "LockRevision/lock-2", "LockRevision/lock-2"}, Finalizer: true},
 					},
 					DesiredStates: map[string]v1.PackageRevisionDesiredState{
 						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive,

@@ -145,6 +145,34 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 	return waiting, nil
 }
 
+// FinishHandOffs finishes handing over each runtime a LockRevision didn't,
+// because it gave up rolling forward and an error stopped a hand-off. It
+// starts each new runtime and records its hand-off finished, so Retire then
+// stops the old one. A runtime it can't start keeps its old one.
+func FinishHandOffs(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs []Change, now time.Time) error {
+	changes := make(map[plan.Key]Change, len(cs))
+	for _, ch := range cs {
+		changes[ch.Key()] = ch
+	}
+	var errs []error
+	for i := range lr.Status.HandOffs {
+		ho := &lr.Status.HandOffs[i]
+		ch, ok := changes[plan.Key{Kind: ho.Kind, Name: ho.Name}]
+		if !ok || !ch.HasRuntime() || ho.FinishTime != nil {
+			continue
+		}
+		if err := SetDesiredState(ctx, c, ch.Revision, v1.PackageRevisionActive); err != nil {
+			errs = append(errs, errors.Wrapf(err, "cannot hand %s over", ch.Key()))
+			continue
+		}
+		if ho.StartTime == nil {
+			ho.StartTime = &metav1.Time{Time: now}
+		}
+		ho.FinishTime = &metav1.Time{Time: now}
+	}
+	return errors.Join(errs...)
+}
+
 // HandOver takes a step to hand a package's runtime over to its new revision.
 // It returns true once the new runtime is ready, or, if rolling forward, once
 // it starts the new runtime. Otherwise it says what it waits for.
