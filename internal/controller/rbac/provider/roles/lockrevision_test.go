@@ -149,14 +149,34 @@ func TestAccesses(t *testing.T) {
 			},
 		},
 		"SkippedDependencyNotLocked": {
-			reason: "A provider whose unresolved dependency no locked provider satisfies may use only its own APIs.",
+			reason: "A provider whose dependencies the package manager didn't resolve, and that no locked provider satisfies, has an unresolved dependency.",
 			lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
 				provider(account, "account", "account-1", v1alpha1.LockedDependency{Kind: new(v1.ProviderKind), Package: "xpkg.example.org/acme/provider-other"}),
 				provider(family, "family", "family-1"),
 			)},
 			want: map[string]Access{
-				"account-1": {},
+				"account-1": {Unresolved: true},
 				"family-1":  {},
+			},
+		},
+		"UnresolvedDependency": {
+			reason: "A provider whose dependency adoption couldn't link to a locked provider, for example because it couldn't fetch the family provider, has an unresolved dependency. It still depends on the providers its other dependencies resolve to.",
+			lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
+				provider(account, "account", "account-1", v1alpha1.LockedDependency{Kind: new(v1.ProviderKind), Package: "xpkg.example.org/acme/provider-unfetched"}, dependsOn(v1.ProviderKind, "family")),
+				provider(family, "family", "family-1"),
+			)},
+			want: map[string]Access{
+				"account-1": {Write: []string{"family-1"}, Unresolved: true},
+				"family-1":  {},
+			},
+		},
+		"DependencyNotLocked": {
+			reason: "A provider whose dependency names a provider its LockRevision doesn't lock, for example one a user deleted, has an unresolved dependency.",
+			lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
+				provider(account, "account", "account-1", dependsOn(v1.ProviderKind, "family")),
+			)},
+			want: map[string]Access{
+				"account-1": {Unresolved: true},
 			},
 		},
 		"AnotherOrg": {
@@ -434,6 +454,20 @@ func TestReconcileLockRevisions(t *testing.T) {
 				{Group: "aws.example.org", Plural: "accounts"},
 				{Group: "aws.example.org", Plural: "providerconfigs"},
 				{Group: "ec2.example.org", Plural: "instances"},
+			}},
+		},
+		"UnresolvedDependency": {
+			reason: "A revision with a dependency no running LockRevision locks a provider for may also use its family's resources, as it would without LockRevisions. Adoption may not have been able to fetch its family provider.",
+			cluster: cluster{
+				revisions: []v1.ProviderRevision{accountRev, familyRev},
+				crds:      crds,
+				lrs: []v1alpha1.LockRevision{lockRevision("a", 1, v1alpha1.ReasonCommitted,
+					provider(account, "account", "account-1", v1alpha1.LockedDependency{Kind: new(v1.ProviderKind), Package: family}),
+				)},
+			},
+			want: want{resources: []Resource{
+				{Group: "aws.example.org", Plural: "accounts"},
+				{Group: "aws.example.org", Plural: "providerconfigs"},
 			}},
 		},
 		"RevisionNotFound": {

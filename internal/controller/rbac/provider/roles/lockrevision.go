@@ -61,6 +61,11 @@ type Access struct {
 	// Excluded is the sources of the providers it depends on whose APIs it
 	// may not use, because they're from another registry or org.
 	Excluded []string
+
+	// Unresolved is true if it depends on a provider no LockRevision locks,
+	// for example because adoption couldn't fetch the provider that
+	// satisfies the dependency, or couldn't tell that one does.
+	Unresolved bool
 }
 
 // Accesses returns the access of every provider revision the supplied
@@ -70,7 +75,8 @@ type Access struct {
 // dependencies, as its LockRevision records. A provider installed with
 // skipDependencyResolution has no satisfied dependencies, so it depends on the
 // provider from each repository it declares a dependency on, if its
-// LockRevision locks one.
+// LockRevision locks one. A provider dependency that leads to no provider its
+// LockRevision locks is unresolved.
 //
 // Any package can declare a dependency on any provider, and claim to be part of
 // its family. A provider only gets access to the APIs of providers from the
@@ -80,9 +86,10 @@ type Access struct {
 func Accesses(lrs []v1alpha1.LockRevision) map[string]Access {
 	out := map[string]Access{}
 	for _, lr := range lrs {
-		providers, dependsOn := dependencies(lr)
+		providers, dependsOn, unresolved := dependencies(lr)
 		for name, p := range providers {
 			a := out[p.Revision]
+			a.Unresolved = a.Unresolved || unresolved[name]
 			for other, o := range providers {
 				switch {
 				case other == name:
@@ -102,9 +109,10 @@ func Accesses(lrs []v1alpha1.LockRevision) map[string]Access {
 	return out
 }
 
-// dependencies returns the providers a LockRevision locks, by name, and the
-// names of the providers each depends on.
-func dependencies(lr v1alpha1.LockRevision) (providers map[string]v1alpha1.LockedPackage, dependsOn map[string]map[string]bool) {
+// dependencies returns the providers a LockRevision locks, by name, the names
+// of the providers each depends on, and whether each depends on a provider the
+// LockRevision doesn't lock.
+func dependencies(lr v1alpha1.LockRevision) (providers map[string]v1alpha1.LockedPackage, dependsOn map[string]map[string]bool, unresolved map[string]bool) {
 	providers = map[string]v1alpha1.LockedPackage{}
 	repository := map[string][]string{}
 	for _, p := range lr.Spec.Packages {
@@ -116,6 +124,7 @@ func dependencies(lr v1alpha1.LockRevision) (providers map[string]v1alpha1.Locke
 	}
 
 	dependsOn = map[string]map[string]bool{}
+	unresolved = map[string]bool{}
 	for name, p := range providers {
 		dependsOn[name] = map[string]bool{}
 		for _, d := range p.Dependencies {
@@ -135,12 +144,16 @@ func dependencies(lr v1alpha1.LockRevision) (providers map[string]v1alpha1.Locke
 					dep = candidates[0]
 				}
 			}
-			if _, ok := providers[dep]; ok && dep != name {
+			_, ok := providers[dep]
+			switch {
+			case !ok:
+				unresolved[name] = true
+			case dep != name:
 				dependsOn[name][dep] = true
 			}
 		}
 	}
-	return providers, dependsOn
+	return providers, dependsOn, unresolved
 }
 
 // Users returns the provider revisions that may use a provider revision's

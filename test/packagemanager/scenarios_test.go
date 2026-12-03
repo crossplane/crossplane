@@ -2546,6 +2546,181 @@ secrets:
 - {name: provider-nop-tls-server, controller: Provider/provider-nop}
 `),
 	},
+	"TurnOnLockRevisionsWhenFamilyNotServed": {
+		Reason:         "Turning LockRevisions on when the registry no longer serves a family provider leaves it running unlocked, and its members keep the access to its APIs they had.",
+		Classification: Keep,
+		Evidence:       "Migration: a package whose running version the registry no longer serves keeps running, unlocked. Other Package Features: each member of a provider family may use the family provider's ProviderConfigs.",
+		RBAC:           true,
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0":  "xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0",
+			"xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0": "xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0",
+		},
+		Steps: []Step{
+			Switch{To: CurrentPackageManager},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-account
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+`),
+			Settle{},
+			Fail{Repository: "xpkg.crossplane.io/crossplane-contrib/provider-family-aws", Status: http.StatusNotFound},
+			Switch{To: LockRevisionsPackageManager},
+			Settle{},
+		},
+		// Adoption locks only the member. Nothing locks the family
+		// provider, whose health is unknown, and planning holds it back
+		// because it can't fetch it. The member's dependency on it is
+		// unresolved, so the member may use its family's APIs, as it
+		// could before LockRevisions turned on. So may the family
+		// provider, which no LockRevision locks.
+		Want: MustParseState(`
+lock:
+- name: provider-aws-account@v2.9.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-account
+  version: v2.9.0
+  dependencies:
+  - {package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws, constraints: '>= 0.0.0', type: Provider}
+lockConditions:
+- {type: Resolved, status: "False", reason: DependencyResolutionFailed}
+packages:
+- kind: Provider
+  name: crossplane-contrib-provider-family-aws
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  currentRevision: crossplane-contrib-provider-family-aws@v2.9.0
+  conditions:
+  - {type: Healthy, status: "False", reason: UnhealthyPackageRevision}
+  - {type: Installed, status: "False", reason: UnpackingPackage}
+- kind: Provider
+  name: provider-aws-account
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  currentRevision: provider-aws-account@v2.9.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+revisions:
+- kind: ProviderRevision
+  name: crossplane-contrib-provider-family-aws@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: Unknown, reason: UnknownPackageRevisionHealth}
+  - {type: RuntimeHealthy, status: Unknown, reason: UnknownPackageRevisionHealth}
+- kind: ProviderRevision
+  name: provider-aws-account@v2.9.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+controllers:
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/clusterproviderconfigs.aws.m.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.m.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigs.aws.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.m.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/providerconfigusages.aws.upbound.io, controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0}
+- {object: CustomResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: CustomResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/alternatecontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/primarycontacts.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/regions.account.aws.m.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+- {object: ManagedResourceDefinition/regions.account.aws.upbound.io, controller: ProviderRevision/provider-aws-account@v2.9.0}
+deployments:
+- name: crossplane-contrib-provider-family-aws@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
+  replicas: 1
+  controller: ProviderRevision/crossplane-contrib-provider-family-aws@v2.9.0
+- name: provider-aws-account@v2.9.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0@sha256:24daad64969e7a0663ecad46c4d04f280ec7c32d039dae7eaf3af47aaa4d8ef9
+  replicas: 1
+  controller: ProviderRevision/provider-aws-account@v2.9.0
+services:
+- {name: crossplane-contrib-provider-family-aws, selects: crossplane-contrib-provider-family-aws@v2.9.0, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: provider-aws-account, selects: provider-aws-account@v2.9.0, controller: Provider/provider-aws-account}
+secrets:
+- {name: crossplane-contrib-provider-family-aws-tls-client, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: crossplane-contrib-provider-family-aws-tls-server, controller: Provider/crossplane-contrib-provider-family-aws}
+- {name: provider-aws-account-tls-client, controller: Provider/provider-aws-account}
+- {name: provider-aws-account-tls-server, controller: Provider/provider-aws-account}
+grants:
+- revision: crossplane-contrib-provider-family-aws@v2.9.0
+  rules:
+  - verbs: '*'
+    apis:
+    - configmaps
+    - configmaps.coordination.k8s.io
+    - configmaps.events.k8s.io
+    - events
+    - events.coordination.k8s.io
+    - events.events.k8s.io
+    - leases
+    - leases.coordination.k8s.io
+    - leases.events.k8s.io
+    - secrets
+    - secrets.coordination.k8s.io
+    - secrets.events.k8s.io
+  - verbs: create,get,list,patch,update,watch
+    apis:
+    - alternatecontacts.account.aws.m.upbound.io
+    - alternatecontacts.account.aws.upbound.io
+    - clusterproviderconfigs.aws.m.upbound.io
+    - primarycontacts.account.aws.m.upbound.io
+    - primarycontacts.account.aws.upbound.io
+    - providerconfigs.aws.m.upbound.io
+    - providerconfigs.aws.upbound.io
+    - providerconfigusages.aws.m.upbound.io
+    - providerconfigusages.aws.upbound.io
+    - regions.account.aws.m.upbound.io
+    - regions.account.aws.upbound.io
+  - verbs: get,list,watch
+    apis:
+    - customresourcedefinitions.apiextensions.k8s.io
+- revision: provider-aws-account@v2.9.0
+  rules:
+  - verbs: '*'
+    apis:
+    - configmaps
+    - configmaps.coordination.k8s.io
+    - configmaps.events.k8s.io
+    - events
+    - events.coordination.k8s.io
+    - events.events.k8s.io
+    - leases
+    - leases.coordination.k8s.io
+    - leases.events.k8s.io
+    - secrets
+    - secrets.coordination.k8s.io
+    - secrets.events.k8s.io
+  - verbs: create,get,list,patch,update,watch
+    apis:
+    - alternatecontacts.account.aws.m.upbound.io
+    - alternatecontacts.account.aws.upbound.io
+    - clusterproviderconfigs.aws.m.upbound.io
+    - primarycontacts.account.aws.m.upbound.io
+    - primarycontacts.account.aws.upbound.io
+    - providerconfigs.aws.m.upbound.io
+    - providerconfigs.aws.upbound.io
+    - providerconfigusages.aws.m.upbound.io
+    - providerconfigusages.aws.upbound.io
+    - regions.account.aws.m.upbound.io
+    - regions.account.aws.upbound.io
+  - verbs: get,list,watch
+    apis:
+    - customresourcedefinitions.apiextensions.k8s.io
+lockRevisions:
+- {desiredState: Active, active: "True", reason: Committed, locks: [provider-aws-account@v2.9.0]}
+`),
+	},
 	"TurnOffLockRevisions": {
 		Reason:         "Turning LockRevisions off returns control to the package manager that ran before, which keeps running what LockRevisions installed, then upgrades as usual.",
 		Classification: Keep,

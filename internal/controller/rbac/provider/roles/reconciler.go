@@ -310,7 +310,11 @@ func (r *Reconciler) definedResources(ctx context.Context, pr *v1.ProviderRevisi
 		// A revision no running LockRevision locks falls back to its
 		// family's APIs below. This happens while the package manager
 		// adopts the revisions it finds when LockRevisions turn on, and
-		// when core Crossplane doesn't use LockRevisions.
+		// when core Crossplane doesn't use LockRevisions. So does one
+		// that depends on a provider no running LockRevision locks, for
+		// example because adoption couldn't fetch it. Without LockRevisions
+		// it could use its family's APIs, and it would lose them for as
+		// long as the dependency stays unresolved.
 		//
 		// TODO(negz): Delete the family code below with the old package
 		// manager.
@@ -319,7 +323,10 @@ func (r *Reconciler) definedResources(ctx context.Context, pr *v1.ProviderRevisi
 			if err != nil {
 				return nil, err
 			}
-			return append(resources, others...), nil
+			resources = append(resources, others...)
+			if !a.Unresolved {
+				return resources, nil
+			}
 		}
 	}
 

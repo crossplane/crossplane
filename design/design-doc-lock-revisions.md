@@ -687,7 +687,9 @@ provider from another registry, though planning matches a dependency's
 repository whatever its registry. The RBAC manager says so with a warning event
 on the provider's revision. A revision no active or activating LockRevision
 locks, for example while the package manager adopts the revisions it finds,
-gets its family's APIs as it would without LockRevisions.
+gets its family's APIs as it would without LockRevisions. So does a revision
+with a provider dependency that resolves to no provider those LockRevisions
+lock, for example because adoption couldn't fetch its family provider.
 
 The LockRevision controller records in a LockRevision's status what it can't
 observe: the phase activation reached, the revision each changed package hands
