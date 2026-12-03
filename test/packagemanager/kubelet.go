@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -68,6 +69,9 @@ type Kubelet struct {
 	// pods is true if the kubelet runs a pod for each Deployment.
 	pods bool
 
+	// resolve returns the digest an image points to, as pulling it would.
+	resolve func(ctx context.Context, image string) (string, error)
+
 	// stopsAfter is how long the pods of a Deployment running an image
 	// take to stop once the Deployment goes.
 	stopsAfter map[string]time.Duration
@@ -82,10 +86,14 @@ type Kubelet struct {
 // A KubeletOption configures a stand-in kubelet.
 type KubeletOption func(k *Kubelet)
 
-// WithPods makes the stand-in kubelet run a pod for each Deployment.
-func WithPods() KubeletOption {
+// WithPods makes the stand-in kubelet run a pod for each Deployment. Each pod
+// reports the digest its container runs, which the supplied function resolves
+// its image to when the pod starts, as pulling the image would. A pod whose
+// image doesn't resolve reports none, as if it were still pulling.
+func WithPods(resolve func(ctx context.Context, image string) (string, error)) KubeletOption {
 	return func(k *Kubelet) {
 		k.pods = true
+		k.resolve = resolve
 	}
 }
 
@@ -271,6 +279,36 @@ func (k *Kubelet) runPods(ctx context.Context, ds []appsv1.Deployment) {
 		if err := k.client.Create(ctx, p); err == nil {
 			pods.Items = append(pods.Items, *p)
 		}
+	}
+
+	// A pod's container runs the digest its image pointed to when it
+	// started. A real kubelet may run an older one it already pulled.
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if !running[p.GetName()] || len(p.Status.ContainerStatuses) > 0 {
+			continue
+		}
+		c := p.Spec.Containers[0]
+		ref, err := name.ParseReference(c.Image)
+		if err != nil {
+			continue
+		}
+		d, err := k.resolve(ctx, c.Image)
+		if err != nil {
+			continue
+		}
+		p.Status = corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:    c.Name,
+				Image:   c.Image,
+				ImageID: ref.Context().Name() + "@" + d,
+				Ready:   true,
+				State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}},
+		}
+		// We'll see any error next tick, and try again.
+		_ = k.client.Status().Update(ctx, p)
 	}
 
 	k.mu.Lock()

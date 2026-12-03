@@ -160,6 +160,31 @@ func (r *Registry) push(ctx context.Context, ref, image string) error {
 	return r.putManifest(ctx, repo, to.Identifier(), img.MediaType, b)
 }
 
+// Resolve returns the digest a reference, a tag or a digest, points to now,
+// as a kubelet pulling it would. It ignores faults, which fail the package
+// manager's requests rather than the kubelet's.
+func (r *Registry) Resolve(ctx context.Context, ref string) (string, error) {
+	from, err := name.ParseReference(ref, name.StrictValidation)
+	if err != nil {
+		return "", errors.Wrapf(err, "cannot parse reference %q", ref)
+	}
+	if d, ok := from.(name.Digest); ok {
+		return d.DigestStr(), nil
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	repo := from.Context()
+	req := httptest.NewRequestWithContext(ctx, http.MethodHead, fmt.Sprintf("/v2/%s/%s/manifests/%s", repo.RegistryStr(), repo.RepositoryStr(), from.Identifier()), nil)
+	rec := httptest.NewRecorder()
+	r.inner.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		return "", errors.Errorf("cannot resolve %s: %d", ref, rec.Code)
+	}
+	return rec.Header().Get("Docker-Content-Digest"), nil
+}
+
 func (r *Registry) putManifest(ctx context.Context, repo name.Repository, ref, mediaType string, b []byte) error {
 	req := httptest.NewRequestWithContext(ctx, http.MethodPut, fmt.Sprintf("/v2/%s/%s/manifests/%s", repo.RegistryStr(), repo.RepositoryStr(), ref), bytes.NewReader(b))
 	req.Header.Set("Content-Type", mediaType)

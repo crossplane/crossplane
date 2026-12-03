@@ -26,8 +26,10 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	corev1 "k8s.io/api/core/v1"
 	kmeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -74,13 +76,14 @@ var (
 	s3APIs          = []string{"buckets.s3.aws.upbound.io"}
 )
 
-// A registry serves the contents of packages by reference.
+// A registry serves the contents of packages by reference. It doesn't serve
+// any other.
 type registry map[string]plan.Contents
 
 func (r registry) Get(_ context.Context, ref string, _ ...string) (plan.Contents, error) {
 	c, ok := r[ref]
 	if !ok {
-		return plan.Contents{}, errors.Errorf("%s: not found", ref)
+		return plan.Contents{}, errors.Wrapf(plan.ErrNotServed, "%s: 404 Not Found", ref)
 	}
 	return c, nil
 }
@@ -124,6 +127,19 @@ func (p private) Get(ctx context.Context, ref string, secrets ...string) (plan.C
 	return p.registry.Get(ctx, ref, secrets...)
 }
 
+// An outage fails every request for one source, as a registry outage would.
+type outage struct {
+	registry
+	source string
+}
+
+func (o outage) Get(ctx context.Context, ref string, secrets ...string) (plan.Contents, error) {
+	if src, _, _ := plan.ParseRef(ref); src == o.source {
+		return plan.Contents{}, errors.Errorf("%s: 503 Service Unavailable", ref)
+	}
+	return o.registry.Get(ctx, ref, secrets...)
+}
+
 func TestLock(t *testing.T) {
 	type args struct {
 		running []Running
@@ -134,6 +150,7 @@ func TestLock(t *testing.T) {
 	type want struct {
 		pkgs    []v1alpha1.LockedPackage
 		skipped []plan.Key
+		err     error
 	}
 
 	cases := map[string]struct {
@@ -226,8 +243,8 @@ func TestLock(t *testing.T) {
 				{APIVersion: plan.APIVersion, Kind: plan.KindProvider, Name: "provider-family-aws", InstalledBy: v1alpha1.InstalledByUser, Source: familyAWS, Version: "v2.9.0", Digest: dFamily290, Revision: "provider-family-aws-0123456789ab", Settings: runtimeDefaults, APIs: familyAPIs},
 			}},
 		},
-		"CannotFetch": {
-			reason: "Adoption skips a running package the registry can't serve, and locks the rest.",
+		"NotServed": {
+			reason: "Adoption skips a running package the registry no longer serves, and locks the rest. Retrying wouldn't fetch it.",
 			args: args{running: []Running{
 				{Kind: plan.KindProvider, Name: "unpullable", Ref: unpullable + ":v1.0.0", Revision: "unpullable-0123456789ab", Settings: runtimeDefaults, Controls: true},
 				{Kind: plan.KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", Revision: "provider-nop-0123456789ab", Settings: runtimeDefaults, Controls: true},
@@ -239,6 +256,17 @@ func TestLock(t *testing.T) {
 				skipped: []plan.Key{{Kind: plan.KindProvider, Name: "unpullable"}},
 			},
 		},
+		"RegistryOutage": {
+			reason: "Adoption returns an error if it can't fetch a running package for any other reason, such as a registry outage, rather than locking what runs without it.",
+			args: args{
+				running: []Running{
+					{Kind: plan.KindProvider, Name: "upbound-provider-family-aws", Ref: upFamilyAWS + ":v2.9.0", Revision: "upbound-provider-family-aws-0123456789ab", Settings: runtimeDefaults, Controls: true},
+					{Kind: plan.KindProvider, Name: "provider-aws-s3", Ref: upS3 + ":v2.9.0", Revision: "provider-aws-s3-0123456789ab", Settings: runtimeDefaults, Controls: true},
+				},
+				reg: outage{registry: reg(), source: upFamilyAWS},
+			},
+			want: want{err: cmpopts.AnyError},
+		},
 	}
 
 	for name, tc := range cases {
@@ -247,7 +275,10 @@ func TestLock(t *testing.T) {
 			if tc.args.reg != nil {
 				r = tc.args.reg
 			}
-			got, skipped := Lock(t.Context(), tc.args.running, r)
+			got, skipped, err := Lock(t.Context(), tc.args.running, r)
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\nLock(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
 			if diff := cmp.Diff(tc.want.pkgs, got, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nLock(...): -want, +got:\n%s", tc.reason, diff)
 			}
@@ -435,6 +466,15 @@ func (w *world) client() *test.MockClient {
 func TestAdoptOnce(t *testing.T) {
 	type args struct {
 		w *world
+
+		// reg defaults to reg().
+		reg plan.Registry
+
+		// runs is the digest each revision's runtime runs, by revision.
+		runs map[string]string
+
+		// digestErr is returned when adoption asks what a runtime runs.
+		digestErr error
 	}
 	type want struct {
 		err     error
@@ -528,6 +568,46 @@ func TestAdoptOnce(t *testing.T) {
 				patched: []client.Object{nopRev(dNop021), nopPkg(pm, map[string]string{"pkg.crossplane.io/installed-package": nop + ":v0.2.1"}, nop+":v0.2.1")},
 			},
 		},
+		"PinsRunningDigest": {
+			reason: "Adoption pins the digest a revision's runtime runs, rather than the one its tag resolves to now. The tag may have moved since the runtime pulled it.",
+			args: args{
+				w: &world{
+					pkgs: []v1.Package{nopPkg(nil, nil, nop+":v0.2.1"), cfgPkg},
+					revs: []v1.PackageRevision{nopRev(""), cfgRev},
+				},
+				runs: map[string]string{"crossplane-contrib-provider-nop-0123456789ab": dNop031},
+			},
+			want: want{
+				created: []client.Object{func() client.Object {
+					runs := lNop
+					runs.Digest = dNop031
+					return adopted("lock-1", 1, "", lCfg, runs)
+				}()},
+				patched: []client.Object{nopRev(dNop031), nopPkg(pm, map[string]string{"pkg.crossplane.io/installed-package": nop + ":v0.2.1"}, nop+":v0.2.1")},
+			},
+		},
+		"CannotTellRunningDigest": {
+			reason: "Adoption returns an error if it can't tell which digest a revision's runtime runs, rather than pinning the one its tag resolves to.",
+			args: args{
+				w: &world{
+					pkgs: []v1.Package{nopPkg(nil, nil, nop+":v0.2.1"), cfgPkg},
+					revs: []v1.PackageRevision{nopRev(""), cfgRev},
+				},
+				digestErr: errBoom,
+			},
+			want: want{err: cmpopts.AnyError},
+		},
+		"RegistryOutage": {
+			reason: "Adoption locks nothing while it can't fetch a package that runs, so planning doesn't start until it has locked what runs.",
+			args: args{
+				w: &world{
+					pkgs: []v1.Package{nopPkg(nil, nil, nop+":v0.2.1"), cfgPkg},
+					revs: []v1.PackageRevision{nopRev(""), cfgRev},
+				},
+				reg: outage{registry: reg(), source: nop},
+			},
+			want: want{err: cmpopts.AnyError},
+		},
 		"MissingAPI": {
 			reason: "A revision whose objects' API is gone controls nothing, rather than stopping adoption.",
 			args: args{w: &world{
@@ -608,7 +688,14 @@ func TestAdoptOnce(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			err := NewAdopter(tc.args.w.client(), reg()).AdoptOnce(t.Context())
+			var r plan.Registry = reg()
+			if tc.args.reg != nil {
+				r = tc.args.reg
+			}
+			d := RuntimeDigesterFn(func(_ context.Context, rev v1.PackageRevision) (string, error) {
+				return tc.args.runs[rev.GetName()], tc.args.digestErr
+			})
+			err := NewAdopter(tc.args.w.client(), r, WithRuntimeDigester(d)).AdoptOnce(t.Context())
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nAdoptOnce(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
@@ -617,6 +704,132 @@ func TestAdoptOnce(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.want.patched, tc.args.w.patched, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("\n%s\nAdoptOnce(...): -want patched, +got patched:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestPodDigester(t *testing.T) {
+	type args struct {
+		pods    []corev1.Pod
+		listErr error
+	}
+	type want struct {
+		digest string
+		err    error
+	}
+
+	rev := &v1.ProviderRevision{}
+	rev.SetName("provider-nop-0123456789ab")
+
+	// pod returns a pod of the revision's runtime, in the runtime
+	// namespace, whose containers run the supplied image IDs, by name.
+	pod := func(name string, ids map[string]string) corev1.Pod {
+		p := corev1.Pod{}
+		p.SetNamespace("crossplane-system")
+		p.SetName(name)
+		p.SetLabels(map[string]string{v1.LabelRevision: rev.GetName()})
+		for _, c := range slices.Sorted(maps.Keys(ids)) {
+			p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, corev1.ContainerStatus{Name: c, ImageID: ids[c]})
+		}
+		return p
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"PodsAgree": {
+			reason: "Every pod's runtime container runs the same digest, which is what the runtime runs. Other containers, like sidecars, don't count.",
+			args: args{pods: []corev1.Pod{
+				pod("a", map[string]string{"package-runtime": nop + "@" + dNop031, "sidecar": "example.org/sidecar@" + dNop040}),
+				pod("b", map[string]string{"package-runtime": "docker-pullable://" + nop + "@" + dNop031}),
+			}},
+			want: want{digest: dNop031},
+		},
+		"PodsDisagree": {
+			reason: "The runtime runs no one digest if its pods run different ones, for example because nodes pulled a tag that moved at different times.",
+			args: args{pods: []corev1.Pod{
+				pod("a", map[string]string{"package-runtime": nop + "@" + dNop031}),
+				pod("b", map[string]string{"package-runtime": nop + "@" + dNop040}),
+			}},
+		},
+		"NotARegistryDigest": {
+			reason: "An image ID that isn't a registry digest, such as that of an image loaded onto a node, doesn't say which digest the runtime runs.",
+			args: args{pods: []corev1.Pod{
+				pod("a", map[string]string{"package-runtime": dNop031}),
+			}},
+		},
+		"Pulling": {
+			reason: "A container that hasn't pulled its image yet has no image ID, and says nothing.",
+			args: args{pods: []corev1.Pod{
+				pod("a", map[string]string{"package-runtime": ""}),
+				pod("b", map[string]string{"package-runtime": nop + "@" + dNop031}),
+			}},
+			want: want{digest: dNop031},
+		},
+		"DeletedPod": {
+			reason: "A pod that's being deleted doesn't count.",
+			args: args{pods: []corev1.Pod{
+				func() corev1.Pod {
+					p := pod("a", map[string]string{"package-runtime": nop + "@" + dNop021})
+					p.SetDeletionTimestamp(new(metav1.Now()))
+					return p
+				}(),
+				pod("b", map[string]string{"package-runtime": nop + "@" + dNop031}),
+			}},
+			want: want{digest: dNop031},
+		},
+		"OtherRevisionsAndNamespaces": {
+			reason: "Only the pods of the revision's runtime, in the runtime namespace, count.",
+			args: args{pods: []corev1.Pod{
+				func() corev1.Pod {
+					p := pod("a", map[string]string{"package-runtime": nop + "@" + dNop021})
+					p.SetLabels(map[string]string{v1.LabelRevision: "provider-nop-other"})
+					return p
+				}(),
+				func() corev1.Pod {
+					p := pod("b", map[string]string{"package-runtime": nop + "@" + dNop040})
+					p.SetNamespace("default")
+					return p
+				}(),
+				pod("c", map[string]string{"package-runtime": nop + "@" + dNop031}),
+			}},
+			want: want{digest: dNop031},
+		},
+		"NoPods": {
+			reason: "A runtime with no pods, for example one scaled to zero, doesn't say which digest it runs.",
+		},
+		"ListError": {
+			reason: "We return an error if we can't list the runtime's pods.",
+			args:   args{listErr: errBoom},
+			want:   want{err: cmpopts.AnyError},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := &test.MockClient{MockList: func(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+				if tc.args.listErr != nil {
+					return tc.args.listErr
+				}
+				lo := &client.ListOptions{}
+				lo.ApplyOptions(opts)
+				l := list.(*corev1.PodList) //nolint:forcetypeassert // We only list pods.
+				for _, p := range tc.args.pods {
+					if p.GetNamespace() == lo.Namespace && lo.LabelSelector.Matches(labels.Set(p.GetLabels())) {
+						l.Items = append(l.Items, p)
+					}
+				}
+				return nil
+			}}
+			got, err := NewPodDigester(c, "crossplane-system").RuntimeDigest(t.Context(), rev)
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\nRuntimeDigest(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.digest, got); diff != "" {
+				t.Errorf("\n%s\nRuntimeDigest(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}
@@ -709,7 +922,7 @@ func TestAdopt(t *testing.T) {
 			args:   args{reg: &hanging{registry: reg()}, opts: []Option{WithBackoff(time.Millisecond, time.Millisecond), WithAttemptTimeout(10 * time.Millisecond)}},
 			want: want{
 				created: []client.Object{adopted(lNop)},
-				status:  []client.Object{cantAdopt(errors.Wrap(context.DeadlineExceeded, "cannot create LockRevision lock-1"))},
+				status:  []client.Object{cantAdopt(errors.Wrap(errors.Wrap(context.DeadlineExceeded, "cannot fetch Provider provider-nop"), "cannot lock the packages the control plane runs"))},
 				waits:   []time.Duration{time.Millisecond},
 			},
 		},

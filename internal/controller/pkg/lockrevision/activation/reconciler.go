@@ -540,6 +540,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// the deadline, recording it as a failure.
 	rollForward := mode == v1alpha1.ReasonRollingForward
 
+	// An adopted LockRevision locks what another package manager installed,
+	// as it is. The digest it pins may not be the one that installed what's
+	// live, for example if a tag moved since, so it applies no schemas or
+	// other objects, and deletes none. It only hands each runtime over to
+	// run the digest it pins. Later LockRevisions stage their schemas from
+	// the live ones.
+	adopted := history.IsAdopted(lr)
+
 	// fetch the packages the LockRevision changes, once a phase needs them.
 	var pkgs map[plan.Key]*content.Package
 	fetch := func() (err error) {
@@ -559,6 +567,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// An old runtime would drop those fields from objects it
 			// updates, so once we add fields we can no longer abort.
 			// We record that before we add any.
+			if adopted {
+				break
+			}
 			if err = fetch(); err != nil {
 				break
 			}
@@ -600,11 +611,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		case v1alpha1.PhasePromote:
 			// Promote each schema to its new version, keeping the
 			// fields and versions it removes until we contract it.
+			if adopted {
+				break
+			}
 			if err = fetch(); err == nil {
 				waiting, err = Stage(ctx, r.client, r.apply, cs, pkgs, schema.Promote, PromoteOwner, false)
 			}
 
 		case v1alpha1.PhaseCompose:
+			if adopted {
+				break
+			}
 			if err = fetch(); err == nil {
 				err = Compose(ctx, r.client, r.apply, cs, pkgs)
 			}
@@ -623,6 +640,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 				if waiting = Unhealthy(cs); len(waiting) > 0 {
 					break
 				}
+			}
+			if !rollForward && !adopted {
 				if err = fetch(); err != nil {
 					break
 				}
@@ -650,7 +669,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			err = errors.Join(
 				finish,
 				restore,
-				errors.Wrap(Retire(ctx, r.client, lr, cs, !rollForward), "cannot retire old revisions"),
+				errors.Wrap(Retire(ctx, r.client, lr, cs, !rollForward && !adopted), "cannot retire old revisions"),
 				errors.Wrap(PointServices(ctx, r.client, lr, cs, r.options), "cannot point provider Services"),
 			)
 

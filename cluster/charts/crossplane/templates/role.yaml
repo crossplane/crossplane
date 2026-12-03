@@ -10,8 +10,9 @@ metadata:
     {{- include "crossplane.labels" . | indent 4 }}
 rules:
 # The LockRevision package manager lists a package runtime's pods, to tell
-# whether a new runtime has started and waits to take over from an old one, and
-# whether a stopped runtime's pods are gone. Runtimes run in this namespace.
+# whether a new runtime has started and waits to take over from an old one,
+# whether a stopped runtime's pods are gone, and which digest a runtime another
+# package manager started runs. Runtimes run in this namespace.
 - apiGroups:
   - ""
   resources:

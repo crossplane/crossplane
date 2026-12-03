@@ -2389,6 +2389,163 @@ lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [crossplane-contrib-provider-nop@v0.2.1, depends-on-provider-nop@v0.2.1, function-dummy@v0.4.0]}
 `),
 	},
+	"TurnOnLockRevisionsAfterTagMoves": {
+		Reason:         "Turning LockRevisions on after a running provider's tag moved locks the digest the provider runs, and changes neither its runtime nor its schemas.",
+		Classification: Keep,
+		Evidence:       "Migration: until a root changes, the package manager leaves packages as they are, though each runtime restarts once to run its pinned digest. Planning: a breaking schema change needs approval.",
+		Registry: map[string]string{
+			"xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1": "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1",
+		},
+		Fields: []string{
+			"nopresources.nop.crossplane.io/v1alpha1/spec.providerRef",
+			"nopresources.nop.crossplane.io/v1alpha1/spec.managementPolicies",
+			"nopresources.nop.crossplane.io/v1alpha1/status.conditions#x-kubernetes-list-type",
+		},
+		// The provider's pods record the digest they pulled.
+		Pods: true,
+		Steps: []Step{
+			Switch{To: CurrentPackageManager},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+`),
+			Settle{},
+			// The tag moves to a version whose schema removes a field,
+			// which BreakingUpgradeAwaitsApproval shows needs approval.
+			Push{Ref: "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1", Image: "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0"},
+			Switch{To: LockRevisionsPackageManager},
+			Settle{},
+		},
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.2.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.upbound.io/crossplane-contrib/provider-nop
+  version: v0.2.1
+lockConditions:
+- {type: Resolved, status: "True", reason: DependencyResolutionSucceeded}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  currentRevision: provider-nop@v0.2.1
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.2.1
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.2.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.2.1}
+deployments:
+- name: provider-nop@v0.2.1
+  image: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.2.1
+services:
+- {name: provider-nop, selects: provider-nop@v0.2.1, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+fields:
+- nopresources.nop.crossplane.io/v1alpha1/spec.providerRef
+lockRevisions:
+- {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.2.1]}
+`),
+	},
+	"TurnOnLockRevisionsDuringRegistryOutage": {
+		Reason:         "Turning LockRevisions on while the registry can't serve a running package doesn't plan until the package manager has locked what runs, and the Lock says why.",
+		Classification: Keep,
+		Evidence:       "Migration: the package manager doesn't plan until it has locked what the control plane runs. While it can't, the Lock's Synced condition says why.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0":   "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
+			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0",
+		},
+		Steps: []Step{
+			Switch{To: CurrentPackageManager},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+`),
+			Settle{},
+			Fail{Repository: "xpkg.crossplane.io/crossplane-contrib/provider-nop", Status: http.StatusServiceUnavailable},
+			Switch{To: LockRevisionsPackageManager},
+			// A package installed while the package manager can't
+			// adopt waits to be planned.
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-dummy
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+`),
+			Settle{},
+		},
+		// The provider keeps running the revision the other package
+		// manager ran, unlocked, so its health is unknown (decision R-4).
+		// Its Service and TLS Secrets belong to the provider, as they do
+		// with LockRevisions. Nothing plans the function.
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.4.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
+  version: v0.4.0
+lockConditions:
+- {type: Resolved, status: "True", reason: DependencyResolutionSucceeded}
+- {type: Synced, status: "False", reason: ReconcileError}
+packages:
+- kind: Function
+  name: function-dummy
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+- kind: Provider
+  name: provider-nop
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  currentRevision: provider-nop@v0.4.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: Unknown, reason: UnknownPackageRevisionHealth}
+  - {type: RuntimeHealthy, status: Unknown, reason: UnknownPackageRevisionHealth}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.4.0}
+deployments:
+- name: provider-nop@v0.4.0
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.4.0
+services:
+- {name: provider-nop, selects: provider-nop@v0.4.0, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+`),
+	},
 	"TurnOffLockRevisions": {
 		Reason:         "Turning LockRevisions off returns control to the package manager that ran before, which keeps running what LockRevisions installed, then upgrades as usual.",
 		Classification: Keep,

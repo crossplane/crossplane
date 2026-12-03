@@ -192,6 +192,36 @@ func TestActivation(t *testing.T) {
 				handingOver: 1,
 			},
 		},
+		"AdoptedChangesNothing": {
+			reason: "An adopted LockRevision locks what another package manager installed. It applies none of its package's schemas, which may not be the live ones if a tag moved, and only points the provider's Service at the revision that runs.",
+			args: args{
+				objects: []client.Object{
+					committed("lock-1", 1, providerA1),
+					lockRevision("lock-2", 2, withPackages(providerA2), withBase("lock-1"), withOrigin(v1alpha1.LockRevisionAdopted)),
+					pkgObject(providerA1),
+					revision(providerA1, v1.PackageRevisionInactive, stopped()),
+					withRefs(revision(providerA2, v1.PackageRevisionActive, healthy(t0.Add(-time.Hour))), widgetsV1()),
+					service("provider-a", providerA1.Revision),
+					crdObject(owned(widgetsV1(), providerA2, providerA2)),
+				},
+				packages: map[string]*content.Package{ref(providerA2): pkg(widgetsV1AddsField())},
+				until:    2 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Committed", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive},
+					Selectors:     map[string]string{"provider-a": "provider-a-2"},
+					Controllers:   map[string]string{"CustomResourceDefinition/widgets.example.org": "provider-a-2"},
+					Fields:        map[string][]string{"widgets.example.org": {"a"}},
+					Versions:      map[string][]string{"widgets.example.org": {"v1"}},
+				},
+				handingOver: 0,
+			},
+		},
 		"AbortStopsNewRuntimeBeforeRestoringOld": {
 			reason: "An upgrade whose new runtime isn't ready by its deadline aborts. Aborting stops the new runtime, and starts the old one again only once the new one has stopped, so the two never run at once. The old revision gets back control of its schemas.",
 			args: args{

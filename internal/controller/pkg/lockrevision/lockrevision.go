@@ -79,7 +79,12 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		manager.WithRefresher(manager.NewIntervalRefresher(o.PollInterval)),
 		manager.WithLogger(ml),
 		manager.WithRecorder(mr))
-	ad := adoption.NewAdopter(mgr.GetClient(), reg, adoption.WithLogger(ml), adoption.WithRecorder(mr))
+	// Like the runtime controller, adoption reads pods without a cache,
+	// which would need access to every pod in the cluster.
+	ad := adoption.NewAdopter(mgr.GetClient(), reg,
+		adoption.WithRuntimeDigester(adoption.NewPodDigester(mgr.GetAPIReader(), o.Namespace)),
+		adoption.WithLogger(ml),
+		adoption.WithRecorder(mr))
 	if err := manager.Setup(mgr, m, ad.Adopt, ro); err != nil {
 		return errors.Wrap(err, "cannot set up the package manager controller")
 	}

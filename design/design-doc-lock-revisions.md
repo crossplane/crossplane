@@ -716,7 +716,7 @@ A LockRevision has these fields. Every field of the spec except
 |---|---|
 | `spec.revision` | The LockRevision's number. The highest is the newest. The LockRevision is named `lock-<revision>`. |
 | `spec.desiredState` | `Active` or `Inactive`. A LockRevision that needs approval is created `Inactive`, and a user approves it by setting `Active`. |
-| `spec.origin` | `Adopted` for the LockRevision adoption creates, otherwise `Planned`. An adopted LockRevision's revisions ran before it activated, so activating it has nothing to restore. |
+| `spec.origin` | `Adopted` for the LockRevision adoption creates, otherwise `Planned`. An adopted LockRevision's revisions ran before it activated, so activating it has nothing to restore, and applies no objects. |
 | `spec.base` | The LockRevision `spec.changes` is relative to. The LockRevision activates only while its base is active. |
 | `spec.packages[]` | Each package the control plane runs: `apiVersion`, `kind`, `name`, `installedBy`, `source`, `version`, `digest`, `revision`, `settings`, `apis`, and `dependencies`. |
 | `spec.packages[].settings` | What the package's PackageRevision copies: `packagePullSecrets`, `packagePullPolicy`, `ignoreCrossplaneConstraints`, `skipDependencyResolution`, `commonLabels`, `commonAnnotations`, and `runtimeConfigName`. |
@@ -786,8 +786,10 @@ the LockRevision commits.
 
 The `--enable-lock-revisions` flag enables this design while it's alpha. When a
 user turns it on, the package manager creates the first LockRevision from the
-active PackageRevisions. Each package keeps the revision it runs, and the
-package manager resolves its tag once to pin its digest. It labels a package as
+active PackageRevisions. Each package keeps the revision it runs, pinned to the
+digest its runtime's pods run. The existing controllers record no digest, and a
+tag may have moved since they pulled it. A configuration, or a runtime whose
+pods don't say, pins the digest its tag resolves to. It labels a package as
 installed by the package manager if its name matches the name the package
 manager would derive for it, and another active package depends on it. Users
 can remove the label from any package it gets wrong. Where the cluster already
@@ -799,11 +801,16 @@ function, one that defines every API the dependency does. It leaves a
 dependency unresolved if nothing locked satisfies it, or if it can't fetch the
 dependency to learn its APIs, and planning resolves it once the package that
 declares it changes. Until a root changes, the package manager leaves packages
-as they are, though each runtime restarts once to run its pinned digest. Each
-time Crossplane starts with the flag on, the package manager also locks any
-revision the existing controllers activated while the flag was off. It doesn't
-plan until it has locked what the control plane runs. While it can't, the
-Lock's `Synced` condition says why.
+as they are, though each runtime restarts once to run its pinned digest.
+Activating the LockRevision adoption creates applies no schemas or other
+objects, so a tag that moved can't change them. Each time Crossplane starts
+with the flag on, the package manager also locks any revision the existing
+controllers activated while the flag was off. It doesn't plan until it has
+locked what the control plane runs. While it can't, for example because the
+registry is down, the Lock's `Synced` condition says why. The exception is a
+package whose running version the registry no longer serves, which no retry
+would fetch. Its revision keeps running, unlocked, and planning installs the
+package as if it were new.
 
 Turning the flag off returns control to the existing controllers, which find the
 Lock they expect. Their revision names differ, so they replace each revision

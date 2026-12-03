@@ -30,6 +30,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -50,6 +51,7 @@ import (
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/manager"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
@@ -69,7 +71,8 @@ type Running struct {
 	// Ref of the package the revision runs.
 	Ref string
 
-	// Digest the revision runs, if a package manager recorded it.
+	// Digest the revision runs, if a package manager recorded it or its
+	// runtime shows it.
 	Digest string
 
 	// Revision that runs the package.
@@ -87,11 +90,14 @@ type Running struct {
 }
 
 // Lock returns the packages a control plane runs, as a LockRevision would
-// lock them. It fetches each package once, by the digest its revision records
-// or its reference pins, or else by its tag, to pin its digest and learn its
-// dependencies and APIs. It skips each package it can't fetch, and returns
-// why. That package's revision runs on, and activation hands it over like any
-// other when its package changes.
+// lock them. It fetches each package once, by the digest its revision runs,
+// or else by its tag, to pin its digest and learn its dependencies and APIs.
+//
+// It skips each package that's invalid, or that the registry no longer serves,
+// and returns why. That package's revision runs on, and activation hands it
+// over like any other when its package changes. It returns an error if it
+// can't fetch a package for any other reason, such as a registry outage,
+// because planning mustn't start before it locks what runs.
 //
 // A package is installed by the package manager if it has the name the package
 // manager would derive for it, and another running package depends on it.
@@ -99,7 +105,7 @@ type Running struct {
 // APIs, only the one whose revision controls its objects is locked. Planning
 // reports a conflict for the other. Each dependency is linked to the locked
 // package that satisfies it, if one does, as planning would link it.
-func Lock(ctx context.Context, running []Running, reg plan.Registry) ([]v1alpha1.LockedPackage, map[plan.Key]error) {
+func Lock(ctx context.Context, running []Running, reg plan.Registry) ([]v1alpha1.LockedPackage, map[plan.Key]error, error) {
 	running = slices.Clone(running)
 	slices.SortFunc(running, func(a, b Running) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
@@ -125,9 +131,12 @@ func Lock(ctx context.Context, running []Running, reg plan.Registry) ([]v1alpha1
 			ref = plan.Ref(src, d)
 		}
 		c, err := reg.Get(ctx, ref, r.Settings.PackagePullSecrets...)
-		if err != nil {
+		if errors.Is(err, plan.ErrNotServed) {
 			skipped[k] = errors.Wrapf(err, "cannot fetch %s", k)
 			continue
+		}
+		if err != nil {
+			return nil, nil, errors.Wrapf(err, "cannot fetch %s", k)
 		}
 		all = append(all, fetched{Running: r, source: src, version: ver, contents: c})
 	}
@@ -187,7 +196,7 @@ func Lock(ctx context.Context, running []Running, reg plan.Registry) ([]v1alpha1
 			out = append(out, l)
 		}
 	}
-	return plan.Link(ctx, reg, packages(running), out), skipped
+	return plan.Link(ctx, reg, packages(running), out), skipped, nil
 }
 
 // packages returns the running packages as planning sees them. Planning
@@ -204,10 +213,72 @@ func overlaps(a, b []string) bool {
 	return slices.ContainsFunc(a, func(s string) bool { return slices.Contains(b, s) })
 }
 
+// A RuntimeDigester tells which digest a revision's runtime runs.
+type RuntimeDigester interface {
+	// RuntimeDigest returns the digest a revision's runtime runs, or an
+	// empty string if it can't tell.
+	RuntimeDigest(ctx context.Context, rev v1.PackageRevision) (string, error)
+}
+
+// A RuntimeDigesterFn is a function that satisfies RuntimeDigester.
+type RuntimeDigesterFn func(ctx context.Context, rev v1.PackageRevision) (string, error)
+
+// RuntimeDigest returns the digest a revision's runtime runs.
+func (fn RuntimeDigesterFn) RuntimeDigest(ctx context.Context, rev v1.PackageRevision) (string, error) {
+	return fn(ctx, rev)
+}
+
+// A PodDigester tells which digest a revision's runtime runs from the image
+// its pods' runtime containers run, as the kubelet reports it.
+type PodDigester struct {
+	pods      client.Reader
+	namespace string
+}
+
+// NewPodDigester returns a PodDigester that lists the runtime pods in the
+// supplied namespace with the supplied reader.
+func NewPodDigester(pods client.Reader, namespace string) *PodDigester {
+	return &PodDigester{pods: pods, namespace: namespace}
+}
+
+// RuntimeDigest returns the digest every running pod of a revision's runtime
+// runs. It returns an empty string if no pod runs, if the pods run different
+// digests, or if the kubelet reports an image ID that isn't a registry digest,
+// such as that of an image loaded onto a node rather than pulled.
+func (d *PodDigester) RuntimeDigest(ctx context.Context, rev v1.PackageRevision) (string, error) {
+	l := &corev1.PodList{}
+	if err := d.pods.List(ctx, l, client.InNamespace(d.namespace), client.MatchingLabels{v1.LabelRevision: rev.GetName()}); err != nil {
+		return "", errors.Wrapf(err, "cannot list the runtime pods of revision %s", rev.GetName())
+	}
+	digest := ""
+	for _, p := range l.Items {
+		if meta.WasDeleted(&p) {
+			continue
+		}
+		for _, cs := range p.Status.ContainerStatuses {
+			// A container that hasn't pulled its image yet has no
+			// image ID.
+			if cs.Name != deployment.ContainerName || cs.ImageID == "" {
+				continue
+			}
+			i := strings.LastIndex(cs.ImageID, "@")
+			if i < 0 || !plan.IsDigest(cs.ImageID[i+1:]) {
+				return "", nil
+			}
+			if digest != "" && digest != cs.ImageID[i+1:] {
+				return "", nil
+			}
+			digest = cs.ImageID[i+1:]
+		}
+	}
+	return digest, nil
+}
+
 // An Adopter locks the packages a control plane runs without LockRevisions.
 type Adopter struct {
 	client   client.Client
 	registry plan.Registry
+	digester RuntimeDigester
 
 	// Adopt waits minDelay after its first failed attempt, doubling up to
 	// maxDelay, and gives each attempt timeout to finish.
@@ -231,6 +302,13 @@ func WithLogger(l logging.Logger) Option {
 // WithRecorder sets the Adopter's event recorder.
 func WithRecorder(r event.Recorder) Option {
 	return func(a *Adopter) { a.record = r }
+}
+
+// WithRuntimeDigester sets how the Adopter tells which digest a revision's
+// runtime runs. By default it can't tell, and pins the digest the revision's
+// tag resolves to.
+func WithRuntimeDigester(d RuntimeDigester) Option {
+	return func(a *Adopter) { a.digester = d }
 }
 
 // WithBackoff sets how long the Adopter waits between attempts to adopt. It
@@ -258,6 +336,7 @@ func NewAdopter(c client.Client, r plan.Registry, opts ...Option) *Adopter {
 	a := &Adopter{
 		client:   c,
 		registry: r,
+		digester: RuntimeDigesterFn(func(context.Context, v1.PackageRevision) (string, error) { return "", nil }),
 		minDelay: time.Second,
 		maxDelay: time.Minute,
 		timeout:  5 * time.Minute,
@@ -333,7 +412,10 @@ func (a *Adopter) AdoptOnce(ctx context.Context) error {
 		return nil
 	}
 
-	locked, skipped := Lock(ctx, running, a.registry)
+	locked, skipped, err := Lock(ctx, running, a.registry)
+	if err != nil {
+		return errors.Wrap(err, "cannot lock the packages the control plane runs")
+	}
 	for k, err := range skipped {
 		// Planning reports that it can't fetch the package. Until then
 		// its revision keeps running.
@@ -417,6 +499,10 @@ func Stale(running []Running, locked map[plan.Key]v1alpha1.LockedPackage) bool {
 }
 
 // running returns the packages the control plane runs.
+//
+// A revision another package manager created records no digest, and its tag
+// may have moved since it installed the package, so we pin the digest its
+// runtime runs if we can tell.
 func (a *Adopter) running(ctx context.Context, cp *manager.ControlPlane) ([]Running, error) {
 	var out []Running
 	for _, p := range cp.Packages {
@@ -439,7 +525,7 @@ func (a *Adopter) running(ctx context.Context, cp *manager.ControlPlane) ([]Runn
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Running{
+		r := Running{
 			Kind:     plan.KindOf(p),
 			Name:     p.GetName(),
 			Ref:      rev.GetPackageRevisionSpec().Package,
@@ -448,7 +534,13 @@ func (a *Adopter) running(ctx context.Context, cp *manager.ControlPlane) ([]Runn
 			Settings: settingsOf(rev),
 			APIs:     apis(rev),
 			Controls: controls,
-		})
+		}
+		if _, ok := rev.(v1.PackageRevisionWithRuntime); ok && r.Digest == "" && plan.PinnedDigest(r.Ref) == "" {
+			if r.Digest, err = a.digester.RuntimeDigest(ctx, rev); err != nil {
+				return nil, errors.Wrapf(err, "cannot tell which digest revision %s runs", rev.GetName())
+			}
+		}
+		out = append(out, r)
 	}
 	return out, nil
 }

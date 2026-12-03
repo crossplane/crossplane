@@ -89,7 +89,9 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
   stay healthy to count as ready. `PackageRuntime: External` runs no
   runtimes, and runs a stand-in for the external controller that would.
   `Pods` runs a pod for each runtime Deployment, and observes any provider
-  that ran pods of two revisions at once. The LockRevision package manager
+  that ran pods of two revisions at once. Each pod reports the digest its
+  image pointed to when it started, as a kubelet reports a container's image
+  ID. The LockRevision package manager
   hands over two runtimes at once, so a scenario that changes three spans
   more than one batch.
 * `Classification`, and `Evidence` for it:

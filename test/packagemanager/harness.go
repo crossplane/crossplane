@@ -274,7 +274,7 @@ func Start(t *testing.T, f *Fixtures, cfg Config) *Harness {
 
 	h := &Harness{
 		Registry: reg,
-		Kubelet:  NewKubelet(c, namespace, kubeletOptions(cfg)...),
+		Kubelet:  NewKubelet(c, namespace, kubeletOptions(cfg, reg)...),
 		Starts:   NewStartCounter(),
 		cfg:      cfg,
 		rest:     rc,
@@ -582,9 +582,9 @@ func (s *testSink) WithName(name string) logr.LogSink {
 	return &testSink{t: s.t, name: s.name + "/" + name, values: s.values}
 }
 
-func kubeletOptions(cfg Config) []KubeletOption {
+func kubeletOptions(cfg Config, reg *Registry) []KubeletOption {
 	if cfg.Pods {
-		return []KubeletOption{WithPods()}
+		return []KubeletOption{WithPods(reg.Resolve)}
 	}
 	return nil
 }
