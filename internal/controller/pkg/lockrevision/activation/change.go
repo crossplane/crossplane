@@ -77,6 +77,12 @@ func (c Change) HasRuntime() bool {
 	return c.HandOff.Kind == plan.KindProvider || c.HandOff.Kind == plan.KindFunction
 }
 
+// Exists returns true if a changed package and the revision the LockRevision
+// locks exist.
+func (c Change) Exists() bool {
+	return c.Package != nil && c.Revision != nil
+}
+
 // HandOffs returns how each package a LockRevision changes hands over from
 // the revision that ran it before, and whether activation could run those
 // revisions again if it aborts.
@@ -393,10 +399,4 @@ func ProgressTime(lr *v1alpha1.LockRevision) time.Time {
 		return time.Time{}
 	}
 	return lr.Status.ProgressTime.Time
-}
-
-// Exists returns true if a changed package and the revision the LockRevision
-// locks exist.
-func (c Change) Exists() bool {
-	return c.Package != nil && c.Revision != nil
 }

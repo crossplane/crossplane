@@ -295,6 +295,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, fail(reasonActivate, errors.Wrap(err, "cannot list LockRevisions"))
 	}
 
+	// supersede the active LockRevisions this one supersedes.
+	supersede := func() error {
+		for _, s := range Supersedes(l.Items, lr) {
+			s.SetConditions(v1alpha1.Superseded())
+			if err := r.client.Status().Update(ctx, s); err != nil {
+				return fail(reasonCommit, errors.Wrapf(err, "cannot supersede LockRevision %s", s.GetName()))
+			}
+		}
+		return nil
+	}
+
 	switch c := lr.GetCondition(v1alpha1.TypeActive); {
 	case c.Reason == v1alpha1.ReasonFailed || c.Reason == v1alpha1.ReasonSuperseded:
 		// Nothing activates a failed or superseded LockRevision again,
@@ -314,11 +325,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		// Committing supersedes the LockRevision that was active before
 		// this one. We do it again in case committing failed to.
-		for _, s := range Superseded(l.Items, lr) {
-			s.SetConditions(v1alpha1.Superseded())
-			if err := r.client.Status().Update(ctx, s); err != nil {
-				return reconcile.Result{}, fail(reasonCommit, errors.Wrapf(err, "cannot supersede LockRevision %s", s.GetName()))
-			}
+		if err := supersede(); err != nil {
+			return reconcile.Result{}, err
 		}
 
 		if lr.Status.Phase != v1alpha1.PhaseContract {
@@ -481,7 +489,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		if err := update(); err != nil {
 			return reconcile.Result{}, fail(reasonAbort, err)
 		}
-		return reconcile.Result{}, errors.Wrap(resource.IgnoreNotFound(r.finalizer.RemoveFinalizer(ctx, lr)), "cannot remove finalizer")
+		if err := r.finalizer.RemoveFinalizer(ctx, lr); resource.IgnoreNotFound(err) != nil {
+			return reconcile.Result{}, fail(reasonProtect, errors.Wrap(err, "cannot remove finalizer"))
+		}
+		return reconcile.Result{}, nil
 	}
 
 	// Activating stops if a package or revision it changes doesn't exist.
@@ -665,13 +676,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, fail(reasonCommit, err)
 		}
 		r.record.Event(lr, event.Normal(reasonCommit, fmt.Sprintf("Activation finished: %s", cond.Reason)))
-		for _, s := range Superseded(l.Items, lr) {
-			s.SetConditions(v1alpha1.Superseded())
-			if err := r.client.Status().Update(ctx, s); err != nil {
-				return reconcile.Result{}, fail(reasonCommit, errors.Wrapf(err, "cannot supersede LockRevision %s", s.GetName()))
-			}
-		}
-		return reconcile.Result{}, nil
+		return reconcile.Result{}, supersede()
 	}
 }
 
@@ -698,7 +703,10 @@ func Waiting(all []v1alpha1.LockRevision, lr *v1alpha1.LockRevision) string {
 	return fmt.Sprintf("Waiting for its base LockRevision %s to be active", lr.Spec.Base)
 }
 
-// NextPhase returns the activation phase after the supplied one.
+// NextPhase returns the activation phase after the supplied one, up to
+// committing. Committing decides whether the LockRevision contracts schemas
+// or is done, so the phases from committing on have no fixed next phase.
+// NextPhase returns them as they are.
 func NextPhase(p v1alpha1.ActivationPhase) v1alpha1.ActivationPhase {
 	switch p {
 	case v1alpha1.PhaseExpand:
@@ -709,16 +717,14 @@ func NextPhase(p v1alpha1.ActivationPhase) v1alpha1.ActivationPhase {
 		return v1alpha1.PhaseCompose
 	case v1alpha1.PhaseCompose:
 		return v1alpha1.PhaseCommit
-	case v1alpha1.PhaseCommit:
-		return v1alpha1.PhaseContract
-	case v1alpha1.PhaseContract, v1alpha1.PhaseDone:
+	case v1alpha1.PhaseCommit, v1alpha1.PhaseContract, v1alpha1.PhaseDone:
 	}
-	return v1alpha1.PhaseDone
+	return p
 }
 
-// Superseded returns the active LockRevisions older than the supplied one,
+// Supersedes returns the active LockRevisions older than the supplied one,
 // which committing it supersedes.
-func Superseded(all []v1alpha1.LockRevision, lr *v1alpha1.LockRevision) []*v1alpha1.LockRevision {
+func Supersedes(all []v1alpha1.LockRevision, lr *v1alpha1.LockRevision) []*v1alpha1.LockRevision {
 	var out []*v1alpha1.LockRevision
 	for i := range all {
 		o := &all[i]
