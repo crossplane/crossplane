@@ -131,6 +131,26 @@ func tlsSecret(crt []byte) test.ObjectFn {
 	}
 }
 
+// controlledServices returns a list function that lists Services with the
+// supplied names, which provider-nop controls, and one another provider
+// controls.
+func controlledServices(names ...string) test.MockListFn {
+	return func(_ context.Context, obj client.ObjectList, _ ...client.ListOption) error {
+		l, ok := obj.(*corev1.ServiceList)
+		if !ok {
+			return errors.Errorf("unexpected %T", obj)
+		}
+		ctrl := func(p string) []metav1.OwnerReference {
+			return []metav1.OwnerReference{{APIVersion: "pkg.crossplane.io/v1", Kind: "Provider", Name: p, Controller: new(true)}}
+		}
+		l.Items = []corev1.Service{{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "aaa-other", OwnerReferences: ctrl("provider-other")}}}
+		for _, n := range names {
+			l.Items = append(l.Items, corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: n, OwnerReferences: ctrl("provider-nop")}})
+		}
+		return nil
+	}
+}
+
 func TestDesired(t *testing.T) {
 	type params struct {
 		client client.Client
@@ -176,8 +196,8 @@ func TestDesired(t *testing.T) {
 			want:   want{o: withOwners(crd("nops.nop.crossplane.io", map[string]any{"state": "Inactive"}), owners())},
 		},
 		"ConversionWebhook": {
-			reason: "A CRD that converts with a webhook calls the package's Service on the webhook port, and trusts its TLS certificate.",
-			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(nil, tlsSecret([]byte("CA")))}},
+			reason: "A CRD that converts with a webhook calls the Service the package controls on the webhook port, and trusts its TLS certificate.",
+			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(nil, tlsSecret([]byte("CA"))), MockList: controlledServices("provider-nop")}},
 			args: args{o: crd("nops.nop.crossplane.io", map[string]any{
 				"conversion": webhookConversion(map[string]any{"service": map[string]any{"name": "wrong", "path": "/convert"}}),
 			})},
@@ -189,8 +209,8 @@ func TestDesired(t *testing.T) {
 			}), owners())},
 		},
 		"ValidatingWebhookConfiguration": {
-			reason: "A webhook configuration is named after its package, and each webhook calls the package's Service and trusts its TLS certificate.",
-			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(nil, tlsSecret([]byte("CA")))}},
+			reason: "A webhook configuration is named after its package, and each webhook calls the Service the package controls, whatever its runtime config names it, and trusts its TLS certificate.",
+			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(nil, tlsSecret([]byte("CA"))), MockList: controlledServices("nop-webhooks", "zzz-second")}},
 			args: args{o: &unstructured.Unstructured{Object: map[string]any{
 				"apiVersion": "admissionregistration.k8s.io/v1",
 				"kind":       "ValidatingWebhookConfiguration",
@@ -206,11 +226,11 @@ func TestDesired(t *testing.T) {
 				"metadata":   map[string]any{"name": "crossplane-provider-provider-nop", "ownerReferences": owners()},
 				"webhooks": []any{
 					map[string]any{"name": "a.nop.crossplane.io", "clientConfig": map[string]any{
-						"service":  map[string]any{"name": "provider-nop", "namespace": namespace, "port": int64(9443), "path": "/validate-a"},
+						"service":  map[string]any{"name": "nop-webhooks", "namespace": namespace, "port": int64(9443), "path": "/validate-a"},
 						"caBundle": "Q0E=",
 					}},
 					map[string]any{"name": "b.nop.crossplane.io", "clientConfig": map[string]any{
-						"service":  map[string]any{"name": "provider-nop", "namespace": namespace, "port": int64(9443)},
+						"service":  map[string]any{"name": "nop-webhooks", "namespace": namespace, "port": int64(9443)},
 						"caBundle": "Q0E=",
 					}},
 				},
@@ -227,6 +247,18 @@ func TestDesired(t *testing.T) {
 			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(nil, tlsSecret(nil))}},
 			args:   args{o: &unstructured.Unstructured{Object: map[string]any{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "MutatingWebhookConfiguration"}}},
 			want:   want{err: errors.Errorf("the webhook TLS certificate of %s is empty", "provider-nop")},
+		},
+		"ListServicesError": {
+			reason: "We should return an error if we can't list the Services the package controls.",
+			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(nil, tlsSecret([]byte("CA"))), MockList: test.NewMockListFn(errBoom)}},
+			args:   args{o: &unstructured.Unstructured{Object: map[string]any{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "MutatingWebhookConfiguration"}}},
+			want:   want{err: errors.Wrapf(errBoom, "cannot list the Services of %s", "provider-nop")},
+		},
+		"NoService": {
+			reason: "We should return an error rather than point a webhook at a Service that doesn't exist.",
+			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(nil, tlsSecret([]byte("CA"))), MockList: controlledServices()}},
+			args:   args{o: &unstructured.Unstructured{Object: map[string]any{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "MutatingWebhookConfiguration"}}},
+			want:   want{err: errors.Errorf("cannot find the Service of %s", "provider-nop")},
 		},
 	}
 
@@ -349,7 +381,7 @@ func TestInjectWebhook(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			err := InjectWebhook(tc.args.o, tc.args.ca, "Provider", "provider-nop", namespace)
+			err := InjectWebhook(tc.args.o, tc.args.ca, "Provider", "provider-nop", "provider-nop", namespace)
 			if diff := cmp.Diff(nil, err, test.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nInjectWebhook(...): -want error, +got error:\n%s", tc.reason, diff)
 			}

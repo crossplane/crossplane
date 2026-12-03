@@ -188,7 +188,7 @@ func (v *Validator) withWebhook(k plan.Key, o *unstructured.Unstructured) (*unst
 		return o, nil
 	}
 	out := o.DeepCopy()
-	return out, apply.InjectWebhook(out, nil, k.Kind, k.Name, v.namespace)
+	return out, apply.InjectWebhook(out, nil, k.Kind, k.Name, k.Name, v.namespace)
 }
 
 // find the object in a package with the same kind and name as the supplied

@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -31,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -97,7 +99,7 @@ func New(c client.Client, namespace string, o ...Option) *Applier {
 
 // Desired returns the object a revision should apply: the supplied object,
 // controlled by the revision and owned by its package, with any webhook
-// pointed at the package's Service.
+// pointed at the Service the package controls.
 func (a *Applier) Desired(ctx context.Context, o *unstructured.Unstructured, rev v1.PackageRevision, pkg client.Object) (*unstructured.Unstructured, error) {
 	out := o.DeepCopy()
 
@@ -120,9 +122,44 @@ func (a *Applier) Desired(ctx context.Context, o *unstructured.Unstructured, rev
 	if err != nil {
 		return nil, err
 	}
-	if err := InjectWebhook(out, ca, pkg.GetObjectKind().GroupVersionKind().Kind, pkg.GetName(), a.namespace); err != nil {
+
+	// A provider's runtime config may name its Service, so we point
+	// webhooks at the Service the provider controls rather than one named
+	// after it. The runtime controller creates the Service with the TLS
+	// certificate, so we wait for it as we wait for the certificate. A
+	// webhook pointed at a Service that doesn't exist would fail every
+	// request it serves, including conversions of stored objects.
+	svcs, err := ProviderServices(ctx, a.client, a.namespace, pkg.GetName())
+	if err != nil {
 		return nil, err
 	}
+	if len(svcs) == 0 {
+		return nil, errors.Errorf("cannot find the Service of %s", pkg.GetName())
+	}
+	kind := pkg.GetObjectKind().GroupVersionKind().Kind
+	if err := InjectWebhook(out, ca, kind, pkg.GetName(), svcs[0].GetName(), a.namespace); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ProviderServices returns the Services in the supplied namespace that the
+// named provider controls, sorted by name. The runtime controller creates
+// them, named after the provider unless its runtime config names them.
+func ProviderServices(ctx context.Context, c client.Reader, namespace, provider string) ([]corev1.Service, error) {
+	l := &corev1.ServiceList{}
+	if err := c.List(ctx, l, client.InNamespace(namespace)); err != nil {
+		return nil, errors.Wrapf(err, "cannot list the Services of %s", provider)
+	}
+	var out []corev1.Service
+	for _, svc := range l.Items {
+		ref := metav1.GetControllerOf(&svc)
+		if ref == nil || ref.Name != provider || schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind).GroupKind() != v1.ProviderGroupVersionKind.GroupKind() {
+			continue
+		}
+		out = append(out, svc)
+	}
+	slices.SortFunc(out, func(a, b corev1.Service) int { return strings.Compare(a.GetName(), b.GetName()) })
 	return out, nil
 }
 
@@ -150,17 +187,16 @@ func (a *Applier) webhookCA(ctx context.Context, pkg string) ([]byte, error) {
 	return s.Data["tls.crt"], nil
 }
 
-// InjectWebhook points the webhooks an object calls at the Service of the
-// package of the supplied kind and name, and trusts the supplied certificate.
-func InjectWebhook(o *unstructured.Unstructured, ca []byte, kind, name, namespace string) error {
-	svc := map[string]any{"name": name, "namespace": namespace, "port": int64(servicePort)}
+// InjectWebhook points the webhooks an object calls at the supplied Service of
+// the package of the supplied kind and name, and trusts the supplied
+// certificate.
+func InjectWebhook(o *unstructured.Unstructured, ca []byte, kind, name, service, namespace string) error {
+	svc := map[string]any{"name": service, "namespace": namespace, "port": int64(servicePort)}
 	bundle := encodeCA(ca)
 
 	switch o.GetKind() {
 	case "ValidatingWebhookConfiguration", "MutatingWebhookConfiguration":
-		// Providers generate webhook configurations with a fixed name, so
-		// name them after the package.
-		o.SetName(fmt.Sprintf("crossplane-%s-%s", strings.ToLower(kind), name))
+		o.SetName(WebhookConfigurationName(kind, name))
 		whs, _, _ := unstructured.NestedSlice(o.Object, "webhooks")
 		for i := range whs {
 			wh, ok := whs[i].(map[string]any)
@@ -201,6 +237,13 @@ func InjectWebhook(o *unstructured.Unstructured, ca []byte, kind, name, namespac
 		}
 		return unstructured.SetNestedMap(o.Object, cc, path...)
 	}
+}
+
+// WebhookConfigurationName returns the name of a webhook configuration the
+// package of the supplied kind and name installs. Providers generate webhook
+// configurations with a fixed name, so we name them after the package.
+func WebhookConfigurationName(kind, name string) string {
+	return fmt.Sprintf("crossplane-%s-%s", strings.ToLower(kind), name)
 }
 
 func encodeCA(ca []byte) string {
