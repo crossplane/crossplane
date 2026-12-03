@@ -515,46 +515,43 @@ spec:
                 x-kubernetes-list-type: atomic
               handOffs:
                 description: |-
-                  HandOffs are the revisions activation hands runtimes over from, other
-                  than those the previous LockRevision locks. Activation records them
-                  when it starts.
+                  HandOffs are how each package the LockRevision changes hands over
+                  from the revision that ran it before. Activation records them when it
+                  starts.
                 items:
                   description: |-
-                    A HandOff is a revision activation hands a package's runtime over from,
-                    when it isn't the package's revision in the previous LockRevision. It's the
-                    revision of a package this package replaces, or a revision of this package
-                    that runs although no LockRevision locks it.
+                    A HandOff is how a package a LockRevision changes hands over from the
+                    revision that ran it before: its runtime, and control of the objects it
+                    installs. Activation records a hand-off for every package the LockRevision
+                    changes when it starts, so it never needs to read the LockRevision that was
+                    active before.
                   properties:
-                    fromDigest:
+                    finishTime:
                       description: |-
-                        FromDigest is the digest the revision is pinned to. It's empty if
-                        nothing pinned the revision to a digest, in which case activation
-                        can't tell what the revision installs, or restore it.
-                      maxLength: 256
+                        FinishTime is when activation finished handing the package's runtime
+                        over: when the new runtime became ready, or, if activation rolls
+                        forward, when it started the new runtime.
+                      format: date-time
                       type: string
-                    fromPackage:
+                    from:
                       description: |-
-                        FromPackage is the name of the package that controls the revision
-                        activation hands over from. It differs from Name when this package
-                        replaces another.
-                      maxLength: 253
-                      type: string
-                    fromRevision:
-                      description: FromRevision is the name of the revision activation
-                        hands over from.
-                      maxLength: 253
-                      type: string
-                    fromSource:
-                      description: |-
-                        FromSource is the source of the package the revision runs. It's empty
-                        if nothing pinned the revision to a digest.
-                      maxLength: 1024
-                      type: string
-                    fromVersion:
-                      description: FromVersion is the version of the package the revision
-                        runs.
-                      maxLength: 256
-                      type: string
+                        From is the revision the package hands over from. It's unset for a
+                        package nothing ran before.
+                      properties:
+                        package:
+                          description: |-
+                            Package is the name of the package that controls the revision. It's
+                            another package's name when this package replaces it.
+                          maxLength: 253
+                          type: string
+                        revision:
+                          description: Revision is the name of the revision.
+                          maxLength: 253
+                          type: string
+                      required:
+                      - package
+                      - revision
+                      type: object
                     kind:
                       description: Kind of the package that changes.
                       enum:
@@ -566,19 +563,60 @@ spec:
                       description: Name of the package that changes.
                       maxLength: 253
                       type: string
+                    startTime:
+                      description: |-
+                        StartTime is when activation started handing the package's runtime
+                        over. The activation deadline bounds how long the runtime may take to
+                        become ready from then. It's unset until activation starts the
+                        hand-off, and for a configuration, which has no runtime.
+                      format: date-time
+                      type: string
                   required:
-                  - fromPackage
-                  - fromRevision
                   - kind
                   - name
                   type: object
                 maxItems: 1024
                 type: array
-                x-kubernetes-list-type: atomic
+                x-kubernetes-list-map-keys:
+                - kind
+                - name
+                x-kubernetes-list-type: map
+              migration:
+                description: |-
+                  Migration is how far activation has migrated stored objects while it
+                  contracts schemas.
+                properties:
+                  api:
+                    description: |-
+                      API is the name of the CustomResourceDefinition whose objects
+                      activation is migrating.
+                    maxLength: 253
+                    type: string
+                  continue:
+                    description: |-
+                      Continue is the continue token of the next page of objects to
+                      migrate.
+                    maxLength: 4096
+                    type: string
+                required:
+                - api
+                - continue
+                type: object
+              onFailure:
+                description: |-
+                  OnFailure is what activation does if the LockRevision fails before it
+                  commits. Activation decides when it starts, and changes it to
+                  RollForward once restoring the runtimes that ran before would do more
+                  harm than the failure: when expanding schemas adds fields, which an
+                  old runtime would drop, and once it promotes schemas.
+                enum:
+                - Abort
+                - RollForward
+                type: string
               phase:
                 description: |-
                   Phase is the furthest phase activation has reached. Activation never
-                  returns to an earlier phase, except by aborting.
+                  returns to an earlier phase. Aborting leaves the phase where it was.
                 enum:
                 - Expand
                 - HandOff
@@ -588,11 +626,14 @@ spec:
                 - Contract
                 - Done
                 type: string
-              previous:
+              progressTime:
                 description: |-
-                  Previous is the name of the LockRevision that was active when this
-                  one started activating. Aborting restores it.
-                maxLength: 253
+                  ProgressTime is when activation last made progress: when it started
+                  its current phase, started to abort or roll forward, or migrated a
+                  page of stored objects while it contracted schemas. Activation gives
+                  up waiting for anything but a runtime once it has made no progress
+                  for the activation deadline.
+                format: date-time
                 type: string
             type: object
         required:

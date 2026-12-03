@@ -1076,3 +1076,85 @@ func TestContains(t *testing.T) {
 		})
 	}
 }
+
+func TestLive(t *testing.T) {
+	s := runtime.NewScheme()
+	if err := extv1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+
+	type want struct {
+		live *unstructured.Unstructured
+		err  error
+	}
+
+	cases := map[string]struct {
+		reason string
+		get    test.MockGetFn
+		want   want
+	}{
+		"Exists": {
+			reason: "We should return what we could apply of the live object: its name, labels, annotations, owner references, and spec, but nothing the API server records about it.",
+			get: func(_ context.Context, key client.ObjectKey, obj client.Object) error {
+				crd := obj.(*extv1.CustomResourceDefinition)
+				crd.SetName(key.Name)
+				crd.SetUID("uid")
+				crd.SetResourceVersion("42")
+				crd.SetGeneration(3)
+				crd.SetLabels(map[string]string{"cool": "true"})
+				crd.SetAnnotations(map[string]string{"very": "cool"})
+				crd.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision", Name: "provider-nop-abc", UID: "provider-nop-abc-uid", Controller: new(true)}})
+				crd.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "someone"}})
+				crd.SetFinalizers([]string{"customresourcecleanup.apiextensions.k8s.io"})
+				crd.Spec.Group = "nop.crossplane.io"
+				crd.Status.StoredVersions = []string{"v1alpha1"}
+				return nil
+			},
+			want: want{live: &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "apiextensions.k8s.io/v1",
+				"kind":       "CustomResourceDefinition",
+				"metadata": map[string]any{
+					"name":        "nops.nop.crossplane.io",
+					"labels":      map[string]any{"cool": "true"},
+					"annotations": map[string]any{"very": "cool"},
+					"ownerReferences": []any{map[string]any{
+						"apiVersion": "pkg.crossplane.io/v1",
+						"kind":       "ProviderRevision",
+						"name":       "provider-nop-abc",
+						"uid":        "provider-nop-abc-uid",
+						"controller": true,
+					}},
+				},
+				"spec": map[string]any{
+					"group":    "nop.crossplane.io",
+					"names":    map[string]any{"kind": "", "plural": ""},
+					"scope":    "",
+					"versions": nil,
+				},
+			}}},
+		},
+		"NotFound": {
+			reason: "We should return nil if the object doesn't exist.",
+			get:    test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{}, "nops.nop.crossplane.io")),
+			want:   want{},
+		},
+		"GetError": {
+			reason: "We should return an error if we can't get the object.",
+			get:    test.NewMockGetFn(errBoom),
+			want:   want{err: cmpopts.AnyError},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := &test.MockClient{MockGet: tc.get, MockScheme: func() *runtime.Scheme { return s }}
+			live, err := Live(context.Background(), c, crd("nops.nop.crossplane.io", nil))
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\nLive(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.live, live); diff != "" {
+				t.Errorf("\n%s\nLive(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}

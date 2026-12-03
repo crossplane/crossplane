@@ -18,8 +18,8 @@ package activation
 
 import (
 	"context"
+	"fmt"
 	"slices"
-	"strings"
 
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,63 +30,128 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/schema"
 )
 
-// migratePageSize is how many stored objects contract migrates per list call.
+// migratePageSize is how many stored objects we migrate per list call.
 const migratePageSize = 500
 
-// contract removes the fields and versions a committed LockRevision's schemas
-// no longer define. It first migrates every stored object to its CRD's storage
-// version, then drops the old versions from the CRD's stored versions, which
-// lets the API server accept their removal.
-func (r *Reconciler) contract(ctx context.Context, a *activation) (bool, string, error) {
-	var waiting []string
-	for _, c := range a.changes {
-		for _, o := range c.toPkg.Objects {
-			if !content.IsSchema(o.GroupVersionKind().GroupKind()) || !schema.Contracts(find(c.fromPkg, o), o) {
+// Contracts returns true if contracting any changed package's schemas would
+// remove fields or versions from the live ones.
+func Contracts(ctx context.Context, c client.Client, cs []Change, pkgs map[plan.Key]*content.Package) (bool, error) {
+	for _, ch := range cs {
+		for _, o := range pkgs[ch.Key()].Objects {
+			if !content.IsSchema(o.GroupVersionKind().GroupKind()) {
 				continue
 			}
-			crds, err := content.RenderCRDs(o)
+			live, err := apply.Live(ctx, c, o)
 			if err != nil {
-				return false, "", err
+				return false, err
 			}
-			for _, crd := range crds {
-				if err := r.migrate(ctx, crd); err != nil {
-					return false, "", err
-				}
+			if schema.Contracts(live, o) {
+				return true, nil
 			}
-			d, err := r.apply.Desired(ctx, o, c.toRev, c.pkg)
+		}
+	}
+	return false, nil
+}
+
+// Contract takes a step to remove the fields and versions each changed
+// package's live schemas have that its new schemas don't. It first migrates
+// every object an API stores to the API's storage version, then removes old
+// versions from what the CRD records it stores, which lets the API server
+// accept their removal.
+//
+// It migrates at most the supplied number of pages of stored objects, starting
+// where the supplied migration left off. It returns where it left off, which
+// is nil once it's not migrating, and what it waits for.
+func Contract(ctx context.Context, c client.Client, a Applier, cs []Change, pkgs map[plan.Key]*content.Package, m *v1alpha1.Migration, pages int) (*v1alpha1.Migration, []string, error) {
+	var waiting []string
+	for _, ch := range cs {
+		for _, o := range pkgs[ch.Key()].Objects {
+			if !content.IsSchema(o.GroupVersionKind().GroupKind()) {
+				continue
+			}
+			d, err := a.Desired(ctx, o, ch.Revision, ch.Package)
 			if err != nil {
-				return false, "", err
+				return m, nil, err
 			}
-			if err := r.apply.Apply(ctx, d); err != nil {
-				return false, "", err
-			}
-			ok, msg, err := r.apply.Ready(ctx, d)
+			var done bool
+			m, done, err = ContractSchema(ctx, c, a, o, d, m, pages)
 			if err != nil {
-				return false, "", err
+				return m, nil, err
+			}
+			if !done {
+				return m, []string{fmt.Sprintf("migrating the objects %s stores to its storage version", m.API)}, nil
+			}
+			ok, msg, err := a.Ready(ctx, d)
+			if err != nil {
+				return m, nil, err
 			}
 			if !ok {
 				waiting = append(waiting, msg)
 			}
 		}
 	}
-	return len(waiting) == 0, strings.Join(waiting, "; "), nil
+	return m, waiting, nil
 }
 
-// migrate rewrites every object a CRD stores, so the API server stores each at
-// the CRD's storage version, then records that only the storage version holds
-// objects.
-func (r *Reconciler) migrate(ctx context.Context, want *unstructured.Unstructured) error {
+// ContractSchema contracts a CRD, MRD, or XRD whose live schema has fields or
+// versions the supplied new one doesn't. It migrates the objects stored at
+// each CRD the schema defines, continuing the supplied migration if it's of
+// one of them, then applies the supplied desired schema. It returns true once
+// it has applied it, or if the schema needs no contracting. Otherwise it
+// returns where migrating left off.
+func ContractSchema(ctx context.Context, c client.Client, a Applier, nu, desired *unstructured.Unstructured, m *v1alpha1.Migration, pages int) (*v1alpha1.Migration, bool, error) {
+	live, err := apply.Live(ctx, c, nu)
+	if err != nil {
+		return m, false, err
+	}
+	if !schema.Contracts(live, nu) {
+		return m, true, nil
+	}
+	crds, err := content.RenderCRDs(nu)
+	if err != nil {
+		return m, false, err
+	}
+	for _, crd := range crds {
+		from := ""
+		if m != nil && m.API == crd.GetName() {
+			from = m.Continue
+		}
+		next, done, err := Migrate(ctx, c, crd.GetName(), from, pages)
+		if err != nil {
+			// We keep any progress we made before the error.
+			if next != from {
+				m = &v1alpha1.Migration{API: crd.GetName(), Continue: next}
+			}
+			return m, false, err
+		}
+		if !done {
+			return &v1alpha1.Migration{API: crd.GetName(), Continue: next}, false, nil
+		}
+		m = nil
+	}
+	return m, true, a.Apply(ctx, desired)
+}
+
+// Migrate rewrites at most the supplied number of pages of the objects a CRD
+// stores, starting at the supplied continue token, so the API server stores
+// each at the CRD's storage version. Once it has rewritten every one it records
+// that the CRD only stores objects at its storage version, and returns true.
+// Otherwise it returns the continue token of the next page.
+func Migrate(ctx context.Context, c client.Client, name, from string, pages int) (string, bool, error) {
 	crd := &extv1.CustomResourceDefinition{}
-	if err := r.client.Get(ctx, types.NamespacedName{Name: want.GetName()}, crd); err != nil {
+	if err := c.Get(ctx, types.NamespacedName{Name: name}, crd); err != nil {
 		if resource.IgnoreNotFound(err) == nil {
 			// An inactive MRD has no CRD, and stores nothing.
-			return nil
+			return "", true, nil
 		}
-		return errors.Wrapf(err, "cannot get CustomResourceDefinition %s", want.GetName())
+		return from, false, errors.Wrapf(err, "cannot get CustomResourceDefinition %s", name)
 	}
 	storage := ""
 	for _, v := range crd.Spec.Versions {
@@ -95,34 +160,44 @@ func (r *Reconciler) migrate(ctx context.Context, want *unstructured.Unstructure
 		}
 	}
 	if slices.Equal(crd.Status.StoredVersions, []string{storage}) {
-		return nil
+		return "", true, nil
 	}
 
-	cont := ""
-	for {
+	cont := from
+	for range pages {
 		l := &unstructured.UnstructuredList{}
 		l.SetAPIVersion(crd.Spec.Group + "/" + storage)
 		l.SetKind(crd.Spec.Names.ListKind)
-		if err := r.client.List(ctx, l, client.Limit(migratePageSize), client.Continue(cont)); err != nil {
-			return errors.Wrapf(err, "cannot list %s to migrate them", crd.GetName())
+		err := c.List(ctx, l, client.Limit(migratePageSize), client.Continue(cont))
+		if kerrors.IsResourceExpired(err) {
+			// The continue token is too old to use, so we start again.
+			// Rewriting an object that's already at the storage
+			// version changes nothing.
+			cont = ""
+			continue
+		}
+		if err != nil {
+			return cont, false, errors.Wrapf(err, "cannot list %s to migrate them", name)
 		}
 		for i := range l.Items {
 			// An update that changes nothing still rewrites the object at
 			// the storage version. A conflict means someone else just
 			// rewrote it.
-			err := r.client.Update(ctx, &l.Items[i])
-			if kerrors.IsConflict(err) {
+			err := c.Update(ctx, &l.Items[i])
+			if kerrors.IsConflict(err) || kerrors.IsNotFound(err) {
 				continue
 			}
-			if resource.IgnoreNotFound(err) != nil {
-				return errors.Wrapf(err, "cannot migrate %s %s", crd.Spec.Names.Kind, l.Items[i].GetName())
+			if err != nil {
+				return cont, false, errors.Wrapf(err, "cannot migrate %s %s", crd.Spec.Names.Kind, l.Items[i].GetName())
 			}
 		}
 		if cont = l.GetContinue(); cont == "" {
-			break
+			crd.Status.StoredVersions = []string{storage}
+			if err := c.Status().Update(ctx, crd); err != nil {
+				return "", false, errors.Wrapf(err, "cannot update the stored versions of %s", name)
+			}
+			return "", true, nil
 		}
 	}
-
-	crd.Status.StoredVersions = []string{storage}
-	return errors.Wrapf(r.client.Status().Update(ctx, crd), "cannot update the stored versions of %s", crd.GetName())
+	return cont, false, nil
 }

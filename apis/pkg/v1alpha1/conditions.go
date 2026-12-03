@@ -32,6 +32,8 @@ const (
 	ReasonAwaitingApproval xpv2.ConditionReason = "AwaitingApproval"
 	ReasonPending          xpv2.ConditionReason = "Pending"
 	ReasonActivating       xpv2.ConditionReason = "Activating"
+	ReasonRollingForward   xpv2.ConditionReason = "RollingForward"
+	ReasonAborting         xpv2.ConditionReason = "Aborting"
 	ReasonCommitted        xpv2.ConditionReason = "Committed"
 	ReasonDegraded         xpv2.ConditionReason = "Degraded"
 	ReasonFailed           xpv2.ConditionReason = "Failed"
@@ -52,6 +54,19 @@ func Pending() xpv2.Condition {
 // Activating LockRevisions are partway through activation.
 func Activating() xpv2.Condition {
 	return xpv2.Condition{Type: TypeActive, Status: corev1.ConditionFalse, Reason: ReasonActivating, LastTransitionTime: metav1.Now()}
+}
+
+// RollingForward LockRevisions failed after the point they could abort. They
+// finish activating without waiting for their runtimes to become ready, then
+// become active as Degraded.
+func RollingForward() xpv2.Condition {
+	return xpv2.Condition{Type: TypeActive, Status: corev1.ConditionFalse, Reason: ReasonRollingForward, LastTransitionTime: metav1.Now()}
+}
+
+// Aborting LockRevisions failed, and are restoring the runtimes that ran
+// before them. They become Failed once they have.
+func Aborting() xpv2.Condition {
+	return xpv2.Condition{Type: TypeActive, Status: corev1.ConditionFalse, Reason: ReasonAborting, LastTransitionTime: metav1.Now()}
 }
 
 // Committed LockRevisions are active.

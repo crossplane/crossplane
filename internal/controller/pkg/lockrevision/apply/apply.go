@@ -29,6 +29,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -263,6 +264,33 @@ func Get(ctx context.Context, c client.Client, o *unstructured.Unstructured) (cl
 	}
 	live.GetObjectKind().SetGroupVersionKind(o.GroupVersionKind())
 	return live, c.Get(ctx, types.NamespacedName{Namespace: o.GetNamespace(), Name: o.GetName()}, live)
+}
+
+// Live returns the live copy of an object as an object we could apply: its
+// name, labels, annotations, owner references, and spec, without what the API
+// server records about it. It returns nil if the object doesn't exist.
+func Live(ctx context.Context, c client.Client, o *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	live, err := Get(ctx, c, o)
+	if kerrors.IsNotFound(err) {
+		return nil, nil //nolint:nilnil // An object that doesn't exist isn't an error.
+	}
+	if err != nil {
+		return nil, errors.Wrapf(err, "cannot get %s %s", o.GetKind(), o.GetName())
+	}
+	u, err := content.ToUnstructured(live)
+	if err != nil {
+		return nil, errors.Wrapf(err, "cannot read %s %s", o.GetKind(), o.GetName())
+	}
+	out := &unstructured.Unstructured{Object: map[string]any{}}
+	out.SetGroupVersionKind(o.GroupVersionKind())
+	out.SetName(u.GetName())
+	out.SetLabels(u.GetLabels())
+	out.SetAnnotations(u.GetAnnotations())
+	out.SetOwnerReferences(u.GetOwnerReferences())
+	if spec, ok := u.Object["spec"]; ok {
+		out.Object["spec"] = spec
+	}
+	return out, nil
 }
 
 // Apply an object with server-side apply. It first takes over fields an

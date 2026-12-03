@@ -295,6 +295,22 @@ func TestActivating(t *testing.T) {
 			},
 			want: "activating",
 		},
+		"Aborting": {
+			reason: "A LockRevision that's aborting is still activating: it's restoring the runtimes that ran before it.",
+			lockRevisions: []v1alpha1.LockRevision{
+				lockRevision("active", 1, committed()...),
+				lockRevision("aborting", 2, withPhase(v1alpha1.PhaseHandOff), withActive(corev1.ConditionFalse, v1alpha1.ReasonAborting)),
+			},
+			want: "aborting",
+		},
+		"RollingForward": {
+			reason: "A LockRevision that's rolling forward is still activating.",
+			lockRevisions: []v1alpha1.LockRevision{
+				lockRevision("active", 1, committed()...),
+				lockRevision("rolling", 2, withPhase(v1alpha1.PhasePromote), withActive(corev1.ConditionFalse, v1alpha1.ReasonRollingForward)),
+			},
+			want: "rolling",
+		},
 		"NoneActivating": {
 			reason: "No LockRevision is activating while the next one waits to start.",
 			lockRevisions: []v1alpha1.LockRevision{

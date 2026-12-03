@@ -453,10 +453,11 @@ type PackageChange struct {
 	NeedsApproval ApprovalReason `json:"needsApproval,omitempty"`
 }
 
-// A HandOff is a revision activation hands a package's runtime over from,
-// when it isn't the package's revision in the previous LockRevision. It's the
-// revision of a package this package replaces, or a revision of this package
-// that runs although no LockRevision locks it.
+// A HandOff is how a package a LockRevision changes hands over from the
+// revision that ran it before: its runtime, and control of the objects it
+// installs. Activation records a hand-off for every package the LockRevision
+// changes when it starts, so it never needs to read the LockRevision that was
+// active before.
 type HandOff struct {
 	// Kind of the package that changes.
 	// +kubebuilder:validation:Enum=Provider;Configuration;Function
@@ -466,33 +467,69 @@ type HandOff struct {
 	// +kubebuilder:validation:MaxLength=253
 	Name string `json:"name"`
 
-	// FromPackage is the name of the package that controls the revision
-	// activation hands over from. It differs from Name when this package
-	// replaces another.
+	// From is the revision the package hands over from. It's unset for a
+	// package nothing ran before.
+	// +optional
+	From *HandOffRevision `json:"from,omitempty"`
+
+	// StartTime is when activation started handing the package's runtime
+	// over. The activation deadline bounds how long the runtime may take to
+	// become ready from then. It's unset until activation starts the
+	// hand-off, and for a configuration, which has no runtime.
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
+
+	// FinishTime is when activation finished handing the package's runtime
+	// over: when the new runtime became ready, or, if activation rolls
+	// forward, when it started the new runtime.
+	// +optional
+	FinishTime *metav1.Time `json:"finishTime,omitempty"`
+}
+
+// A HandOffRevision is a revision a package hands over from. It's usually
+// the revision the LockRevision that was active before locked. It's the
+// revision of another package when this package replaces that package, or a
+// revision that ran although no LockRevision locked it.
+type HandOffRevision struct {
+	// Package is the name of the package that controls the revision. It's
+	// another package's name when this package replaces it.
 	// +kubebuilder:validation:MaxLength=253
-	FromPackage string `json:"fromPackage"`
+	Package string `json:"package"`
 
-	// FromRevision is the name of the revision activation hands over from.
+	// Revision is the name of the revision.
 	// +kubebuilder:validation:MaxLength=253
-	FromRevision string `json:"fromRevision"`
+	Revision string `json:"revision"`
+}
 
-	// FromSource is the source of the package the revision runs. It's empty
-	// if nothing pinned the revision to a digest.
-	// +kubebuilder:validation:MaxLength=1024
-	// +optional
-	FromSource string `json:"fromSource,omitempty"`
+// FailureAction is what activation does if a LockRevision fails before it
+// commits.
+// +kubebuilder:validation:Enum=Abort;RollForward
+type FailureAction string
 
-	// FromVersion is the version of the package the revision runs.
-	// +kubebuilder:validation:MaxLength=256
-	// +optional
-	FromVersion string `json:"fromVersion,omitempty"`
+// What activation does if a LockRevision fails.
+const (
+	// FailureActionAbort LockRevisions restore the runtimes and controller
+	// references of the LockRevision that was active before them.
+	FailureActionAbort FailureAction = "Abort"
 
-	// FromDigest is the digest the revision is pinned to. It's empty if
-	// nothing pinned the revision to a digest, in which case activation
-	// can't tell what the revision installs, or restore it.
-	// +kubebuilder:validation:MaxLength=256
-	// +optional
-	FromDigest string `json:"fromDigest,omitempty"`
+	// FailureActionRollForward LockRevisions finish activating without
+	// waiting for their runtimes to become ready, and become active as
+	// Degraded.
+	FailureActionRollForward FailureAction = "RollForward"
+)
+
+// A Migration is how far activation has migrated the objects an API stores to
+// the API's storage version.
+type Migration struct {
+	// API is the name of the CustomResourceDefinition whose objects
+	// activation is migrating.
+	// +kubebuilder:validation:MaxLength=253
+	API string `json:"api"`
+
+	// Continue is the continue token of the next page of objects to
+	// migrate.
+	// +kubebuilder:validation:MaxLength=4096
+	Continue string `json:"continue"`
 }
 
 // ActivationPhase is how far a LockRevision's activation has progressed.
@@ -532,23 +569,40 @@ type LockRevisionStatus struct {
 	xpv2.ConditionedStatus `json:",inline"`
 
 	// Phase is the furthest phase activation has reached. Activation never
-	// returns to an earlier phase, except by aborting.
+	// returns to an earlier phase. Aborting leaves the phase where it was.
 	// +optional
 	Phase ActivationPhase `json:"phase,omitempty"`
 
-	// Previous is the name of the LockRevision that was active when this
-	// one started activating. Aborting restores it.
-	// +kubebuilder:validation:MaxLength=253
+	// ProgressTime is when activation last made progress: when it started
+	// its current phase, started to abort or roll forward, or migrated a
+	// page of stored objects while it contracted schemas. Activation gives
+	// up waiting for anything but a runtime once it has made no progress
+	// for the activation deadline.
 	// +optional
-	Previous string `json:"previous,omitempty"`
+	ProgressTime *metav1.Time `json:"progressTime,omitempty"`
 
-	// HandOffs are the revisions activation hands runtimes over from, other
-	// than those the previous LockRevision locks. Activation records them
-	// when it starts.
+	// OnFailure is what activation does if the LockRevision fails before it
+	// commits. Activation decides when it starts, and changes it to
+	// RollForward once restoring the runtimes that ran before would do more
+	// harm than the failure: when expanding schemas adds fields, which an
+	// old runtime would drop, and once it promotes schemas.
+	// +optional
+	OnFailure FailureAction `json:"onFailure,omitempty"`
+
+	// HandOffs are how each package the LockRevision changes hands over
+	// from the revision that ran it before. Activation records them when it
+	// starts.
 	// +kubebuilder:validation:MaxItems=1024
-	// +listType=atomic
+	// +listType=map
+	// +listMapKey=kind
+	// +listMapKey=name
 	// +optional
 	HandOffs []HandOff `json:"handOffs,omitempty"`
+
+	// Migration is how far activation has migrated stored objects while it
+	// contracts schemas.
+	// +optional
+	Migration *Migration `json:"migration,omitempty"`
 
 	// Failures are the packages that failed to become ready, if the
 	// LockRevision failed or is degraded.
@@ -606,7 +660,10 @@ func (l *LockRevision) SetConditions(c ...xpv2.Condition) {
 const AnnotationDigest = "pkg.crossplane.io/digest"
 
 // FinalizerActivation is the finalizer the LockRevision package manager adds
-// to a LockRevision while it activates, so deleting it aborts the activation.
+// to a LockRevision while it activates and while it's active. Deleting an
+// activating LockRevision aborts it, or rolls it forward if it can't abort.
+// An active LockRevision isn't deleted until a newer one supersedes it, so
+// one LockRevision is always active.
 const FinalizerActivation = "pkg.crossplane.io/activation"
 
 // A PackageFailure is a package that failed to become ready while a

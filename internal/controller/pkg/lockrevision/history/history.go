@@ -17,17 +17,31 @@ limitations under the License.
 // Package history answers questions about a control plane's LockRevisions:
 // which is active, which is activating, and which activates next.
 //
-// A LockRevision's lifecycle is recorded in its spec and status:
+// A LockRevision's lifecycle is recorded in its spec and status. The reason
+// of its Active condition says where it is:
 //
 //   - The package manager creates it with spec.desiredState Active, or
 //     Inactive if it needs approval. A user approves it by setting Active.
-//   - It hasn't started until activation sets status.phase. Until then its
-//     Active condition is AwaitingApproval or Pending.
-//   - It's activating while it has a phase and its Active condition's reason
-//     is Activating.
-//   - It ends Committed or Degraded, both of which are active, or Failed. The
-//     newest active LockRevision is the active one. Committing a newer one
+//   - It hasn't started until activation sets status.phase. Until then it's
+//     AwaitingApproval or Pending. A newer LockRevision that commits first
 //     makes it Superseded.
+//   - It's activating while it's Activating, RollingForward, or Aborting.
+//     Only one LockRevision activates at a time. Activation records in its
+//     status what it can't observe: the phase it reached, the revision each
+//     changed package hands over from, when each hand-off started and
+//     finished, and what it does if it fails (status.onFailure).
+//   - An activation that fails aborts if it can, restoring the runtimes that
+//     ran before, and ends Failed. Otherwise it rolls forward, finishing
+//     without waiting for its runtimes, and ends Degraded.
+//   - An activation that succeeds ends Committed. Committed and Degraded
+//     LockRevisions are active, and the newest active one is the active one.
+//     Committing a newer one makes the older Superseded.
+//   - A Committed LockRevision whose schemas drop fields or versions
+//     contracts them in phase Contract, then reaches phase Done. Only one
+//     LockRevision activates or contracts at a time.
+//   - Activation's finalizer keeps a LockRevision until it's Failed or
+//     Superseded, so deleting it aborts it or rolls it forward, and one
+//     LockRevision is always active.
 package history
 
 import (
@@ -86,9 +100,13 @@ func Activating(all []v1alpha1.LockRevision) *v1alpha1.LockRevision {
 }
 
 // IsActivating returns true if a LockRevision has started activating, and has
-// neither committed nor failed.
+// neither committed nor failed. That includes rolling forward and aborting.
 func IsActivating(lr *v1alpha1.LockRevision) bool {
-	return lr.Status.Phase != "" && lr.GetCondition(v1alpha1.TypeActive).Reason == v1alpha1.ReasonActivating
+	if lr.Status.Phase == "" {
+		return false
+	}
+	r := lr.GetCondition(v1alpha1.TypeActive).Reason
+	return r == v1alpha1.ReasonActivating || r == v1alpha1.ReasonRollingForward || r == v1alpha1.ReasonAborting
 }
 
 // IsFailed returns true if a LockRevision was aborted.

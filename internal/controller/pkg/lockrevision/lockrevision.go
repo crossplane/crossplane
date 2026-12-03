@@ -26,7 +26,9 @@ import (
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
 
+	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/activation"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/adoption"
@@ -76,9 +78,24 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		return errors.Wrap(err, "cannot set up the package manager controller")
 	}
 
-	a := activation.NewReconciler(mgr.GetClient(), f, o.Namespace, o.ActivationDeadline, o.ReadyFor, o.MaxConcurrentHandoffs,
-		o.Logger.WithValues("controller", "lockrevision/activation"),
-		event.NewAPIRecorder(mgr.GetEventRecorderFor("lockrevision/activation"), o.EventFilterFunctions...))
+	var external []string
+	for _, k := range []string{v1.ProviderKind, v1.FunctionKind} {
+		if o.PackageRuntime.For(k) == controller.PackageRuntimeExternal {
+			external = append(external, k)
+		}
+	}
+	a := activation.NewReconciler(mgr.GetClient(),
+		activation.WithAPIReader(mgr.GetAPIReader()),
+		activation.WithFetcher(f),
+		activation.WithApplier(apply.New(mgr.GetClient(), o.Namespace)),
+		activation.WithImageConfigStore(xpkg.NewImageConfigStore(mgr.GetClient(), o.Namespace)),
+		activation.WithNamespace(o.Namespace),
+		activation.WithDeadline(o.ActivationDeadline),
+		activation.WithReadyFor(o.ReadyFor),
+		activation.WithMaxConcurrentHandoffs(o.MaxConcurrentHandoffs),
+		activation.WithExternalRuntimes(external...),
+		activation.WithLogger(o.Logger.WithValues("controller", "lockrevision/activation")),
+		activation.WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor("lockrevision/activation"), o.EventFilterFunctions...)))
 	if err := activation.Setup(mgr, a, ro); err != nil {
 		return errors.Wrap(err, "cannot set up the activation controller")
 	}

@@ -29,6 +29,7 @@ import (
 	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/activation"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/deletion"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/manager"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/resolver"
@@ -47,13 +48,16 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		return lockrevision.Setup(mgr, o)
 	}
 
-	// Packages the LockRevision package manager ran may still carry its
-	// deletion finalizer, which nothing else would remove.
+	// Packages and LockRevisions the LockRevision package manager ran may
+	// still carry its finalizers, which nothing else would remove.
 	if err := mgr.Add(ctrlmanager.RunnableFunc(func(ctx context.Context) error {
-		// Don't stop Crossplane if this fails. Deleting a package that
-		// still has the finalizer waits until someone removes it.
+		// Don't stop Crossplane if this fails. Deleting an object that
+		// still has a finalizer waits until someone removes it.
 		if err := deletion.RemoveFinalizers(ctx, mgr.GetClient()); err != nil {
 			o.Logger.Info("Cannot remove LockRevision package manager finalizers", "error", err)
+		}
+		if err := activation.RemoveFinalizers(ctx, mgr.GetClient()); err != nil {
+			o.Logger.Info("Cannot remove LockRevision finalizers", "error", err)
 		}
 		return nil
 	})); err != nil {
