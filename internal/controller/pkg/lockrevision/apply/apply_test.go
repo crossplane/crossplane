@@ -270,10 +270,17 @@ func TestDesired(t *testing.T) {
 			want:   want{err: errors.Wrapf(errBoom, "cannot list the Services of %s", "provider-nop")},
 		},
 		"NoService": {
-			reason: "We should return an error rather than point a webhook at a Service that doesn't exist.",
+			reason: "A package that controls no Service, because an external controller runs its runtime, serves webhooks at the Service named after it.",
 			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(nil, tlsSecret([]byte("CA"))), MockList: controlledServices()}},
-			args:   args{o: &unstructured.Unstructured{Object: map[string]any{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "MutatingWebhookConfiguration"}}},
-			want:   want{err: errors.Errorf("cannot find the Service of %s", "provider-nop")},
+			args: args{o: crd("nops.nop.crossplane.io", map[string]any{
+				"conversion": webhookConversion(map[string]any{"service": map[string]any{"path": "/convert"}}),
+			})},
+			want: want{o: withOwners(crd("nops.nop.crossplane.io", map[string]any{
+				"conversion": webhookConversion(map[string]any{
+					"service":  map[string]any{"name": "provider-nop", "namespace": namespace, "port": int64(9443), "path": "/convert"},
+					"caBundle": "Q0E=",
+				}),
+			}), owners())},
 		},
 	}
 

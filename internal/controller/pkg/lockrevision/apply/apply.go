@@ -137,19 +137,20 @@ func (a *Applier) Desired(ctx context.Context, o *unstructured.Unstructured, rev
 
 	// A provider's runtime config may name its Service, so we point
 	// webhooks at the Service the provider controls rather than one named
-	// after it. The runtime controller creates the Service with the TLS
-	// certificate, so we wait for it as we wait for the certificate. A
-	// webhook pointed at a Service that doesn't exist would fail every
-	// request it serves, including conversions of stored objects.
+	// after it. The runtime controller creates that Service before the TLS
+	// certificate we just read. A provider controls no Service when an
+	// external controller runs its runtime, and that controller must serve
+	// webhooks at the Service named after the provider.
 	svcs, err := ProviderServices(ctx, a.client, a.namespace, pkg.GetName())
 	if err != nil {
 		return nil, err
 	}
-	if len(svcs) == 0 {
-		return nil, errors.Errorf("cannot find the Service of %s", pkg.GetName())
+	svc := pkg.GetName()
+	if len(svcs) > 0 {
+		svc = svcs[0].GetName()
 	}
 	kind := pkg.GetObjectKind().GroupVersionKind().Kind
-	if err := InjectWebhook(out, ca, kind, pkg.GetName(), svcs[0].GetName(), a.namespace); err != nil {
+	if err := InjectWebhook(out, ca, kind, pkg.GetName(), svc, a.namespace); err != nil {
 		return nil, err
 	}
 	return out, nil
