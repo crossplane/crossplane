@@ -814,6 +814,42 @@ func TestActivation(t *testing.T) {
 				handingOver: 1,
 			},
 		},
+		"RollForwardRestoresRuntimeWhoseNewRevisionIsGone": {
+			reason: "Rolling forward carries on without a package whose new revision someone deleted mid hand-off, and committing runs its old revision again, so the provider isn't left without a runtime. Provider c hands over while provider b's old runtime is still stopping.",
+			args: args{
+				objects:  upgradeABC(breaking),
+				packages: abc,
+				rollouts: map[string]Rollout{
+					"provider-a-2": {Crashloops: true},
+					"provider-b-1": {StopsAfter: time.Minute},
+				},
+				at: map[time.Duration]func(*testing.T, client.Client, *fakeApplier){90 * time.Second: func(t *testing.T, c client.Client, _ *fakeApplier) {
+					t.Helper()
+					rev := &v1.ProviderRevision{}
+					rev.SetName(providerB2.Revision)
+					if err := c.Delete(context.Background(), rev); err != nil {
+						t.Fatalf("cannot delete revision: %v", err)
+					}
+				}},
+				handoffs: 1,
+				until:    3 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"Provider/provider-a", "Provider/provider-b"}, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive,
+						"provider-b-1": v1.PackageRevisionActive,
+						"provider-c-1": v1.PackageRevisionInactive, "provider-c-2": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-b": "provider-b-1", "provider-c": "provider-c-2"},
+				},
+				handingOver: 2,
+			},
+		},
 		"RollForwardLeavesRuntimeItCantStart": {
 			reason: "A runtime rolling forward can't start stays as it was. Giving up on handing over, then on committing, leaves its old runtime running and serving its Service, rather than leave the provider with no runtime.",
 			args: args{

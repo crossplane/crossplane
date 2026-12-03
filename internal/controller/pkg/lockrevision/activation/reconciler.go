@@ -555,7 +555,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// Activating stops if a package or revision it changes doesn't exist.
-	// Rolling forward carries on without it.
+	// Rolling forward carries on without it. If someone deleted only the
+	// new revision, committing runs the old one again, so the package isn't
+	// left without a runtime.
+	gone := slices.DeleteFunc(slices.Clone(cs), func(c Change) bool { return c.Package == nil || c.Revision != nil })
 	cs = slices.DeleteFunc(cs, func(c Change) bool { return !c.Exists() })
 
 	// Activate, or roll forward, in phases. Each phase waits for the one
@@ -677,12 +680,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// revision didn't change. Another package manager may
 			// have run since the previous LockRevision activated. We
 			// do each even if another fails.
-			var finish error
+			var finish, restore error
 			if rollForward {
 				finish = FinishHandOffs(ctx, r.client, lr, cs, now)
+				restore = errors.Wrap(Restore(ctx, r.client, r.apply, gone, r.namespace, r.external), "cannot restore old runtimes")
 			}
 			err = errors.Join(
 				finish,
+				restore,
 				errors.Wrap(Retire(ctx, r.client, lr, cs, !rollForward), "cannot retire old revisions"),
 				errors.Wrap(PointServices(ctx, r.client, lr, r.namespace, r.external), "cannot point provider Services"),
 			)
@@ -733,6 +738,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 
 		if rollForward {
+			for _, c := range gone {
+				lr.Status.Failures = append(lr.Status.Failures, v1alpha1.PackageFailure{Kind: c.HandOff.Kind, Name: c.HandOff.Name, Message: fmt.Sprintf("its revision %s doesn't exist", c.Locked.Revision)})
+			}
 			return reconcile.Result{}, commit(v1alpha1.Degraded().WithMessage(Describe(lr.Status.Failures)), false)
 		}
 		return reconcile.Result{}, commit(v1alpha1.Committed(), contracts)

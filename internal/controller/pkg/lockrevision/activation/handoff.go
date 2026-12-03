@@ -22,6 +22,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -343,8 +344,9 @@ func Restore(ctx context.Context, c client.Client, a Applier, cs []Change, names
 // PointServices points the Services of each provider a LockRevision locks at
 // the revision it locks. A provider someone deleted, or whose runtime an
 // external controller runs, has no Services to point. A provider whose runtime
-// the LockRevision didn't finish handing over may run only its old runtime,
-// so we leave its Services pointing there.
+// the LockRevision didn't finish handing over, or whose revision someone
+// deleted, may run only its old runtime, so we leave its Services pointing
+// there.
 func PointServices(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, namespace string, external map[string]bool) error {
 	if external[plan.KindProvider] {
 		return nil
@@ -353,6 +355,13 @@ func PointServices(ctx context.Context, c client.Client, lr *v1alpha1.LockRevisi
 	for _, p := range lr.Spec.Packages {
 		if p.Kind != plan.KindProvider || unfinished[plan.KeyOf(p)] {
 			continue
+		}
+		_, err := GetRevision(ctx, c, p.Kind, p.Revision)
+		if kerrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
 		}
 		if _, err := PointProviderServices(ctx, c, namespace, p.Name, p.Revision); err != nil {
 			return err
