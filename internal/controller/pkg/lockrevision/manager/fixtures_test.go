@@ -312,11 +312,12 @@ func withConditions(c ...xpv2.Condition) lrMod {
 	return func(lr *v1alpha1.LockRevision) { lr.SetConditions(c...) }
 }
 
-// activating LockRevisions are partway through activation.
+// adopted LockRevisions lock what another package manager installed.
 func adopted() lrMod {
 	return func(lr *v1alpha1.LockRevision) { lr.Spec.Origin = v1alpha1.LockRevisionAdopted }
 }
 
+// activating LockRevisions are partway through activation.
 func activating() lrMod {
 	return func(lr *v1alpha1.LockRevision) {
 		lr.Status.Phase = v1alpha1.PhaseHandOff

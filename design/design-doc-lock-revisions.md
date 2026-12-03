@@ -668,11 +668,10 @@ managed resources represent. Kubernetes then garbage collects its revisions and
 objects as it does today. Dependencies remain installed after the roots that
 needed them go away, until a user deletes them. A user who deletes a
 dependency another package still needs gets it back, as today: the package
-manager creates it again as the active LockRevision locks it, and, while no
-other LockRevision activates, the active one installs it and starts its
-runtime. A package that depended on a
-root someone deleted keeps its record, and the package manager installs the
-dependency again only once that package changes.
+manager creates it again as the active LockRevision locks it, and the active
+one installs it and starts its runtime once no other LockRevision activates.
+A package that depended on a root someone deleted keeps its record, and the
+package manager installs the dependency again only once that package changes.
 
 A provider's ServiceAccount may use the APIs its own revision defines and those
 of the providers it depends on, and may read the APIs of the providers that
@@ -798,36 +797,36 @@ the LockRevision commits.
 
 ### Migration
 
-The `--enable-lock-revisions` flag enables this design while it's alpha. When a
-user turns it on, the package manager creates the first LockRevision from the
+The `--enable-lock-revisions` flag enables this design while it's alpha. When
+a user turns it on, the package manager creates the first LockRevision from the
 active PackageRevisions. Each package keeps the revision it runs, pinned to the
-digest its runtime's pods run. The existing controllers record no digest, and a
-tag may have moved since they pulled it. A configuration, or a runtime whose
+digest its runtime's pods run. The existing controllers record no digest, and
+a tag may have moved since they pulled it. A configuration, or a runtime whose
 pods don't say, pins the digest its tag resolves to. Pods don't say if they
-disagree, if a DeploymentRuntimeConfig runs an image from another repository,
-or if the kubelet reports an image ID that isn't a registry digest. The image
-ID's form is up to the container runtime. One that reports a platform's
-manifest digest rather than the index's would pin that manifest, which nodes
-of another architecture can't run. It labels a package as
-installed by the package manager if its name matches the name the package
-manager would derive for it, and another active package depends on it. Users
-can remove the label from any package it gets wrong. Where the cluster already
-has two copies of a provider, adoption locks the copy that controls the CRDs,
-and the other copy reports a conflict. Adoption links each dependency to the
-locked package that satisfies it, as planning would: the package from the
-dependency's repository, or, if there's none and the dependency isn't a
-function, one that defines every API the dependency does. It leaves a
-dependency unresolved if nothing locked satisfies it, or if it can't fetch the
-dependency to learn its APIs, and planning resolves it once the package that
-declares it changes. Until a root changes, the package manager leaves packages
-as they are, though each runtime restarts once to run its pinned digest.
-Activating the LockRevision adoption creates applies no schemas or other
-objects, so a tag that moved can't change them. Each time Crossplane starts
-with the flag on, the package manager also locks any revision the existing
-controllers activated while the flag was off. It doesn't plan until it has
-locked what the control plane runs. While it can't, for example because the
-registry is down, the Lock's `Synced` condition says why. The exceptions are a
-package whose running version the registry no longer serves, which no retry
+disagree, if their runtime container runs another image than the revision's
+package, as a DeploymentRuntimeConfig may say it does, or if the kubelet
+reports an image ID that isn't a registry digest. The image ID's form is up
+to the container runtime. One that reports a platform's manifest digest rather
+than the index's would pin that manifest, which nodes of another architecture
+can't run. It labels a package as installed by the package manager if its name
+matches the name the package manager would derive for it, and another active
+package depends on it. Users can remove the label from any package it gets
+wrong. Where the cluster already has two copies of a provider, adoption locks
+the copy that controls the CRDs, and the other copy reports a conflict. Adoption
+links each dependency to the locked package that satisfies it, as planning
+would: the package from the dependency's repository, or, if there's none and
+the dependency isn't a function, one that defines every API the dependency
+does. It leaves a dependency unresolved if nothing locked satisfies it, or
+if it can't fetch the dependency to learn its APIs, and planning resolves it
+once the package that declares it changes. Until a root changes, the package
+manager leaves packages as they are, though each runtime restarts once to
+run its pinned digest.  Activating the LockRevision adoption creates applies
+no schemas or other objects, so a tag that moved can't change them. Each time
+Crossplane starts with the flag on, the package manager also locks any revision
+the existing controllers activated while the flag was off. It doesn't plan until
+it has locked what the control plane runs. While it can't, for example because
+the registry is down, the Lock's `Synced` condition says why. The exceptions are
+a package whose running version the registry no longer serves, which no retry
 would fetch, and a package or dependency that isn't valid. Its revision keeps
 running, unlocked, and planning installs the package as if it were new.
 

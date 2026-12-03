@@ -131,7 +131,8 @@ func SetStatus(cp *ControlPlane, p v1.Package, holds map[plan.Key]plan.Hold) {
 // activated, or an old revision a LockRevision that rolled forward ran again
 // because it couldn't start the one it locks. A revision a LockRevision is
 // still activating doesn't run until that LockRevision commits, because
-// activation may yet abort and stop it. While a LockRevision hands a package
+// activation may yet abort and stop it, unless the LockRevision is adopted:
+// an adopted LockRevision locks revisions that already run. While a LockRevision hands a package
 // over from the revision the active one locks, that revision is the one that
 // runs, though it may have stopped.
 func runningRevision(cp *ControlPlane, p v1.Package) v1.PackageRevision {

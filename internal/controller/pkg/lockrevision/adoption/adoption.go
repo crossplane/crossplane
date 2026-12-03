@@ -244,8 +244,9 @@ func NewPodDigester(pods client.Reader, namespace string) *PodDigester {
 // RuntimeDigest returns the digest every running pod of a revision's runtime
 // runs. It returns an empty string if no pod runs, if the pods run different
 // digests, if a pod's runtime container runs another image than the
-// revision's package, as a DeploymentRuntimeConfig may say it does, or if the kubelet reports an image ID that isn't a registry digest, such as
-// that of an image loaded onto a node rather than pulled.
+// revision's package, as a DeploymentRuntimeConfig may say it does, or if the
+// kubelet reports an image ID that isn't a registry digest, such as that of an
+// image loaded onto a node rather than pulled.
 func (d *PodDigester) RuntimeDigest(ctx context.Context, rev v1.PackageRevision) (string, error) {
 	src, ver, err := plan.ParseRef(cmp.Or(rev.GetPackageRevisionStatus().ResolvedPackage, rev.GetPackageRevisionSpec().Package))
 	if err != nil {

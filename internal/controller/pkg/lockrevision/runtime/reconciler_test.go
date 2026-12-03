@@ -1744,7 +1744,7 @@ func TestClearRollingUpdate(t *testing.T) {
 		want   want
 	}{
 		"RollingUpdate": {
-			reason: "A Deployment that's recreated doesn't need the live Deployment's rolling update defaults removed.",
+			reason: "A Deployment that rolls out with updates keeps the live Deployment's rolling update defaults.",
 			args: args{
 				c: &test.MockClient{},
 				d: &appsv1.Deployment{ObjectMeta: recreated.ObjectMeta},

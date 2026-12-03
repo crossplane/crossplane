@@ -152,8 +152,10 @@ type ReconcilerOption func(*Reconciler)
 // may not show as it is. The package manager creates them just before the
 // LockRevision that needs them, so a lagging cache may not have them. And
 // committing a LockRevision that rolled forward must see whether activation
-// just started a new revision, or someone deleted it. The reader should read
-// from the API server. By default the Reconciler reads through its client.
+// just started a new revision, or someone deleted it. Installing a package
+// again must see whether another LockRevision started activating since the
+// cache last showed. The reader should read from the API server. By default
+// the Reconciler reads through its client.
 func WithAPIReader(rd client.Reader) ReconcilerOption {
 	return func(r *Reconciler) { r.reader = rd }
 }
