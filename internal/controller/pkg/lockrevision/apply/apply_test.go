@@ -178,10 +178,25 @@ func TestDesired(t *testing.T) {
 			want: want{o: withOwners(crd("nops.nop.crossplane.io", nil), owners())},
 		},
 		"InactiveMRD": {
-			reason: "Applying a package never deactivates an MRD the activation policy controller activated.",
-			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(errBoom)}},
+			reason: "Applying a package leaves whether an MRD is active to the activation policy controller.",
+			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{}, ""))}},
 			args:   args{o: mrd("nops.nop.crossplane.io", map[string]any{"state": "Inactive"})},
 			want:   want{o: withOwners(mrd("nops.nop.crossplane.io", nil), owners())},
+		},
+		"InactiveMRDAlreadyActive": {
+			reason: "Applying a package keeps an MRD the activation policy controller activated active. An MRD can't become inactive, and staging the live MRD may have applied its state.",
+			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
+				o.(*extv1alpha1.ManagedResourceDefinition).Spec.State = extv1alpha1.ManagedResourceDefinitionActive
+				return nil
+			})}},
+			args: args{o: mrd("nops.nop.crossplane.io", map[string]any{"state": "Inactive"})},
+			want: want{o: withOwners(mrd("nops.nop.crossplane.io", map[string]any{"state": "Active"}), owners())},
+		},
+		"GetLiveMRDError": {
+			reason: "We should return an error if we can't tell whether an MRD is already active.",
+			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(errBoom)}},
+			args:   args{o: mrd("nops.nop.crossplane.io", nil)},
+			want:   want{err: errors.Wrapf(errBoom, "cannot get ManagedResourceDefinition %s", "nops.nop.crossplane.io")},
 		},
 		"ActiveMRD": {
 			reason: "A provider without safe start activates its MRDs.",
