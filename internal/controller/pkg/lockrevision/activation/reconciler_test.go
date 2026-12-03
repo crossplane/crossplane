@@ -18,6 +18,7 @@ package activation
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -381,6 +382,33 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{lr: lockRevision("lock-1", 1, synced(withPackages(providerA1), withActive(v1alpha1.Committed()), withPhase(v1alpha1.PhaseDone), withProgress(t0), withFinalizers(fin))...)},
 		},
+		"ReinstallWaitsForUncachedActivation": {
+			reason: "The active LockRevision doesn't install again a package that runs nothing if the API server says another LockRevision activates, though its cache doesn't show it yet.",
+			args: args{
+				lr: "lock-1",
+				objects: []client.Object{
+					committed("lock-1", 1, providerA1),
+					activating(),
+					pkgObject(providerA1),
+					revision(providerA1, v1.PackageRevisionInactive),
+					service("provider-a", ""),
+				},
+				packages: map[string]*content.Package{ref(providerA1): pkg()},
+				fns: interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
+					if err := c.List(ctx, l, opts...); err != nil {
+						return err
+					}
+					if lrs, ok := l.(*v1alpha1.LockRevisionList); ok {
+						lrs.Items = slices.DeleteFunc(lrs.Items, func(lr v1alpha1.LockRevision) bool { return lr.GetName() == "lock-2" })
+					}
+					return nil
+				}},
+			},
+			want: want{
+				r:  reconcile.Result{RequeueAfter: wait},
+				lr: lockRevision("lock-1", 1, synced(withPackages(providerA1), withActive(v1alpha1.Committed()), withPhase(v1alpha1.PhaseDone), withProgress(t0), withFinalizers(fin))...),
+			},
+		},
 		"ReinstallFetchError": {
 			reason: "We should report that we can't fetch a package we install again with an event and the Synced condition, and return the error.",
 			args: args{
@@ -457,6 +485,7 @@ func TestReconcile(t *testing.T) {
 				WithImageConfigStore(imageConfigs()),
 				WithClock(clk),
 				WithRecorder(rec),
+				WithAPIReader(server),
 			)
 
 			got, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: tc.args.lr}})

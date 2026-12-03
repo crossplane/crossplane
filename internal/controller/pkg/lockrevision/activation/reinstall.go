@@ -23,11 +23,13 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/schema"
 )
@@ -78,17 +80,42 @@ func Uninstalled(ctx context.Context, c client.Reader, lr *v1alpha1.LockRevision
 	return out, nil
 }
 
-// Reinstall installs packages that run nothing, as activating them would: it
-// applies the objects each installs, controlled by its revision, then starts
-// its runtime. It returns what it waits for. Each step is one activation
-// takes, so trying again after a wait or an error repeats nothing it
-// shouldn't.
-func Reinstall(ctx context.Context, c client.Client, a Applier, f content.Fetcher, cs []Change, o Options) ([]string, error) {
+// Reinstall installs packages that run nothing, as the supplied active
+// LockRevision activating them would: it applies the objects each installs,
+// controlled by its revision, then starts its runtime. It returns what it
+// waits for. Each step is one activation takes, so trying again after a wait
+// or an error repeats nothing it shouldn't.
+//
+// The caller should check that the LockRevision isn't Busy before it calls
+// Reinstall. Reinstall checks again before each step that changes the control
+// plane, reading LockRevisions with the supplied reader, which should read
+// from the API server. The caller's cache may lag, and another LockRevision may
+// start activating while we fetch packages. If we didn't check, we could apply
+// our schemas over the ones it expanded, and start a runtime beside the one it
+// starts.
+func Reinstall(ctx context.Context, c client.Client, rd client.Reader, a Applier, f content.Fetcher, lr *v1alpha1.LockRevision, cs []Change, o Options) ([]string, error) {
+	busy := func() ([]string, error) {
+		l := &v1alpha1.LockRevisionList{}
+		if err := rd.List(ctx, l); err != nil {
+			return nil, errors.Wrap(err, "cannot list LockRevisions")
+		}
+		if b := Busy(l.Items, lr); b != "" {
+			return []string{b}, nil
+		}
+		return nil, nil
+	}
+
 	pkgs, err := FetchPackages(ctx, f, cs)
 	if err != nil {
 		return nil, err
 	}
+	if waiting, err := busy(); err != nil || len(waiting) > 0 {
+		return waiting, err
+	}
 	if waiting, err := Stage(ctx, c, a, cs, pkgs, schema.Expand, ExpandOwner, true); err != nil || len(waiting) > 0 {
+		return waiting, err
+	}
+	if waiting, err := busy(); err != nil || len(waiting) > 0 {
 		return waiting, err
 	}
 	if waiting, err := Stage(ctx, c, a, cs, pkgs, schema.Promote, PromoteOwner, false); err != nil || len(waiting) > 0 {
@@ -96,8 +123,14 @@ func Reinstall(ctx context.Context, c client.Client, a Applier, f content.Fetche
 	}
 
 	// Composing activates each configuration's revision.
+	if waiting, err := busy(); err != nil || len(waiting) > 0 {
+		return waiting, err
+	}
 	if err := Compose(ctx, c, a, cs, pkgs); err != nil {
 		return nil, err
+	}
+	if waiting, err := busy(); err != nil || len(waiting) > 0 {
+		return waiting, err
 	}
 	var waiting []string
 	for _, ch := range cs {
@@ -121,4 +154,23 @@ func Reinstall(ctx context.Context, c client.Client, a Applier, f content.Fetche
 		}
 	}
 	return waiting, nil
+}
+// Busy returns what the supplied active LockRevision waits for before it
+// installs packages again, or an empty string if it needn't wait. It waits
+// until nothing else activates, contracts schemas, or is next to activate,
+// so only one LockRevision applies objects at a time.
+func Busy(all []v1alpha1.LockRevision, lr *v1alpha1.LockRevision) string {
+	if a := history.Active(all); a == nil || a.GetName() != lr.GetName() {
+		return fmt.Sprintf("LockRevision %s is no longer active", lr.GetName())
+	}
+	if a := history.Activating(all); a != nil {
+		return fmt.Sprintf("waiting for LockRevision %s to finish activating", a.GetName())
+	}
+	if c := history.Contracting(all); c != nil {
+		return fmt.Sprintf("waiting for LockRevision %s to finish contracting schemas", c.GetName())
+	}
+	if n := history.Next(all); n != nil {
+		return fmt.Sprintf("waiting for LockRevision %s to activate", n.GetName())
+	}
+	return ""
 }

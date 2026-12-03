@@ -319,7 +319,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// installed that someone deleted, which the package manager
 			// created again. We wait until nothing else activates, so
 			// only one LockRevision applies objects at a time.
-			if a := history.Active(l.Items); a == nil || a.GetName() != lr.GetName() || history.Activating(l.Items) != nil || history.Contracting(l.Items) != nil || history.Next(l.Items) != nil {
+			if Busy(l.Items, lr) != "" {
 				return reconcile.Result{}, update()
 			}
 			cs, err := Uninstalled(ctx, r.client, lr)
@@ -329,7 +329,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			if len(cs) == 0 {
 				return reconcile.Result{}, update()
 			}
-			waiting, err := Reinstall(ctx, r.client, r.apply, r.fetch, cs, r.options)
+			waiting, err := Reinstall(ctx, r.client, r.reader, r.apply, r.fetch, lr, cs, r.options)
 			if err != nil {
 				return reconcile.Result{}, fail(reasonReinstall, errors.Wrap(err, "cannot install packages again"))
 			}
