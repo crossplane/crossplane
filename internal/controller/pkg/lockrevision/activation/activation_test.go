@@ -25,6 +25,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -34,6 +35,7 @@ import (
 
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
@@ -361,6 +363,35 @@ func TestActivation(t *testing.T) {
 					Starts:    map[string]int{"provider-a-1": 2, "provider-b-1": 2},
 				},
 				handingOver: 2,
+			},
+		},
+		"SafeHandoff": {
+			reason: "A provider whose old and new revisions can both hand off safely starts its new runtime beside the old one, and stops the old one once the new one has started.",
+			args: args{
+				objects: []client.Object{
+					committed("lock-1", 1, providerA1),
+					lockRevision("lock-2", 2, withPackages(providerA2), withBase("lock-1")),
+					pkgObject(providerA1),
+					safe(revision(providerA1, v1.PackageRevisionActive, healthy(t0.Add(-time.Hour)))),
+					safe(revision(providerA2, v1.PackageRevisionInactive)),
+					service("provider-a", providerA1.Revision),
+					&v1beta1.DeploymentRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
+				},
+				packages: map[string]*content.Package{ref(providerA2): pkg()},
+				rollouts: map[string]Rollout{"provider-a-1": {StopsAfter: 10 * time.Second}},
+				until:    2 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Committed", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive},
+					Selectors:     map[string]string{"provider-a": "provider-a-2"},
+					Overlaps:      []string{"provider-a"},
+				},
+				handingOver: 1,
 			},
 		},
 		"FetchErrorAbortsAtDeadline": {

@@ -44,6 +44,7 @@ import (
 	xpkgfake "github.com/crossplane/crossplane-runtime/v2/pkg/xpkg/fake"
 
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
+	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
@@ -752,4 +753,10 @@ func imageConfigs() *xpkgfake.MockConfigStore {
 // widgetsV1AndV2 adds v2, and stores objects at it. It adds no fields to v1.
 func widgetsV1AndV2() *unstructured.Unstructured {
 	return crd("widgets.example.org", version("v1", false, "a"), version("v2", true, "a"))
+}
+
+// safe returns a provider revision that can hand off safely.
+func safe(r v1.PackageRevision) v1.PackageRevision {
+	r.GetPackageRevisionStatus().Capabilities = []string{pkgmetav1.ProviderCapabilitySafeHandoff}
+	return r
 }
