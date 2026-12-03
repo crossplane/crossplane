@@ -748,7 +748,7 @@ func TestActivation(t *testing.T) {
 			},
 		},
 		"RollForwardGivesUpOnStuckHandOff": {
-			reason: "Rolling forward gives up once handing over makes no progress for the deadline, here because provider b's Service never appears. It then hands every runtime left over at once, starting each new runtime without waiting for the old one to stop, so every provider runs its new runtime.",
+			reason: "Rolling forward gives up once handing over makes no progress for the deadline, here because provider b's Service never appears. It then hands every runtime left over at once, whatever the concurrency limit, starting each new runtime without waiting for the old one to stop, so every provider runs its new runtime.",
 			args: args{
 				objects:  upgradeABCD(true, breaking),
 				packages: abcd,
@@ -775,7 +775,7 @@ func TestActivation(t *testing.T) {
 					Selectors: map[string]string{"provider-a": "provider-a-2", "provider-c": "provider-c-2", "provider-d": "provider-d-2"},
 					Overlaps:  []string{"provider-c", "provider-d"},
 				},
-				handingOver: 1,
+				handingOver: 2,
 			},
 		},
 		"RollForwardFinishesHandOffsAfterErrors": {
@@ -1154,11 +1154,12 @@ func TestActivation(t *testing.T) {
 				if fn := tc.args.at[clk.now.Sub(t0)]; fn != nil {
 					fn(t, server, a)
 				}
+				m := mode(t, server)
 				if since := clk.now.Sub(t0); since < tc.args.down[0] || since >= tc.args.down[1] {
 					_ = reconcileAll(t, r, c)
 				}
 				rt.step(t, server, clk.now)
-				handingOver = max(handingOver, rt.handingOver(t, server, clk.now))
+				handingOver = max(handingOver, rt.handingOver(t, server, clk.now, m))
 			}
 
 			if diff := cmp.Diff(tc.want.world, observe(t, server, rt), cmpopts.EquateEmpty()); diff != "" {
@@ -1194,24 +1195,30 @@ func compositionObject(u *unstructured.Unstructured) *unstructured.Unstructured 
 	return u
 }
 
-// handingOver returns how many packages are handing their runtimes over while
-// a LockRevision activates or rolls forward, as the runtimes stand-in sees
-// them. A package is handing over unless it runs exactly one runtime, of the
-// revision it should run, and while activating that runtime is ready. Aborting
-// restores every runtime at once, so we don't count while a LockRevision
-// aborts.
-func (rt *runtimes) handingOver(t *testing.T, c client.Client, now time.Time) int {
+// mode returns whether a LockRevision activates or rolls forward, or an empty
+// reason if none does.
+func mode(t *testing.T, c client.Client) xpv2.ConditionReason {
 	t.Helper()
 	l := &v1alpha1.LockRevisionList{}
 	if err := c.List(context.Background(), l); err != nil {
 		t.Fatalf("cannot list LockRevisions: %v", err)
 	}
-	var reason xpv2.ConditionReason
 	for _, lr := range l.Items {
 		if r := lr.GetCondition(v1alpha1.TypeActive).Reason; r == v1alpha1.ReasonActivating || r == v1alpha1.ReasonRollingForward {
-			reason = r
+			return r
 		}
 	}
+	return ""
+}
+
+// handingOver returns how many packages are handing their runtimes over after
+// a reconcile of a LockRevision that was activating or rolling forward, as
+// the runtimes stand-in sees them. A package is handing over unless it runs
+// exactly one runtime, of the revision it should run, and while activating
+// that runtime is ready. Aborting restores every runtime at once, so we don't
+// count while a LockRevision aborts.
+func (rt *runtimes) handingOver(t *testing.T, c client.Client, now time.Time, reason xpv2.ConditionReason) int {
+	t.Helper()
 	if reason == "" {
 		return 0
 	}
