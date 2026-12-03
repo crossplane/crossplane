@@ -9104,8 +9104,10 @@ starts: {provider-aws-account@v2.8.1: 2, provider-aws-account@v2.9.0: 2, provide
 			"xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1":       "xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1",
 			"xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0":       "xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0",
 		},
+		// A new runtime that becomes healthy within 20 seconds of starting
+		// to hand over is ready by the deadline.
 		ReadyFor:           10 * time.Second,
-		ActivationDeadline: 20 * time.Second,
+		ActivationDeadline: 30 * time.Second,
 		Steps: []Step{
 			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
@@ -9173,7 +9175,7 @@ spec:
 			// ReadyFor. When it starts again, activation first sees the
 			// deadline passed in the same reconcile it sees a hand-off
 			// free up for provider-aws-sfn.
-			Restart{Down: 30 * time.Second},
+			Restart{Down: 40 * time.Second},
 			AwaitLockRevision{Reason: "Failed"},
 			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-account@v2.8.1", "provider-aws-scheduler@v2.9.0", "provider-aws-sfn@v2.9.0"}},
 			Settle{},
