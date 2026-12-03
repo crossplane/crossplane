@@ -816,7 +816,7 @@ func TestPodDigester(t *testing.T) {
 				}
 				lo := &client.ListOptions{}
 				lo.ApplyOptions(opts)
-				l := list.(*corev1.PodList) //nolint:forcetypeassert // We only list pods.
+				l := list.(*corev1.PodList)
 				for _, p := range tc.args.pods {
 					if p.GetNamespace() == lo.Namespace && lo.LabelSelector.Matches(labels.Set(p.GetLabels())) {
 						l.Items = append(l.Items, p)

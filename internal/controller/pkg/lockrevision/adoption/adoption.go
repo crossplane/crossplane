@@ -131,14 +131,14 @@ func Lock(ctx context.Context, running []Running, reg plan.Registry) ([]v1alpha1
 			ref = plan.Ref(src, d)
 		}
 		c, err := reg.Get(ctx, ref, r.Settings.PackagePullSecrets...)
-		if errors.Is(err, plan.ErrNotServed) {
+		switch {
+		case errors.Is(err, plan.ErrNotServed):
 			skipped[k] = errors.Wrapf(err, "cannot fetch %s", k)
-			continue
-		}
-		if err != nil {
+		case err != nil:
 			return nil, nil, errors.Wrapf(err, "cannot fetch %s", k)
+		default:
+			all = append(all, fetched{Running: r, source: src, version: ver, contents: c})
 		}
-		all = append(all, fetched{Running: r, source: src, version: ver, contents: c})
 	}
 
 	// Keep one package per repository and kind, and per API.

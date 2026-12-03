@@ -281,36 +281,6 @@ func (k *Kubelet) runPods(ctx context.Context, ds []appsv1.Deployment) {
 		}
 	}
 
-	// A pod's container runs the digest its image pointed to when it
-	// started. A real kubelet may run an older one it already pulled.
-	for i := range pods.Items {
-		p := &pods.Items[i]
-		if !running[p.GetName()] || len(p.Status.ContainerStatuses) > 0 {
-			continue
-		}
-		c := p.Spec.Containers[0]
-		ref, err := name.ParseReference(c.Image)
-		if err != nil {
-			continue
-		}
-		d, err := k.resolve(ctx, c.Image)
-		if err != nil {
-			continue
-		}
-		p.Status = corev1.PodStatus{
-			Phase: corev1.PodRunning,
-			ContainerStatuses: []corev1.ContainerStatus{{
-				Name:    c.Name,
-				Image:   c.Image,
-				ImageID: ref.Context().Name() + "@" + d,
-				Ready:   true,
-				State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
-			}},
-		}
-		// We'll see any error next tick, and try again.
-		_ = k.client.Status().Update(ctx, p)
-	}
-
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
@@ -320,6 +290,7 @@ func (k *Kubelet) runPods(ctx context.Context, ds []appsv1.Deployment) {
 		if running[p.GetName()] {
 			// Its Deployment may have come back while it stopped.
 			delete(k.stopping, p.GetName())
+			k.pull(ctx, p)
 		} else {
 			// Its Deployment is gone, so it stops, maybe slowly.
 			if _, ok := k.stopping[p.GetName()]; !ok {
@@ -346,6 +317,36 @@ func (k *Kubelet) runPods(ctx context.Context, ds []appsv1.Deployment) {
 			k.overlaps[provider] = true
 		}
 	}
+}
+
+// pull reports that a pod's container runs the digest its image points to now,
+// as a kubelet does once it pulls the image, unless it already reports one. A
+// real kubelet may run an older digest it already pulled. We'll see any error
+// next tick, and try again.
+func (k *Kubelet) pull(ctx context.Context, p *corev1.Pod) {
+	if len(p.Status.ContainerStatuses) > 0 {
+		return
+	}
+	c := p.Spec.Containers[0]
+	ref, err := name.ParseReference(c.Image)
+	if err != nil {
+		return
+	}
+	d, err := k.resolve(ctx, c.Image)
+	if err != nil {
+		return
+	}
+	p.Status = corev1.PodStatus{
+		Phase: corev1.PodRunning,
+		ContainerStatuses: []corev1.ContainerStatus{{
+			Name:    c.Name,
+			Image:   c.Image,
+			ImageID: ref.Context().Name() + "@" + d,
+			Ready:   true,
+			State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		}},
+	}
+	_ = k.client.Status().Update(ctx, p)
 }
 
 // stopAfter returns how long a pod running the supplied image takes to stop.
