@@ -192,17 +192,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	status := r.conditions.For(rev)
 	NameSecrets(rev)
 
-	// fail reports a step that failed: the runtime is unhealthy, with a
-	// Warning event. We return the error so we retry with backoff. A
-	// conflict means we read a stale object, so we retry without reporting
-	// it.
+	// fail reports a step that failed with a Warning event, and returns the
+	// error so we retry with backoff. A conflict means we read a stale
+	// object, so we retry without reporting it. An error reconciling a
+	// runtime that's healthy at the revision's current generation doesn't
+	// stop it, so it stays healthy. Activation waits for a runtime to stay
+	// healthy for a while, and reporting a transient error would restart
+	// that wait. Otherwise the error is why the runtime isn't healthy.
 	fail := func(reason event.Reason, err error) error {
 		if kerrors.IsConflict(err) {
 			return err
 		}
-		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 		r.record.Event(rev, event.Warning(reason, err))
-		_ = ApplyStatus(ctx, r.client, rev)
+		if h := rev.GetCondition(v1.TypeRuntimeHealthy); h.Status != corev1.ConditionTrue || h.ObservedGeneration != rev.GetGeneration() {
+			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
+			_ = ApplyStatus(ctx, r.client, rev)
+		}
 		return err
 	}
 
@@ -336,7 +341,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// available until then. It's on standby once its pods have started.
 	standby, err := Standby(ctx, r.pods, rev, d)
 	if err != nil {
-		return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot determine whether runtime is on standby"))
+		// Its Deployment isn't available, so the runtime isn't healthy,
+		// whatever it was.
+		err = errors.Wrap(err, "cannot determine whether runtime is on standby")
+		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
+		return reconcile.Result{}, fail(reasonRun, err)
 	}
 	if standby {
 		status.MarkConditions(v1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over"))

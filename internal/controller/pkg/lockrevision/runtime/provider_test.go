@@ -128,7 +128,7 @@ func TestProviderReconcile(t *testing.T) {
 		"ListRevisionsError": {
 			reason: "We should return an error if we can't tell whether the provider has revisions.",
 			params: params{cluster: cluster{objects: []client.Object{provider()}, listErr: map[string]error{"ProviderRevisionList": errBoom}}},
-			want:   want{err: cmpopts.AnyError},
+			want:   want{err: cmpopts.AnyError, writes: writes{Events: []string{"Warning RunSharedRuntime"}}},
 		},
 		"ImageConfigError": {
 			reason: "We should return an error if we can't look up the provider's runtime ImageConfig.",
@@ -138,14 +138,14 @@ func TestProviderReconcile(t *testing.T) {
 					return "", nil, errBoom
 				}},
 			},
-			want: want{err: cmpopts.AnyError},
+			want: want{err: cmpopts.AnyError, writes: writes{Events: []string{"Warning RunSharedRuntime"}}},
 		},
 		"RuntimeConfigNotFound": {
 			reason: "We should return an error if the provider's DeploymentRuntimeConfig doesn't exist.",
 			params: params{cluster: cluster{objects: []client.Object{provider(func(p *v1.Provider) {
 				p.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: "custom"}
 			}), revision, defaultConfig}}},
-			want: want{err: cmpopts.AnyError},
+			want: want{err: cmpopts.AnyError, writes: writes{Events: []string{"Warning RunSharedRuntime"}}},
 		},
 		"ApplyServiceWithoutSelector": {
 			reason: "The provider should control its Service and TLS Secrets. The Service should be applied without a selector, which activation applies with its own field manager.",
@@ -206,7 +206,7 @@ func TestProviderReconcile(t *testing.T) {
 			}},
 			want: want{
 				err:    cmpopts.AnyError,
-				writes: writes{Services: []*corev1.Service{service("provider-a", nil)}},
+				writes: writes{Events: []string{"Warning RunSharedRuntime"}, Services: []*corev1.Service{service("provider-a", nil)}},
 			},
 		},
 		"TLSError": {
@@ -217,7 +217,7 @@ func TestProviderReconcile(t *testing.T) {
 			}},
 			want: want{
 				err:    cmpopts.AnyError,
-				writes: writes{Services: []*corev1.Service{service("provider-a", nil)}},
+				writes: writes{Events: []string{"Warning RunSharedRuntime"}, Services: []*corev1.Service{service("provider-a", nil)}},
 			},
 		},
 		"HandSecretToProviderError": {
@@ -236,6 +236,7 @@ func TestProviderReconcile(t *testing.T) {
 			want: want{
 				err: cmpopts.AnyError,
 				writes: writes{
+					Events:   []string{"Warning RunSharedRuntime"},
 					Services: []*corev1.Service{service("provider-a", nil)},
 					Secrets: []*corev1.Secret{{
 						ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "provider-a-tls-server", OwnerReferences: controlledByProvider},
@@ -255,6 +256,7 @@ func TestProviderReconcile(t *testing.T) {
 			r := NewProviderReconciler(tc.params.cluster.client(&got), namespace,
 				WithProviderImageConfigStore(config),
 				WithProviderApplier(tc.params.cluster.applier(&got)),
+				WithProviderRecorder(recorder{&got}),
 			)
 
 			result, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "provider-a"}})

@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
@@ -98,6 +99,9 @@ type writes struct {
 	Secrets        []*corev1.Secret
 	Deleted        []client.Object
 	Status         client.Object
+
+	// Events are the type and reason of each event the reconciler emits.
+	Events []string
 }
 
 // A runtimeDeployment is what the runtime controller decides about a
@@ -205,6 +209,15 @@ var scheme = func() *runtime.Scheme {
 	return s
 }()
 
+// A recorder records the type and reason of each event a reconciler emits.
+type recorder struct{ w *writes }
+
+func (r recorder) Event(_ runtime.Object, e event.Event) {
+	r.w.Events = append(r.w.Events, string(e.Type)+" "+string(e.Reason))
+}
+
+func (r recorder) WithAnnotations(_ ...string) event.Recorder { return r }
+
 // record a created or updated object.
 func (w *writes) record(obj client.Object) {
 	switch o := obj.(type) {
@@ -244,6 +257,10 @@ type revisionModifier func(r v1.PackageRevisionWithRuntime)
 
 func withDesiredState(s v1.PackageRevisionDesiredState) revisionModifier {
 	return func(r v1.PackageRevisionWithRuntime) { r.GetPackageRevisionSpec().DesiredState = s }
+}
+
+func withGeneration(g int64) revisionModifier {
+	return func(r v1.PackageRevisionWithRuntime) { r.SetGeneration(g) }
 }
 
 func withDigest(d string) revisionModifier {
@@ -596,7 +613,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerStatus(
+				writes: writes{Events: []string{"Warning RunRuntime"}, Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot get runtime config: cannot look up the runtime ImageConfig for xpkg.example.io/org/provider-a:v1.0.0: boom")),
 				)},
@@ -610,7 +627,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerStatus(
+				writes: writes{Events: []string{"Warning RunRuntime"}, Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage(`cannot get runtime config: cannot get DeploymentRuntimeConfig default:  "default" not found`)),
 				)},
@@ -650,11 +667,19 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerStatus(
+				writes: writes{Events: []string{"Warning RunRuntime"}, Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot list LockRevisions: boom")),
 				)},
 			},
+		},
+		"HealthyRuntimeError": {
+			reason: "An error reconciling a healthy runtime doesn't stop it, so we return the error and emit a Warning event without reporting the runtime unhealthy. Activation waits for a runtime to stay healthy, and reporting a transient error would restart that wait.",
+			params: params{
+				newRev:  func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{objects: []client.Object{providerRevision(withGeneration(1), withConditions(v1.RuntimeHealthy().WithObservedGeneration(1), v1.RuntimeActive().WithObservedGeneration(1))), defaultConfig, core, pinned}, listErr: map[string]error{"LockRevisionList": errBoom}},
+			},
+			want: want{err: cmpopts.AnyError, writes: writes{Events: []string{"Warning RunRuntime"}}},
 		},
 		"DigestReference": {
 			reason: "A revision no LockRevision locks, whose package reference is a digest, runs that digest.",
@@ -696,7 +721,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerStatus(
+				writes: writes{Events: []string{"Warning RunRuntime"}, Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage(`cannot determine runtime image: cannot parse the revision's package: cannot parse package reference "not a reference": could not parse reference: not a reference`)),
 				)},
@@ -955,11 +980,11 @@ func TestReconcile(t *testing.T) {
 			},
 		},
 		"ProviderStandbyListPodsError": {
-			reason: "We should return an error if we can't list a provider's pods to see whether it's on standby.",
+			reason: "We should return an error if we can't list a provider's pods to see whether it's on standby. Its Deployment isn't available, so we report it unhealthy even if it was healthy.",
 			params: params{
 				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
 				cluster: cluster{
-					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff)), defaultConfig, core, pinned},
+					objects:    []client.Object{providerRevision(withCapabilities(pkgmetav1.ProviderCapabilitySafeHandoff), withGeneration(1), withConditions(v1.RuntimeHealthy().WithObservedGeneration(1))), defaultConfig, core, pinned},
 					listErr:    map[string]error{"PodList": errBoom},
 					deployment: unavailable,
 				},
@@ -967,6 +992,7 @@ func TestReconcile(t *testing.T) {
 			want: want{
 				err: cmpopts.AnyError,
 				writes: writes{
+					Events: []string{"Warning RunRuntime"},
 					Deployment: &runtimeDeployment{
 						Name:           "rev-1",
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
@@ -1070,7 +1096,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerStatus(
+				writes: writes{Events: []string{"Warning RunRuntime"}, Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot determine whether runtime awaits activation: cannot list ManagedResourceDefinitions: boom")),
 				)},
@@ -1087,7 +1113,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerStatus(
+				writes: writes{Events: []string{"Warning RunRuntime"}, Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot get Crossplane's ServiceAccount: boom")),
 				)},
@@ -1151,7 +1177,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerStatus(
+				writes: writes{Events: []string{"Warning RunRuntime"}, Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot get the pull secret ImageConfig sets: cannot get ImageConfig pull-ic: boom")),
 				)},
@@ -1246,6 +1272,7 @@ func TestReconcile(t *testing.T) {
 			want: want{
 				err: cmpopts.AnyError,
 				writes: writes{
+					Events:         []string{"Warning RunRuntime"},
 					ServiceAccount: providerSA,
 					Status: providerStatus(
 						providerTLS,
@@ -1263,6 +1290,7 @@ func TestReconcile(t *testing.T) {
 			want: want{
 				err: cmpopts.AnyError,
 				writes: writes{
+					Events: []string{"Warning RunRuntime"},
 					Deployment: &runtimeDeployment{
 						Name:           "rev-1",
 						Image:          "xpkg.example.io/org/provider-a:v1.0.0@" + digest,
@@ -1346,6 +1374,7 @@ func TestReconcile(t *testing.T) {
 			want: want{
 				err: cmpopts.AnyError,
 				writes: writes{
+					Events:   []string{"Warning RunRuntime"},
 					Services: []*corev1.Service{deployment.FunctionService(functionRevision(), defaultConfig, namespace)},
 					Status: functionStatus(
 						withTLSSecretNames(new("rev-1-tls-server"), nil),
@@ -1363,6 +1392,7 @@ func TestReconcile(t *testing.T) {
 			want: want{
 				err: cmpopts.AnyError,
 				writes: writes{
+					Events:   []string{"Warning RunRuntime"},
 					Services: []*corev1.Service{deployment.FunctionService(functionRevision(), defaultConfig, namespace)},
 					Status: functionStatus(
 						withTLSSecretNames(new("rev-1-tls-server"), nil),
@@ -1507,7 +1537,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerStatus(
+				writes: writes{Events: []string{"Warning StopRuntime"}, Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot stop runtime: cannot get Deployment rev-1: boom")),
 				)},
@@ -1525,6 +1555,28 @@ func TestReconcile(t *testing.T) {
 			want: want{
 				err: cmpopts.AnyError,
 				writes: writes{
+					Events:  []string{"Warning StopRuntime"},
+					Deleted: []client.Object{controlledDeployment("ProviderRevision")},
+					Status: providerStatus(
+						providerTLS,
+						withConditions(v1.RuntimeUnhealthy().WithMessage("cannot stop runtime: cannot delete Deployment rev-1: boom")),
+					),
+				},
+			},
+		},
+		"StoppingHealthyRuntimeError": {
+			reason: "A runtime that was healthy before its revision became inactive isn't healthy at the revision's current generation, so we report an error stopping it on its condition.",
+			params: params{
+				newRev: func() v1.PackageRevisionWithRuntime { return &v1.ProviderRevision{} },
+				cluster: cluster{
+					objects:   []client.Object{providerRevision(withDesiredState(v1.PackageRevisionInactive), withGeneration(2), withConditions(v1.RuntimeHealthy().WithObservedGeneration(1))), defaultConfig, controlledDeployment("ProviderRevision")},
+					deleteErr: errBoom,
+				},
+			},
+			want: want{
+				err: cmpopts.AnyError,
+				writes: writes{
+					Events:  []string{"Warning StopRuntime"},
 					Deleted: []client.Object{controlledDeployment("ProviderRevision")},
 					Status: providerStatus(
 						providerTLS,
@@ -1544,7 +1596,7 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				err: cmpopts.AnyError,
-				writes: writes{Status: providerStatus(
+				writes: writes{Events: []string{"Warning StopRuntime"}, Status: providerStatus(
 					providerTLS,
 					withConditions(v1.RuntimeUnhealthy().WithMessage("cannot stop runtime: cannot list runtime pods: boom")),
 				)},
@@ -1577,6 +1629,7 @@ func TestReconcile(t *testing.T) {
 			r := NewReconciler(c, c, tc.params.newRev, Options{Namespace: namespace, ServiceAccount: coreSA},
 				WithImageConfigStore(config),
 				WithApplier(tc.params.cluster.applier(&got)),
+				WithRecorder(recorder{&got}),
 			)
 
 			result, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "rev-1"}})
