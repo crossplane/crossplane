@@ -20,15 +20,22 @@ limitations under the License.
 package lockrevision
 
 import (
+	"context"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/activation"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/adoption"
@@ -109,4 +116,47 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		return errors.Wrap(err, "cannot set up the runtime controllers")
 	}
 	return nil
+}
+
+// RemoveFinalizers removes the LockRevision package manager's finalizers from
+// every provider, configuration, and LockRevision. Crossplane calls it when it
+// starts without LockRevisions. Nothing else would remove them, and nobody
+// could delete an object that has one. It tries every object, and returns the
+// errors it hit.
+func RemoveFinalizers(ctx context.Context, c client.Client) error {
+	var errs []error
+	remove := func(o client.Object, finalizer, desc string) {
+		if !meta.FinalizerExists(o, finalizer) {
+			return
+		}
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := c.Get(ctx, types.NamespacedName{Name: o.GetName()}, o); err != nil {
+				return err
+			}
+			meta.RemoveFinalizer(o, finalizer)
+			return c.Update(ctx, o)
+		})
+		if resource.IgnoreNotFound(err) != nil {
+			errs = append(errs, errors.Wrapf(err, "cannot remove finalizer from %s", desc))
+		}
+	}
+
+	for _, l := range []v1.PackageList{&v1.ProviderList{}, &v1.ConfigurationList{}} {
+		if err := c.List(ctx, l); err != nil {
+			errs = append(errs, errors.Wrap(err, "cannot list packages"))
+			continue
+		}
+		for _, p := range l.GetPackages() {
+			remove(p, deletion.Finalizer, p.GetName())
+		}
+	}
+
+	l := &v1alpha1.LockRevisionList{}
+	if err := c.List(ctx, l); err != nil {
+		return errors.Join(append(errs, errors.Wrap(err, "cannot list LockRevisions"))...)
+	}
+	for i := range l.Items {
+		remove(&l.Items[i], v1alpha1.FinalizerActivation, "LockRevision "+l.Items[i].GetName())
+	}
+	return errors.Join(errs...)
 }

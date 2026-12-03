@@ -32,7 +32,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -326,34 +325,4 @@ func Empty(ctx context.Context, objects client.Reader, crd *extv1.CustomResource
 		return false, errors.Wrapf(err, "cannot list %s", crd.GetName())
 	}
 	return len(l.Items) == 0, nil
-}
-
-// RemoveFinalizers removes the finalizer from every provider and
-// configuration. The other package manager doesn't know the finalizer, so it
-// would block deleting a package forever after LockRevisions are turned off.
-// It tries every package, and returns the errors it hit.
-func RemoveFinalizers(ctx context.Context, c client.Client) error {
-	var errs []error
-	for _, l := range []v1.PackageList{&v1.ProviderList{}, &v1.ConfigurationList{}} {
-		if err := c.List(ctx, l); err != nil {
-			errs = append(errs, errors.Wrap(err, "cannot list packages"))
-			continue
-		}
-		for _, p := range l.GetPackages() {
-			if !meta.FinalizerExists(p, Finalizer) {
-				continue
-			}
-			err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				if err := c.Get(ctx, types.NamespacedName{Name: p.GetName()}, p); err != nil {
-					return err
-				}
-				meta.RemoveFinalizer(p, Finalizer)
-				return c.Update(ctx, p)
-			})
-			if resource.IgnoreNotFound(err) != nil {
-				errs = append(errs, errors.Wrapf(err, "cannot remove finalizer from %s", p.GetName()))
-			}
-		}
-	}
-	return errors.Join(errs...)
 }

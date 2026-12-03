@@ -20,8 +20,6 @@ import (
 	"context"
 
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -29,8 +27,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 
 	xpv1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
 	extv1alpha1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1alpha1"
@@ -72,33 +68,4 @@ func Setup(mgr ctrl.Manager, r *Reconciler, o controller.Options) error {
 		Watches(&xpv1.CompositeResourceDefinition{}, working).
 		WithOptions(o).
 		Complete(errors.WithSilentRequeueOnConflict(r))
-}
-
-// RemoveFinalizers removes activation's finalizer from every LockRevision.
-// Crossplane calls it when it starts without LockRevisions, because nothing
-// else would remove the finalizer, and nobody could delete a LockRevision
-// that has it. It tries every LockRevision, and returns the errors it hit.
-func RemoveFinalizers(ctx context.Context, c client.Client) error {
-	l := &v1alpha1.LockRevisionList{}
-	if err := c.List(ctx, l); err != nil {
-		return errors.Wrap(err, "cannot list LockRevisions")
-	}
-	var errs []error
-	for i := range l.Items {
-		lr := &l.Items[i]
-		if !meta.FinalizerExists(lr, v1alpha1.FinalizerActivation) {
-			continue
-		}
-		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			if err := c.Get(ctx, types.NamespacedName{Name: lr.GetName()}, lr); err != nil {
-				return err
-			}
-			meta.RemoveFinalizer(lr, v1alpha1.FinalizerActivation)
-			return c.Update(ctx, lr)
-		})
-		if resource.IgnoreNotFound(err) != nil {
-			errs = append(errs, errors.Wrapf(err, "cannot remove finalizer from LockRevision %s", lr.GetName()))
-		}
-	}
-	return errors.Join(errs...)
 }
