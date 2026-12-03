@@ -39,21 +39,16 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/runtime"
 )
 
-// HandOffOptions configure how HandOff hands runtimes over.
+// HandOffOptions configure one step of handing runtimes over.
 type HandOffOptions struct {
+	Options
+
+	// Config is where to find ImageConfigs, which can choose the runtime
+	// config a revision runs with.
+	Config xpkg.ConfigStore
+
 	// Now is the time.
 	Now time.Time
-
-	// ReadyFor is how long a new runtime must stay healthy to be ready.
-	ReadyFor time.Duration
-
-	// MaxConcurrent is how many runtimes hand over at once.
-	MaxConcurrent int
-
-	// Deadline is how long a runtime that rolls forward waits for its old
-	// runtime to stop before it starts anyway, from when its hand-off
-	// started.
-	Deadline time.Duration
 
 	// RollForward hands each runtime over without waiting for it to become
 	// ready.
@@ -64,26 +59,15 @@ type HandOffOptions struct {
 	// gives up once handing over makes no progress for the deadline. A
 	// runtime that fails to hand over stays as it is.
 	GiveUp bool
-
-	// External is the kinds of package whose runtimes an external
-	// controller runs.
-	External map[string]bool
-
-	// Namespace is the namespace runtimes run in.
-	Namespace string
-
-	// Config is where to find ImageConfigs, which can choose the runtime
-	// config a revision runs with.
-	Config xpkg.ConfigStore
 }
 
 // HandOff takes a step to hand each changed package's runtime over from the
 // revision it hands over from to its new revision, and returns what it waits
-// for. It hands at most MaxConcurrent runtimes over at once, starting each in
-// the order the LockRevision recorded them. It records when each hand-off
-// starts and finishes in the LockRevision's status, so the deadline bounds
-// each runtime from when its own hand-off starts. Starting or finishing a
-// hand-off is progress, which it records too, unless it gave up waiting.
+// for. It hands at most MaxConcurrentHandoffs runtimes over at once, starting
+// each in the order the LockRevision recorded them. It records when each
+// hand-off starts and finishes in the LockRevision's status, so the deadline
+// bounds each runtime from when its own hand-off starts. Starting or finishing
+// a hand-off is progress, which it records too, unless it gave up waiting.
 func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs []Change, o HandOffOptions) ([]string, error) {
 	changes := make(map[plan.Key]Change, len(cs))
 	for _, ch := range cs {
@@ -110,7 +94,7 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 			continue
 		}
 		if ho.StartTime == nil {
-			if busy >= o.MaxConcurrent && !o.GiveUp {
+			if busy >= o.MaxConcurrentHandoffs && !o.GiveUp {
 				waiting = append(waiting, fmt.Sprintf("%s waits its turn to hand over", ch.Key()))
 				continue
 			}
@@ -163,7 +147,7 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 // revision with the supplied reader, which should read from the API server.
 // The supplied changes, and a cache, may not show that a hand-off has just
 // started a new runtime, and we mustn't start the old one beside it.
-func FinishHandOffs(ctx context.Context, c client.Client, rd client.Reader, lr *v1alpha1.LockRevision, cs []Change, now time.Time, namespace string, external map[string]bool) error {
+func FinishHandOffs(ctx context.Context, c client.Client, rd client.Reader, lr *v1alpha1.LockRevision, cs []Change, now time.Time, o Options) error {
 	changes := make(map[plan.Key]Change, len(cs))
 	for _, ch := range cs {
 		changes[ch.Key()] = ch
@@ -192,8 +176,8 @@ func FinishHandOffs(ctx context.Context, c client.Client, rd client.Reader, lr *
 				continue
 			}
 			errs = append(errs, SetDesiredState(ctx, c, ch.From, v1.PackageRevisionActive))
-			if ch.HandOff.Kind == plan.KindProvider && !external[ch.HandOff.Kind] {
-				_, err := PointProviderServices(ctx, c, namespace, ch.HandOff.From.Package, ch.From.GetName())
+			if ch.HandOff.Kind == plan.KindProvider && !o.External[ch.HandOff.Kind] {
+				_, err := PointProviderServices(ctx, c, o.Namespace, ch.HandOff.From.Package, ch.From.GetName())
 				errs = append(errs, err)
 			}
 			continue
@@ -323,7 +307,7 @@ func ReplaceProvider(ctx context.Context, c client.Client, ch Change, o HandOffO
 // that haven't stopped yet. A runtime that's inactive and whose hand-off hadn't
 // started never ran, so we don't wait for it. A revision that doesn't exist
 // runs no runtime.
-func StopNew(ctx context.Context, c client.Client, cs []Change, external map[string]bool) ([]string, error) {
+func StopNew(ctx context.Context, c client.Client, cs []Change, o Options) ([]string, error) {
 	var waiting []string
 	for _, ch := range cs {
 		if !ch.HasRuntime() || ch.Revision == nil {
@@ -340,7 +324,7 @@ func StopNew(ctx context.Context, c client.Client, cs []Change, external map[str
 			waiting = append(waiting, fmt.Sprintf("stopping %s", ch.Revision.GetName()))
 			continue
 		}
-		if !Stopped(ch.Revision, external[ch.HandOff.Kind]) {
+		if !Stopped(ch.Revision, o.External[ch.HandOff.Kind]) {
 			waiting = append(waiting, fmt.Sprintf("waiting for %s to stop", ch.Revision.GetName()))
 		}
 	}
@@ -351,7 +335,7 @@ func StopNew(ctx context.Context, c client.Client, cs []Change, external map[str
 // provider's Services at it, and gives it back control of the schemas it
 // installed, as they are. It leaves the schemas as they are, because aborting
 // is only possible until expanding schemas adds fields.
-func Restore(ctx context.Context, c client.Client, a Applier, cs []Change, namespace string, external map[string]bool) error {
+func Restore(ctx context.Context, c client.Client, a Applier, cs []Change, o Options) error {
 	for _, ch := range cs {
 		if ch.From == nil {
 			continue
@@ -359,9 +343,9 @@ func Restore(ctx context.Context, c client.Client, a Applier, cs []Change, names
 		if err := SetDesiredState(ctx, c, ch.From, v1.PackageRevisionActive); err != nil {
 			return err
 		}
-		if ch.HandOff.Kind == plan.KindProvider && !external[ch.HandOff.Kind] {
+		if ch.HandOff.Kind == plan.KindProvider && !o.External[ch.HandOff.Kind] {
 			// A provider someone deleted has no Service to point.
-			if _, err := PointProviderServices(ctx, c, namespace, ch.HandOff.From.Package, ch.From.GetName()); err != nil {
+			if _, err := PointProviderServices(ctx, c, o.Namespace, ch.HandOff.From.Package, ch.From.GetName()); err != nil {
 				return err
 			}
 		}
@@ -385,8 +369,8 @@ func Restore(ctx context.Context, c client.Client, a Applier, cs []Change, names
 // Services pointing there. So may a provider the LockRevision doesn't change,
 // if an earlier LockRevision that rolled forward couldn't start the revision
 // it locks.
-func PointServices(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs []Change, namespace string, external map[string]bool) error {
-	if external[plan.KindProvider] {
+func PointServices(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs []Change, o Options) error {
+	if o.External[plan.KindProvider] {
 		return nil
 	}
 	changed := make(map[plan.Key]bool, len(cs))
@@ -411,7 +395,7 @@ func PointServices(ctx context.Context, c client.Client, lr *v1alpha1.LockRevisi
 				continue
 			}
 		}
-		if _, err := PointProviderServices(ctx, c, namespace, p.Name, p.Revision); err != nil {
+		if _, err := PointProviderServices(ctx, c, o.Namespace, p.Name, p.Revision); err != nil {
 			return err
 		}
 	}

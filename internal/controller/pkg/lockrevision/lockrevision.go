@@ -78,22 +78,21 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		return errors.Wrap(err, "cannot set up the package manager controller")
 	}
 
-	var external []string
-	for _, k := range []string{v1.ProviderKind, v1.FunctionKind} {
-		if o.PackageRuntime.For(k) == controller.PackageRuntimeExternal {
-			external = append(external, k)
-		}
+	ao := activation.Options{
+		Namespace:             o.Namespace,
+		Deadline:              o.ActivationDeadline,
+		ReadyFor:              o.ReadyFor,
+		MaxConcurrentHandoffs: o.MaxConcurrentHandoffs,
+		External:              map[string]bool{},
 	}
-	a := activation.NewReconciler(mgr.GetClient(),
+	for _, k := range []string{v1.ProviderKind, v1.FunctionKind} {
+		ao.External[k] = o.PackageRuntime.For(k) == controller.PackageRuntimeExternal
+	}
+	a := activation.NewReconciler(mgr.GetClient(), ao,
 		activation.WithAPIReader(mgr.GetAPIReader()),
 		activation.WithFetcher(f),
 		activation.WithApplier(apply.New(mgr.GetClient(), o.Namespace)),
 		activation.WithImageConfigStore(xpkg.NewImageConfigStore(mgr.GetClient(), o.Namespace)),
-		activation.WithNamespace(o.Namespace),
-		activation.WithDeadline(o.ActivationDeadline),
-		activation.WithReadyFor(o.ReadyFor),
-		activation.WithMaxConcurrentHandoffs(o.MaxConcurrentHandoffs),
-		activation.WithExternalRuntimes(external...),
 		activation.WithLogger(o.Logger.WithValues("controller", "lockrevision/activation")),
 		activation.WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor("lockrevision/activation"), o.EventFilterFunctions...)))
 	if err := activation.Setup(mgr, a, ro); err != nil {

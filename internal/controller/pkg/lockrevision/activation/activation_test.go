@@ -1421,23 +1421,23 @@ func TestActivation(t *testing.T) {
 				a := newFakeApplier(server)
 				start := t0.Add(offset)
 				clk := &clock{now: start}
-				opts := []ReconcilerOption{
+				o := Options{
+					Namespace:             ns,
+					Deadline:              deadline,
+					ReadyFor:              readyFor,
+					MaxConcurrentHandoffs: 5,
+					External:              map[string]bool{plan.KindProvider: tc.args.external, plan.KindFunction: tc.args.external},
+				}
+				if tc.args.handoffs > 0 {
+					o.MaxConcurrentHandoffs = tc.args.handoffs
+				}
+				r := NewReconciler(c, o,
 					WithAPIReader(server),
 					WithFetcher(fetcher(tc.args.packages)),
 					WithApplier(a),
 					WithImageConfigStore(imageConfigs()),
-					WithNamespace(ns),
-					WithDeadline(deadline),
-					WithReadyFor(readyFor),
 					WithClock(clk.Now),
-				}
-				if tc.args.handoffs > 0 {
-					opts = append(opts, WithMaxConcurrentHandoffs(tc.args.handoffs))
-				}
-				if tc.args.external {
-					opts = append(opts, WithExternalRuntimes(plan.KindProvider, plan.KindFunction))
-				}
-				r := NewReconciler(c, opts...)
+				)
 
 				handingOver := 0
 				for ; !clk.now.After(start.Add(tc.args.until)); clk.now = clk.now.Add(tick) {

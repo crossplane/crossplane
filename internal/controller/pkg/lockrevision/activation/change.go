@@ -295,7 +295,7 @@ func LoadChanges(ctx context.Context, c, confirm client.Reader, lr *v1alpha1.Loc
 //
 // It also stops if a step makes no progress for the deadline. Stalled returns
 // those failures.
-func Failures(lr *v1alpha1.LockRevision, cs []Change, now time.Time, deadline, readyFor time.Duration, external map[string]bool) []v1alpha1.PackageFailure {
+func Failures(lr *v1alpha1.LockRevision, cs []Change, now time.Time, o Options) []v1alpha1.PackageFailure {
 	if meta.WasDeleted(lr) {
 		return []v1alpha1.PackageFailure{{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: "the LockRevision was deleted"}}
 	}
@@ -320,10 +320,10 @@ func Failures(lr *v1alpha1.LockRevision, cs []Change, now time.Time, deadline, r
 	var out []v1alpha1.PackageFailure
 	for _, c := range cs {
 		ho := c.HandOff
-		if ho.StartTime == nil || ho.FinishTime != nil || !now.After(ho.StartTime.Add(deadline)) || Ready(c.Revision, now, readyFor, external[ho.Kind]) {
+		if ho.StartTime == nil || ho.FinishTime != nil || !now.After(ho.StartTime.Add(o.Deadline)) || Ready(c.Revision, now, o.ReadyFor, o.External[ho.Kind]) {
 			continue
 		}
-		out = append(out, v1alpha1.PackageFailure{Kind: ho.Kind, Name: ho.Name, Message: fmt.Sprintf("runtime wasn't ready within %s: %s", deadline, v1.PackageHealth(c.Revision).Message)})
+		out = append(out, v1alpha1.PackageFailure{Kind: ho.Kind, Name: ho.Name, Message: fmt.Sprintf("runtime wasn't ready within %s: %s", o.Deadline, v1.PackageHealth(c.Revision).Message)})
 	}
 	return out
 }

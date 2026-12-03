@@ -406,12 +406,10 @@ func TestReconcile(t *testing.T) {
 			if clk == nil {
 				clk = func() time.Time { return t0 }
 			}
-			r := NewReconciler(c,
+			r := NewReconciler(c, Options{Namespace: ns, Deadline: deadline, ReadyFor: readyFor, MaxConcurrentHandoffs: 5},
 				WithFetcher(f),
 				WithApplier(a),
 				WithImageConfigStore(imageConfigs()),
-				WithNamespace(ns),
-				WithDeadline(deadline),
 				WithClock(clk),
 				WithRecorder(rec),
 			)

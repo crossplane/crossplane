@@ -121,21 +121,36 @@ func (NopApplier) Ready(_ context.Context, _ *unstructured.Unstructured) (bool, 
 	return true, "", nil
 }
 
+// Options configure how a Reconciler activates LockRevisions.
+type Options struct {
+	// Namespace package runtimes run in.
+	Namespace string
+
+	// Deadline is how long activation waits for any one thing, such as a
+	// runtime becoming ready, before it aborts or rolls forward.
+	Deadline time.Duration
+
+	// ReadyFor is how long a runtime must stay healthy to be ready.
+	ReadyFor time.Duration
+
+	// MaxConcurrentHandoffs is how many runtimes hand over at once.
+	MaxConcurrentHandoffs int
+
+	// External is the kinds of package whose runtimes an external
+	// controller runs, rather than Crossplane.
+	External map[string]bool
+}
+
 // A Reconciler activates LockRevisions.
 type Reconciler struct {
-	client client.Client
-	reader client.Reader
+	client  client.Client
+	reader  client.Reader
+	options Options
 
 	fetch     Fetcher
 	apply     Applier
 	config    xpkg.ConfigStore
 	finalizer resource.Finalizer
-
-	namespace string
-	deadline  time.Duration
-	readyFor  time.Duration
-	handoffs  int
-	external  map[string]bool
 
 	log    logging.Logger
 	record event.Recorder
@@ -171,38 +186,6 @@ func WithImageConfigStore(cs xpkg.ConfigStore) ReconcilerOption {
 	return func(r *Reconciler) { r.config = cs }
 }
 
-// WithNamespace sets the namespace package runtimes run in.
-func WithNamespace(ns string) ReconcilerOption {
-	return func(r *Reconciler) { r.namespace = ns }
-}
-
-// WithDeadline sets how long activation waits for any one thing, such as a
-// runtime becoming ready, before it aborts or rolls forward.
-func WithDeadline(d time.Duration) ReconcilerOption {
-	return func(r *Reconciler) { r.deadline = d }
-}
-
-// WithReadyFor sets how long a runtime must stay healthy to be ready.
-func WithReadyFor(d time.Duration) ReconcilerOption {
-	return func(r *Reconciler) { r.readyFor = d }
-}
-
-// WithMaxConcurrentHandoffs sets how many runtimes the Reconciler hands over
-// at once.
-func WithMaxConcurrentHandoffs(n int) ReconcilerOption {
-	return func(r *Reconciler) { r.handoffs = n }
-}
-
-// WithExternalRuntimes sets the kinds of package whose runtimes an external
-// controller runs, rather than Crossplane.
-func WithExternalRuntimes(kinds ...string) ReconcilerOption {
-	return func(r *Reconciler) {
-		for _, k := range kinds {
-			r.external[k] = true
-		}
-	}
-}
-
 // WithLogger sets the Reconciler's logger.
 func WithLogger(l logging.Logger) ReconcilerOption {
 	return func(r *Reconciler) { r.log = l }
@@ -218,23 +201,20 @@ func WithClock(now func() time.Time) ReconcilerOption {
 	return func(r *Reconciler) { r.now = now }
 }
 
-// NewReconciler returns a Reconciler of LockRevisions. By default it fetches
-// no packages and applies nothing.
-func NewReconciler(c client.Client, opts ...ReconcilerOption) *Reconciler {
+// NewReconciler returns a Reconciler of LockRevisions, configured by the
+// supplied Options, which have no defaults. By default it fetches no packages
+// and applies nothing.
+func NewReconciler(c client.Client, o Options, opts ...ReconcilerOption) *Reconciler {
 	r := &Reconciler{
-		client: c,
-		reader: c,
+		client:  c,
+		reader:  c,
+		options: o,
 		fetch: FetcherFn(func(_ context.Context, ref string, _ ...string) (*content.Package, error) {
 			return nil, errors.Errorf("cannot fetch %s: no package fetcher", ref)
 		}),
 		apply:     NopApplier{},
 		config:    xpkg.NewImageConfigStore(c, ""),
 		finalizer: resource.NewAPIFinalizer(c, v1alpha1.FinalizerActivation),
-		namespace: "crossplane-system",
-		deadline:  10 * time.Minute,
-		readyFor:  time.Minute,
-		handoffs:  5,
-		external:  map[string]bool{},
 		log:       logging.NewNopLogger(),
 		record:    event.NewNopRecorder(),
 		now:       time.Now,
@@ -355,7 +335,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// once we make no progress for the deadline. Contracting only
 		// removes what the new schemas no longer use.
 		now := r.now()
-		expired := now.After(ProgressTime(lr).Add(r.deadline))
+		expired := now.After(ProgressTime(lr).Add(r.options.Deadline))
 		m := lr.Status.Migration
 		var waiting []string
 		cs, err := LoadChanges(ctx, r.client, r.reader, lr)
@@ -455,7 +435,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// expired returns true if the LockRevision has made no progress for the
 	// deadline. Each phase it moves to is progress, as is each runtime that
 	// starts or finishes handing over.
-	expired := func() bool { return now.After(ProgressTime(lr).Add(r.deadline)) }
+	expired := func() bool { return now.After(ProgressTime(lr).Add(r.options.Deadline)) }
 
 	// stop activating, recording why. Updating the LockRevision's status
 	// reconciles it again, to abort or roll forward.
@@ -530,7 +510,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// that isn't ready within the deadline. A step that makes no progress
 	// for the deadline stops it too, which we check once we've tried it.
 	if mode == v1alpha1.ReasonActivating {
-		if fs := Failures(lr, cs, now, r.deadline, r.readyFor, r.external); len(fs) > 0 {
+		if fs := Failures(lr, cs, now, r.options); len(fs) > 0 {
 			return reconcile.Result{}, stop(fs)
 		}
 	}
@@ -542,14 +522,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// old one, or the activation would never end. We restore the
 		// old runtime of a package whose new revision someone deleted,
 		// too.
-		waiting, err := StopNew(ctx, r.client, cs, r.external)
+		waiting, err := StopNew(ctx, r.client, cs, r.options)
 		if err != nil && !expired() {
 			return reconcile.Result{}, fail(reasonAbort, errors.Wrap(err, "cannot stop new runtimes"))
 		}
 		if len(waiting) > 0 && !expired() {
 			return waitFor(v1alpha1.Aborting().WithMessage(Describe(lr.Status.Failures) + ". Waiting for new runtimes to stop: " + strings.Join(waiting, "; ")))
 		}
-		if err := Restore(ctx, r.client, r.apply, cs, r.namespace, r.external); err != nil {
+		if err := Restore(ctx, r.client, r.apply, cs, r.options); err != nil {
 			if !expired() {
 				return reconcile.Result{}, fail(reasonAbort, errors.Wrap(err, "cannot restore old runtimes"))
 			}
@@ -604,16 +584,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			waiting, err = Stage(ctx, r.client, r.apply, cs, pkgs, schema.Expand, ExpandOwner, true)
 
 		case v1alpha1.PhaseHandOff:
-			o := HandOffOptions{
-				Now:           now,
-				ReadyFor:      r.readyFor,
-				Deadline:      r.deadline,
-				MaxConcurrent: r.handoffs,
-				RollForward:   rollForward,
-				External:      r.external,
-				Namespace:     r.namespace,
-				Config:        r.config,
-			}
+			o := HandOffOptions{Options: r.options, Config: r.config, Now: now, RollForward: rollForward}
 			waiting, err = HandOff(ctx, r.client, lr, cs, o)
 			if !rollForward || !expired() {
 				break
@@ -686,14 +657,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// do each even if another fails.
 			var finish, restore error
 			if rollForward {
-				finish = FinishHandOffs(ctx, r.client, r.reader, lr, cs, now, r.namespace, r.external)
-				restore = errors.Wrap(Restore(ctx, r.client, r.apply, gone, r.namespace, r.external), "cannot restore old runtimes")
+				finish = FinishHandOffs(ctx, r.client, r.reader, lr, cs, now, r.options)
+				restore = errors.Wrap(Restore(ctx, r.client, r.apply, gone, r.options), "cannot restore old runtimes")
 			}
 			err = errors.Join(
 				finish,
 				restore,
 				errors.Wrap(Retire(ctx, r.client, lr, cs, !rollForward), "cannot retire old revisions"),
-				errors.Wrap(PointServices(ctx, r.client, lr, cs, r.namespace, r.external), "cannot point provider Services"),
+				errors.Wrap(PointServices(ctx, r.client, lr, cs, r.options), "cannot point provider Services"),
 			)
 
 		case v1alpha1.PhaseContract, v1alpha1.PhaseDone:
@@ -714,7 +685,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			case !expired():
 				return waitFor(lr.GetCondition(v1alpha1.TypeActive).WithMessage(fmt.Sprintf("Phase %s: %s", lr.Status.Phase, why)))
 			case !rollForward:
-				return reconcile.Result{}, stop(Stalled(lr, cs, r.deadline, why))
+				return reconcile.Result{}, stop(Stalled(lr, cs, r.options.Deadline, why))
 			}
 
 			// We're rolling forward, and gave up on the phase. We
