@@ -236,8 +236,8 @@ base is the LockRevision that was active when the package manager planned it,
 or, for a LockRevision that awaits approval, the one planned to activate before
 it. A change that replaces one package with another lists the other under
 `replaces` or `replacedBy`. The reason on the `Active` condition shows where a
-LockRevision is: `AwaitingApproval`, `Activating`, `Committed`, `Degraded`,
-`Failed`, or `Superseded`.
+LockRevision is: `AwaitingApproval`, `Pending`, `Activating`, `Aborting`,
+`RollingForward`, `Committed`, `Degraded`, `Failed`, or `Superseded`.
 
 A LockRevision lists at most 16 schema changes for each change, and at most 256
 in all, breaking changes first, and each change counts the rest in
@@ -379,7 +379,8 @@ then:
    stored at.
 4. Compares each changed CRD, MRD, and XRD schema with the installed one, using
    checks like those [crdify] runs. A package that replaces another is compared
-   with the package it replaces.
+   with the package it replaces. A package whose installed version the registry
+   no longer serves is compared with the schemas the API server serves.
 
 Planning treats these schema changes as breaking:
 
@@ -446,29 +447,37 @@ Activation runs in phases, and each phase waits for the one before it:
 1. **Expand.** The controller adds the fields each changed CRD, MRD, and XRD
    gains to its existing versions, and changes nothing else.
 2. **Hand off.** The controller hands each new provider and function revision's
-   runtime over from the old revision. A runtime is ready once its revision has
-   reported `RuntimeHealthy` for a minute.
+   runtime over from the old revision, five at a time. A runtime is ready once
+   its revision has reported `RuntimeHealthy` for a minute.
 3. **Promote.** The controller applies each new schema, including its new
    versions, validation, and storage version. It keeps the fields and versions
    the new schema removes.
 4. **Compose.** The controller applies the Compositions and other objects of
    new and upgraded packages.
 5. **Commit.** Once every package the LockRevision changes reports `Healthy`,
-   the LockRevision supersedes the previous one. A failing package that the
-   LockRevision didn't change doesn't block the commit.
+   the controller stops the old revisions, deletes the objects they installed
+   that the new revisions don't, other than CRDs, MRDs, and XRDs, and deletes
+   the packages the LockRevision replaced. The LockRevision then supersedes the
+   previous one. A failing package that the LockRevision didn't change doesn't
+   block the commit.
 6. **Contract.** The controller migrates stored objects to the storage version
-   of their API, then removes the fields and versions the new schema doesn't
-   define.
+   of their API, a page at a time, then removes the fields and versions the new
+   schema doesn't define. The next LockRevision waits until it finishes.
 
 Until the handoff, the old runtime runs against its own fields and validation,
 plus the new fields. It drops the new fields from objects it updates.
 
+The controller stages each schema from the one the API server serves, rather
+than from the package the old revision installed. So it keeps any field or
+version an earlier LockRevision kept, until it migrates the objects stored at
+it, and it never needs the old package, which the registry may no longer serve.
+
 A package that replaces another hands over from the replaced package's revision,
 as an upgrade does. So does a package whose running revision no LockRevision
-locks, for example because adoption couldn't fetch it. Without a pinned digest
-the controller can't tell what that revision installs, so it installs the new
-schemas whole. The controller records each such revision in the LockRevision's
-`status.handOffs` when activation starts.
+locks, for example because adoption couldn't fetch it. When activation starts,
+the controller records in the LockRevision's `status.handOffs` the revision each
+package it changes hands over from, so it never needs the LockRevision that was
+active before.
 
 Each runtime Deployment runs the digest the LockRevision pins, at the location
 an ImageConfig rewrites it to, so a pod that restarts after a tag moves runs the
@@ -477,19 +486,21 @@ LockRevisions that lock a revision, whose packages can't change, so updating a
 locked revision can't change what it runs. A revision no LockRevision locks
 runs only if its package reference pins a digest. A provider's Service and TLS
 Secrets belong to the Provider rather than a revision, and the controller points
-the Services the Provider controls at the revision that serves. Each revision
-that runs with a ServiceAccount a DeploymentRuntimeConfig names becomes one of
-its owners, without controlling it. A revision activation hasn't activated yet
-has `spec.desiredState: Inactive`.
+the Services the Provider controls at the revision that serves. Its webhook
+configurations and conversion webhooks call the Service the Provider controls,
+which the provider's runtime configuration may name. Each revision that runs
+with a ServiceAccount a DeploymentRuntimeConfig names becomes one of its owners,
+without controlling it. A revision activation hasn't activated yet has
+`spec.desiredState: Inactive`.
 
 A provider that declares the new `SafeHandoff` capability uses leader election
 by default, with a lease name that's the same across versions. It stops writing
 before it releases its lease, and reports ready only while it holds the lease.
 The controller starts its new revision's Deployment beside the old one, waits
 for the new pod to start, then stops the old Deployment and points the
-provider's Service and webhook configurations at the new revision. The new pod
-takes the lease as soon as the old one releases it, so the gap is about as long
-as a pod takes to shut down.
+provider's Service at the new revision. The new pod takes the lease as soon as
+the old one releases it, so the gap is about as long as a pod takes to shut
+down.
 
 ```mermaid
 sequenceDiagram
@@ -509,36 +520,84 @@ No provider declares `SafeHandoff` today. Upjet providers already use a lease
 name per provider that doesn't change between versions, but they'd also need
 leader election on by default and to stop their asynchronous operations before
 releasing the lease. When either revision lacks the capability, the controller
-stops the old Deployment before starting the new one. Reconciliation pauses
-briefly, but only after the whole change validates.
+stops the old Deployment, waits for its pods to stop, then starts the new one.
+Reconciliation pauses briefly, but only after the whole change validates.
 
 Each function revision has its own Deployment and Service. The controller starts
 the new revision's Deployment, and composite resources call the newest active
 function revision that reports `Healthy`. The old revision stops after the
 LockRevision commits.
 
-If a changed runtime isn't ready by a deadline, ten minutes unless
-`--package-activation-deadline` says otherwise, the controller aborts the
-LockRevision. It restores the old runtimes and their controller references, but
-leaves schemas where they are. It then holds back the changes that introduced
-the failing packages, and plans the rest again. Those are changes to roots, and
-edits to the settings of packages the package manager installed. A failure the
-controller can't pin on a package the LockRevision locks holds back every change
-it made. Planning retries a held back change once its package's spec changes,
-once a user deletes the package and creates it again, or once a user deletes
-the failed LockRevision. A root whose pull policy is `Always` also changes when
-its tag moves. Each failed LockRevision holds back the digest it moved the tag
-to, while its base is still active, and planning follows the tag again once it
-moves elsewhere. Deleting a LockRevision that's activating aborts it, and so
-does deleting a root it changes.
+The controller gives up on anything it waits for that takes longer than a
+deadline, ten minutes unless `--package-activation-deadline` says otherwise. A
+changed runtime has the deadline to become ready from when its own handoff
+starts, so an upgrade of more runtimes than hand over at once isn't cut short.
+Anything else, such as the API server serving a schema or a package reporting
+`Healthy`, has the deadline from when activation last made progress. An error
+leaves activation where it was, so the deadline bounds errors too, such as a
+package the registry no longer serves.
+
+A LockRevision that misses its deadline aborts. The controller stops each new
+runtime it started, and waits for it to stop. It then starts each old runtime
+again, points its Services at it, and gives the old revision back control of
+its schemas, which it leaves where they are. It doesn't touch runtimes still
+waiting their turn to hand over. The LockRevision then fails, and the controller
+holds back the changes that introduced the failing packages, and plans the rest
+again. Those are changes to roots, and edits to the settings of packages the
+package manager installed. A failure the controller can't pin on a package the
+LockRevision locks holds back every change it made. Planning retries a held back
+change once its package's spec changes, once a user deletes the package and
+creates it again, or once a user deletes the failed LockRevision. A root whose
+pull policy is `Always` also changes when its tag moves. Each failed
+LockRevision holds back the digest it moved the tag to, while its base is still
+active, and planning follows the tag again once it moves elsewhere. Deleting a
+LockRevision that's activating aborts it, and so does deleting a root it
+changes, or a package or revision it changes ceasing to exist.
 
 A LockRevision with approved breaking schema changes, one whose expanded
-schemas add fields, one that has started applying compositions, or one that
-hands over from a revision without a pinned digest, only rolls forward. An old
-runtime would drop the added fields from any object it updates. Restoring the
-old runtimes or compositions could do more harm than the failure, and a runtime
-without a pinned digest can't be restored at all. If it fails, it becomes active
-with the reason `Degraded`, and later changes build on it.
+schemas add fields, one that has started promoting schemas, one that hands over
+from a revision whose digest nothing pins, or one adoption created, only rolls
+forward. An old runtime would drop the added fields from any object it updates.
+Restoring the old runtimes could do more harm than the failure, and a runtime
+whose digest nothing pins can't run again. The controller decides which a
+LockRevision does before it would matter, and records it in
+`status.onFailure`. A LockRevision that rolls forward when it fails, or when
+someone deletes it, finishes activating without waiting for runtimes to become
+ready or packages to become healthy. It still stops each old runtime before it
+starts the new one. Anything else it can't finish within the deadline it records
+in `status.failures` and skips. It becomes active with the reason `Degraded`,
+and later changes build on it. A `Degraded` LockRevision doesn't contract its
+schemas, because its runtimes may not convert what's stored. The next
+LockRevision that changes those packages stages their schemas from the live
+ones, so it contracts what the `Degraded` one kept.
+
+Stop-then-start has two exceptions. An external controller that runs package
+runtimes, under `--package-runtime=External`, doesn't say when an old runtime
+has stopped, so the controller trusts the health it reports and starts the new
+runtime without waiting. And a LockRevision that aborts or rolls forward starts
+a runtime even if the one it replaces hasn't stopped within the deadline, so
+that it finishes.
+
+A LockRevision's `Active` condition says where it is:
+
+| Reason | Active | Meaning |
+|---|---|---|
+| `AwaitingApproval` | `False` | It was created `Inactive`, and waits for a user to approve it. |
+| `Pending` | `False` | It waits for another LockRevision to finish activating or contracting, or for its base to be active. |
+| `Activating` | `False` | It's activating. `status.phase` says which phase it's in, and the condition's message what it waits for. |
+| `Aborting` | `False` | It failed, and the controller is restoring the runtimes that ran before it. |
+| `RollingForward` | `False` | It failed, and only rolls forward, so the controller is finishing activating it. |
+| `Failed` | `False` | It aborted. `status.failures` says why. |
+| `Committed` | `True` | It's active. It contracts its schemas in phase `Contract`, if they need it. |
+| `Degraded` | `True` | It's active, but a package it changed failed after it could only roll forward. |
+| `Superseded` | `False` | A newer LockRevision committed. |
+
+The controller keeps a finalizer on a LockRevision from when it starts
+activating until it's `Failed` or `Superseded`. Deleting an activating
+LockRevision aborts it or rolls it forward, and deleting the active one waits
+until a newer one supersedes it, so one LockRevision is always active. While a
+step of activation fails, the LockRevision's `Synced` condition is `False`
+with the error.
 
 ### Approval and Rollback
 
@@ -620,8 +679,11 @@ on the provider's revision. A revision no active or activating LockRevision
 locks, for example while the package manager adopts the revisions it finds,
 gets its family's APIs as it would without LockRevisions.
 
-The LockRevision controller derives activation progress from the revisions and
-Deployments it observes. A restarted Crossplane resumes where it left off.
+The LockRevision controller records in a LockRevision's status what it can't
+observe: the phase activation reached, the revision each changed package hands
+over from, when each handoff started and finished, and what it does if
+activation fails. It observes everything else, so a restarted Crossplane resumes
+where it left off.
 
 ### API Changes
 
@@ -651,21 +713,23 @@ A LockRevision has these fields. Every field of the spec except
 | `spec.packages[].apis` | The names of the CRDs the package's CRDs, MRDs, and XRDs define. |
 | `spec.packages[].dependencies[]` | Each dependency as declared (`package`, `apiVersion`, `kind`, or the deprecated `type`, and `constraints`), the package that `satisfiedBy` it, how it `matchedBy` (`Repository` or `API`), and its `constraintCheck`. |
 | `spec.changes[]` | The plan: each package's `kind`, `name`, `from`, `to`, `replaces`, `replacedBy`, `schema` summary, up to 16 `schemaChanges` (256 across the LockRevision), `omittedSchemaChanges`, and `needsApproval`. |
-| `status.conditions` | `Active`, whose reason says where the LockRevision is. |
+| `status.conditions` | `Active`, whose reason says where the LockRevision is, and `Synced`, which is `False` while a step of activation fails. |
 | `status.phase` | The furthest phase activation has reached. |
-| `status.previous` | The LockRevision that was active when this one started activating. |
-| `status.handOffs[]` | The revisions activation hands runtimes over from, other than those the previous LockRevision locks. |
+| `status.onFailure` | `Abort` or `RollForward`: what activation does if the LockRevision fails before it commits. |
+| `status.progressTime` | When activation last made progress. The deadline bounds every wait but a runtime's handoff from then. |
+| `status.handOffs[]` | For each package the LockRevision changes, the revision it hands over `from`, and when its runtime's handoff started and finished. |
+| `status.migration` | Which API's stored objects activation is migrating while it contracts schemas, and where it got to. |
 | `status.failures[]` | The packages that failed to become ready, if the LockRevision failed or is degraded. |
 
 Activation adds the `pkg.crossplane.io/activation` finalizer to a LockRevision
-while it activates, so deleting the LockRevision aborts the activation.
+while it activates and while it's active.
 
 Some of these changes break existing workflows. Users who activate revisions by
 hand approve LockRevisions instead, and approve several manual packages that
 change together in one step. Dependency upgrades, alpha today, become the
 default, and the package manager no longer downgrades dependencies on its own.
-Only one LockRevision activates at a time. A slow activation delays other
-changes by up to its deadline.
+Only one LockRevision activates or contracts at a time. A slow activation
+delays other changes until it finishes or misses a deadline.
 
 ### Moving From Upbound to Crossplane Contrib
 
@@ -734,8 +798,8 @@ Lock's `Synced` condition says why.
 Turning the flag off returns control to the existing controllers, which find the
 Lock they expect. Their revision names differ, so they replace each revision
 with one that runs the same package, and each runtime restarts once. Crossplane
-removes the deletion finalizer from every package when it starts with the flag
-off.
+removes the deletion finalizer from every package, and the activation finalizer
+from every LockRevision, when it starts with the flag off.
 
 ## Future Improvements
 
