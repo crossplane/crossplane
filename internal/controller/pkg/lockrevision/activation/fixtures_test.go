@@ -769,3 +769,7 @@ func safe(r v1.PackageRevision) v1.PackageRevision {
 	r.GetPackageRevisionStatus().Capabilities = []string{pkgmetav1.ProviderCapabilitySafeHandoff}
 	return r
 }
+
+func withFailures(fs ...v1alpha1.PackageFailure) lrModifier {
+	return func(lr *v1alpha1.LockRevision) { lr.Status.Failures = fs }
+}

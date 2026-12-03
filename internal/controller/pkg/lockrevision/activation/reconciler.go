@@ -54,6 +54,9 @@ import (
 const (
 	timeout = 2 * time.Minute
 
+	// writeTimeout is how long we take to write a LockRevision's status.
+	writeTimeout = 10 * time.Second
+
 	// wait is how often we check on an activation that waits for something
 	// no watch tells us about: time passing, so a runtime has been healthy
 	// long enough or a deadline has passed, and the runtime controller
@@ -254,6 +257,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	log = log.WithValues("uid", lr.GetUID(), "version", lr.GetResourceVersion())
 	before := lr.Status.DeepCopy()
 
+	// write a LockRevision's status. A step can use up the reconcile's
+	// timeout, and we must still record what happened, such as that it
+	// made no progress for the deadline, so writing has its own timeout.
+	write := func(o *v1alpha1.LockRevision) error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+		defer cancel()
+		return r.client.Status().Update(ctx, o)
+	}
+
 	// fail reports a step that failed, with an event and the Synced
 	// condition, then returns the error so we retry with backoff. We don't
 	// report a conflict, which means we read a stale LockRevision. Retrying
@@ -265,7 +277,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 		r.record.Event(lr, event.Warning(reason, err))
 		lr.SetConditions(xpv2.ReconcileError(err))
-		_ = r.client.Status().Update(ctx, lr)
+		_ = write(lr)
 		return err
 	}
 
@@ -275,7 +287,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		if reflect.DeepEqual(before, &lr.Status) {
 			return nil
 		}
-		return errors.Wrap(r.client.Status().Update(ctx, lr), "cannot update LockRevision status")
+		return errors.Wrap(write(lr), "cannot update LockRevision status")
 	}
 
 	// waitFor records what the LockRevision waits for on its Active
@@ -299,7 +311,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	supersede := func() error {
 		for _, s := range Supersedes(l.Items, lr) {
 			s.SetConditions(v1alpha1.Superseded())
-			if err := r.client.Status().Update(ctx, s); err != nil {
+			if err := write(s); err != nil {
 				return fail(reasonCommit, errors.Wrapf(err, "cannot supersede LockRevision %s", s.GetName()))
 			}
 		}

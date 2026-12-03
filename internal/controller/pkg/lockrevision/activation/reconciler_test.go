@@ -46,7 +46,11 @@ func TestReconcile(t *testing.T) {
 		lr       string
 		objects  []client.Object
 		packages map[string]*content.Package
+		fetch    Fetcher
 		fns      interceptor.Funcs
+
+		// timeout is how long the reconcile may take, if not forever.
+		timeout time.Duration
 	}
 	type want struct {
 		r      reconcile.Result
@@ -263,6 +267,36 @@ func TestReconcile(t *testing.T) {
 				events: []event.Event{{Type: event.TypeWarning, Reason: reasonActivate}},
 			},
 		},
+		"StepOutlastsReconcile": {
+			reason: "A step that uses up the reconcile's timeout, here fetching from a registry that stalls, still stops activating once it has made no progress for the deadline. Recording that doesn't need the time the step used up.",
+			args: args{
+				lr: "lock-2",
+				objects: []client.Object{
+					committed("lock-1", 1, providerA1), activating(withProgress(t0.Add(-2 * deadline))),
+					pkgObject(providerA1), revision(providerA1, v1.PackageRevisionActive), revision(providerA2, v1.PackageRevisionInactive),
+				},
+				fetch: FetcherFn(func(ctx context.Context, _ string, _ ...string) (*content.Package, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}),
+				fns: interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					// The API server gives up when the context does.
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					return c.SubResource(sub).Update(ctx, obj, opts...)
+				}},
+				timeout: 100 * time.Millisecond,
+			},
+			want: want{
+				lr: activating(synced(
+					withProgress(t0),
+					withActive(v1alpha1.Aborting().WithMessage("LockRevision lock-2: phase Expand made no progress within 1m0s: cannot fetch Provider provider-a: context deadline exceeded")),
+					withFailures(v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: "lock-2", Message: "phase Expand made no progress within 1m0s: cannot fetch Provider provider-a: context deadline exceeded"}),
+				)...),
+				events: []event.Event{{Type: event.TypeWarning, Reason: reasonAbort}},
+			},
+		},
 		"WaitForSchemas": {
 			reason: "While activation waits for the API server to serve the schemas it applied, its Active condition says so.",
 			args: args{
@@ -326,8 +360,18 @@ func TestReconcile(t *testing.T) {
 			a := newFakeApplier(server)
 			a.ready["widgets.example.org"] = "waiting for widgets.example.org"
 			rec := &recorder{}
+			f := tc.args.fetch
+			if f == nil {
+				f = fetcher(tc.args.packages)
+			}
+			ctx := context.Background()
+			if tc.args.timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.args.timeout)
+				defer cancel()
+			}
 			r := NewReconciler(c,
-				WithFetcher(fetcher(tc.args.packages)),
+				WithFetcher(f),
 				WithApplier(a),
 				WithImageConfigStore(imageConfigs()),
 				WithNamespace(ns),
@@ -336,7 +380,7 @@ func TestReconcile(t *testing.T) {
 				WithRecorder(rec),
 			)
 
-			got, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: tc.args.lr}})
+			got, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: tc.args.lr}})
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nReconcile(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
