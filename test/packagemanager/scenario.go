@@ -664,6 +664,12 @@ func (s Restart) Run(ctx context.Context, t *testing.T, h *Harness) error {
 type AwaitLockRevision struct {
 	Reason string
 
+	// Locks are revisions the LockRevision must lock, named as State names
+	// them, like provider-nop@v0.4.0. Only a LockRevision that locks all of
+	// them counts, so a scenario can wait for a change to commit while an
+	// earlier LockRevision is still committed.
+	Locks []string
+
 	// Within is how long to wait. Defaults to two minutes.
 	Within time.Duration
 }
@@ -680,17 +686,24 @@ func (s AwaitLockRevision) Run(ctx context.Context, _ *testing.T, h *Harness) er
 	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
 	for {
-		l := &pkgv1alpha1.LockRevisionList{}
-		if err := h.client.List(ctx, l); err != nil {
-			return errors.Wrap(err, "cannot list LockRevisions")
+		revs, err := h.revisions(ctx)
+		if err != nil {
+			return err
 		}
-		for _, lr := range l.Items {
-			if string(lr.GetCondition(pkgv1alpha1.TypeActive).Reason) == s.Reason {
+		lrs, err := h.lockRevisions(ctx, revisionNames(revs).normalise)
+		if err != nil {
+			return err
+		}
+		for _, lr := range lrs {
+			if lr.Reason == s.Reason && !slices.ContainsFunc(s.Locks, func(r string) bool { return !slices.Contains(lr.Locks, r) }) {
 				return nil
 			}
 		}
 		select {
 		case <-ctx.Done():
+			if len(s.Locks) > 0 {
+				return errors.Errorf("no LockRevision that locks %s became %s", strings.Join(s.Locks, ", "), s.Reason)
+			}
 			return errors.Errorf("no LockRevision became %s", s.Reason)
 		case <-time.After(250 * time.Millisecond):
 		}

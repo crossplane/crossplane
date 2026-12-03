@@ -241,12 +241,9 @@ func (h *Harness) Observe(ctx context.Context) (State, error) { //nolint:gocogni
 	c := h.client
 	s := State{Requests: h.Registry.Requests()}
 
-	revs := []pkgv1.PackageRevision{}
-	for _, l := range []pkgv1.PackageRevisionList{&pkgv1.ProviderRevisionList{}, &pkgv1.ConfigurationRevisionList{}, &pkgv1.FunctionRevisionList{}} {
-		if err := c.List(ctx, l); err != nil {
-			return State{}, errors.Wrap(err, "cannot list package revisions")
-		}
-		revs = append(revs, l.GetRevisions()...)
+	revs, err := h.revisions(ctx)
+	if err != nil {
+		return State{}, err
 	}
 
 	names := revisionNames(revs)
@@ -499,6 +496,18 @@ func (h *Harness) grants(ctx context.Context, revs []pkgv1.PackageRevision, norm
 		out = append(out, Grant{Revision: norm(r.GetName()), Rules: grantRules(cr.Rules)})
 	}
 	return out, nil
+}
+
+// revisions returns every provider, configuration, and function revision.
+func (h *Harness) revisions(ctx context.Context) ([]pkgv1.PackageRevision, error) {
+	revs := []pkgv1.PackageRevision{}
+	for _, l := range []pkgv1.PackageRevisionList{&pkgv1.ProviderRevisionList{}, &pkgv1.ConfigurationRevisionList{}, &pkgv1.FunctionRevisionList{}} {
+		if err := h.client.List(ctx, l); err != nil {
+			return nil, errors.Wrap(err, "cannot list package revisions")
+		}
+		revs = append(revs, l.GetRevisions()...)
+	}
+	return revs, nil
 }
 
 // lockRevisions summarises the LockRevisions nothing has superseded, and those

@@ -7492,8 +7492,8 @@ spec:
 			// pod moves, emptying the package cache.
 			Fail{Repository: "xpkg.crossplane.io/crossplane-contrib/provider-nop", Reference: "sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331", Status: http.StatusNotFound},
 			Restart{EmptyCache: true},
-			// Longer than the rest of the deadline.
-			Settle{Quiet: 70 * time.Second},
+			AwaitLockRevision{Reason: "Failed"},
+			Settle{},
 		},
 		Want: MustParseState(`
 lock:
@@ -7806,8 +7806,8 @@ spec:
 `),
 			Settle{},
 			DeleteLockRevisions{Reason: "Committed"},
-			// Longer than the rest of the deadline.
-			Settle{Quiet: 70 * time.Second},
+			AwaitLockRevision{Reason: "Failed"},
+			Settle{},
 			// A later change commits, and supersedes the LockRevision
 			// someone deleted, which then goes.
 			Apply(`
@@ -8196,8 +8196,8 @@ spec:
 			// it fails after the approval.
 			AwaitLockRevision{Reason: "Activating"},
 			Approve{},
-			// Longer than the deadline.
-			Settle{Quiet: 30 * time.Second},
+			AwaitLockRevision{Reason: "Failed"},
+			Settle{},
 		},
 		Want: MustParseState(`
 lock:
@@ -8549,6 +8549,9 @@ lockRevisions:
 		// it needs in the same way.
 		ReadyFor:           30 * time.Second,
 		ActivationDeadline: 54 * time.Second,
+		// The control plane doesn't change while activation waits for a
+		// runtime to stay ready, which takes longer than a quiet period. So
+		// each change waits for its LockRevision to commit before settling.
 		Steps: []Step{
 			// Install the family provider before its members, so each
 			// member's dependency on it is already satisfied. The current
@@ -8563,7 +8566,8 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.9.0
 `),
-			Settle{Quiet: 45 * time.Second},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-family-aws@v2.9.0"}},
+			Settle{},
 			// Install no more runtimes at once than activation hands over
 			// together.
 			Apply(`
@@ -8574,7 +8578,8 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1
 `),
-			Settle{Quiet: 45 * time.Second},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-account@v2.8.1"}},
+			Settle{},
 			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -8590,7 +8595,8 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1
 `),
-			Settle{Quiet: 45 * time.Second},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-scheduler@v2.8.1", "provider-aws-sfn@v2.8.1"}},
+			Settle{},
 			// Three providers change, more than one batch.
 			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
@@ -8614,7 +8620,10 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0
 `),
-			Settle{Quiet: 45 * time.Second},
+			// Longer than two hand-off batches can take within their
+			// deadlines, so only the deadline decides whether this fails.
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-account@v2.9.0", "provider-aws-scheduler@v2.9.0", "provider-aws-sfn@v2.9.0"}, Within: 3 * time.Minute},
+			Settle{},
 		},
 		Want: MustParseState(`
 lock:
@@ -8818,7 +8827,8 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1
 `),
-			Settle{Quiet: 45 * time.Second},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-family-aws@v2.9.0", "provider-aws-account@v2.8.1"}},
+			Settle{},
 			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -8834,7 +8844,8 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1
 `),
-			Settle{Quiet: 45 * time.Second},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-scheduler@v2.8.1", "provider-aws-sfn@v2.8.1"}},
+			Settle{},
 			Roll{Image: "xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0", Rollout: RolloutCrashlooping},
 			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
@@ -8858,11 +8869,9 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.9.0
 `),
-			// The control plane is quiet for longer than a quiet period
-			// while it waits for the last runtime, so wait for the abort
-			// before settling.
 			AwaitLockRevision{Reason: "Failed", Within: 3 * time.Minute},
-			Settle{Quiet: 45 * time.Second},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-account@v2.9.0", "provider-aws-scheduler@v2.9.0", "provider-aws-sfn@v2.8.1"}},
+			Settle{},
 		},
 		// Aborting restarts the old runtime of every provider that had
 		// handed over. The package manager plans the upgrades it didn't
@@ -9073,7 +9082,8 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.8.1
 `),
-			Settle{Quiet: 20 * time.Second},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-family-aws@v2.9.0", "provider-aws-account@v2.8.1"}},
+			Settle{},
 			ApplyTogether(`
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
@@ -9089,7 +9099,8 @@ metadata:
 spec:
   package: xpkg.crossplane.io/crossplane-contrib/provider-aws-sfn:v2.8.1
 `),
-			Settle{Quiet: 20 * time.Second},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-scheduler@v2.8.1", "provider-aws-sfn@v2.8.1"}},
+			Settle{},
 			// Activation hands over provider-aws-account and
 			// provider-aws-scheduler first, and provider-aws-sfn once one
 			// of them is ready. provider-aws-account never is.
@@ -9124,7 +9135,8 @@ spec:
 			// free up for provider-aws-sfn.
 			Restart{Down: 30 * time.Second},
 			AwaitLockRevision{Reason: "Failed"},
-			Settle{Quiet: 20 * time.Second},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-aws-account@v2.8.1", "provider-aws-scheduler@v2.9.0", "provider-aws-sfn@v2.9.0"}},
+			Settle{},
 		},
 		// The package manager holds back provider-aws-account, and upgrades
 		// the others in a new LockRevision. Aborting restarts the old
