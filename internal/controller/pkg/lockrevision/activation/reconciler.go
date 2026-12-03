@@ -336,12 +336,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 
 		// Committing supersedes the LockRevision that was active before
-		// this one. We do it again in case committing failed to.
-		if err := supersede(); err != nil {
-			return reconcile.Result{}, err
-		}
-
+		// this one. We do it again in case committing failed to. We
+		// contract schemas first, so an error superseding doesn't stop
+		// that. The newer of two active LockRevisions is the active one.
 		if lr.Status.Phase != v1alpha1.PhaseContract {
+			if err := supersede(); err != nil {
+				return reconcile.Result{}, err
+			}
 			return reconcile.Result{}, update()
 		}
 
@@ -351,17 +352,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// define. The next LockRevision waits for us, so we give up
 		// once we make no progress for the deadline. Contracting only
 		// removes what the new schemas no longer use.
-		cs, err := LoadChanges(ctx, r.client, r.reader, lr)
-		if err != nil {
-			return reconcile.Result{}, fail(reasonContract, errors.Wrap(err, "cannot load the packages the LockRevision changes"))
-		}
-		cs = slices.DeleteFunc(cs, func(c Change) bool { return !c.Exists() })
 		expired := r.now().After(ProgressTime(lr).Add(r.deadline))
 		m := lr.Status.Migration
 		var waiting []string
-		pkgs, err := FetchPackages(ctx, r.fetch, cs)
+		cs, err := LoadChanges(ctx, r.client, r.reader, lr)
 		if err == nil {
-			m, waiting, err = Contract(ctx, r.client, r.apply, cs, pkgs, m, time.Now().Add(migrateFor))
+			cs = slices.DeleteFunc(cs, func(c Change) bool { return !c.Exists() })
+			var pkgs map[plan.Key]*content.Package
+			if pkgs, err = FetchPackages(ctx, r.fetch, cs); err == nil {
+				m, waiting, err = Contract(ctx, r.client, r.apply, cs, pkgs, m, time.Now().Add(migrateFor))
+			}
 		}
 
 		// Migrating a page of stored objects is progress, so a large
@@ -377,17 +377,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			}
 			return waitFor(lr.GetCondition(v1alpha1.TypeActive).WithMessage("Contracting schemas: " + strings.Join(waiting, "; ")))
 		}
+		// We say on the Active condition if we gave up, because nothing
+		// contracts these schemas until a later LockRevision changes
+		// their packages.
+		msg := ""
 		if err != nil || len(waiting) > 0 {
 			why := strings.Join(waiting, "; ")
 			if err != nil {
 				why = err.Error()
 			}
-			r.record.Event(lr, event.Warning(reasonContract, errors.Errorf("Gave up contracting schemas after the activation deadline: %s", why)))
+			msg = fmt.Sprintf("Gave up contracting schemas after the activation deadline: %s", why)
+			r.record.Event(lr, event.Warning(reasonContract, errors.New(msg)))
 		}
 		lr.Status.Phase = v1alpha1.PhaseDone
 		lr.Status.Migration = nil
-		lr.SetConditions(lr.GetCondition(v1alpha1.TypeActive).WithMessage(""))
-		return reconcile.Result{}, update()
+		lr.SetConditions(lr.GetCondition(v1alpha1.TypeActive).WithMessage(msg))
+		if err := update(); err != nil {
+			return reconcile.Result{}, err
+		}
+		return reconcile.Result{}, supersede()
 
 	case !history.IsStarted(lr):
 		// Nothing has happened yet, so a deleted LockRevision has
@@ -436,14 +444,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, update()
 	}
 
-	// The LockRevision is activating, aborting, or rolling forward. We
-	// recorded everything we need to know about what it changes in its
-	// status when it started.
-	cs, err := LoadChanges(ctx, r.client, r.reader, lr)
-	if err != nil {
-		return reconcile.Result{}, fail(reasonActivate, errors.Wrap(err, "cannot load the packages the LockRevision changes"))
-	}
+	// The LockRevision is activating, aborting, or rolling forward.
 	now := r.now()
+	mode := lr.GetCondition(v1alpha1.TypeActive).Reason
 
 	// expired returns true if the LockRevision has made no progress for the
 	// deadline. Each phase it moves to is progress, as is each runtime that
@@ -465,18 +468,70 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return update()
 	}
 
+	// aborted finishes aborting. Nothing activates a failed LockRevision
+	// again, so we no longer stop anyone deleting it.
+	aborted := func() error {
+		lr.SetConditions(v1alpha1.Failed().WithMessage(Describe(lr.Status.Failures)))
+		r.record.Event(lr, event.Warning(reasonAbort, errors.Errorf("Aborted: %s", Describe(lr.Status.Failures))))
+		if err := update(); err != nil {
+			return fail(reasonAbort, err)
+		}
+		if err := r.finalizer.RemoveFinalizer(ctx, lr); resource.IgnoreNotFound(err) != nil {
+			return fail(reasonProtect, errors.Wrap(err, "cannot remove finalizer"))
+		}
+		return nil
+	}
+
+	// commit the LockRevision, then supersede the one that was active. We
+	// commit first so one is always active. The newer of two active
+	// LockRevisions is the active one.
+	commit := func(cond xpv2.Condition, contracts bool) error {
+		lr.Status.Phase = v1alpha1.PhaseDone
+		if contracts {
+			lr.Status.Phase = v1alpha1.PhaseContract
+		}
+		lr.Status.ProgressTime = new(metav1.NewTime(now))
+		lr.SetConditions(cond)
+		if err := update(); err != nil {
+			return fail(reasonCommit, err)
+		}
+		r.record.Event(lr, event.Normal(reasonCommit, fmt.Sprintf("Activation finished: %s", cond.Reason)))
+		return supersede()
+	}
+
+	// We recorded everything we need to know about what the LockRevision
+	// changes in its status when it started. If we can't load it for the
+	// deadline, we can't restore or hand over anything, so we give up.
+	cs, err := LoadChanges(ctx, r.client, r.reader, lr)
+	if err != nil {
+		err = errors.Wrap(err, "cannot load the packages the LockRevision changes")
+		switch {
+		case !expired():
+			return reconcile.Result{}, fail(reasonActivate, err)
+		case mode == v1alpha1.ReasonActivating:
+			return reconcile.Result{}, stop([]v1alpha1.PackageFailure{{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: err.Error()}})
+		case mode == v1alpha1.ReasonAborting:
+			r.record.Event(lr, event.Warning(reasonAbort, errors.Wrap(err, "Gave up restoring old runtimes after the activation deadline")))
+			return reconcile.Result{}, aborted()
+		}
+		f := v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: "gave up rolling forward after the activation deadline: " + err.Error()}
+		lr.Status.Failures = append(lr.Status.Failures, f)
+		r.record.Event(lr, event.Warning(reasonRollForward, errors.New(f.Message)))
+		return reconcile.Result{}, commit(v1alpha1.Degraded().WithMessage(Describe(lr.Status.Failures)), false)
+	}
+
 	// Decide whether to stop activating before we take another step, so we
 	// don't start a hand-off that aborting would undo at once. Deleting the
 	// LockRevision, or a package it changes, stops it, as does a runtime
 	// that isn't ready within the deadline. A step that makes no progress
 	// for the deadline stops it too, which we check once we've tried it.
-	if lr.GetCondition(v1alpha1.TypeActive).Reason == v1alpha1.ReasonActivating {
+	if mode == v1alpha1.ReasonActivating {
 		if fs := Failures(lr, cs, now, r.deadline, r.readyFor, r.external); len(fs) > 0 {
 			return reconcile.Result{}, stop(fs)
 		}
 	}
 
-	if lr.GetCondition(v1alpha1.TypeActive).Reason == v1alpha1.ReasonAborting {
+	if mode == v1alpha1.ReasonAborting {
 		// Stop the new runtimes before we restore the old ones, so two
 		// runtimes of a provider never run at once. A runtime that
 		// doesn't stop within the deadline won't stop us restoring the
@@ -496,15 +551,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			}
 			r.record.Event(lr, event.Warning(reasonAbort, errors.Wrap(err, "Gave up restoring old runtimes after the activation deadline")))
 		}
-		lr.SetConditions(v1alpha1.Failed().WithMessage(Describe(lr.Status.Failures)))
-		r.record.Event(lr, event.Warning(reasonAbort, errors.Errorf("Aborted: %s", Describe(lr.Status.Failures))))
-		if err := update(); err != nil {
-			return reconcile.Result{}, fail(reasonAbort, err)
-		}
-		if err := r.finalizer.RemoveFinalizer(ctx, lr); resource.IgnoreNotFound(err) != nil {
-			return reconcile.Result{}, fail(reasonProtect, errors.Wrap(err, "cannot remove finalizer"))
-		}
-		return reconcile.Result{}, nil
+		return reconcile.Result{}, aborted()
 	}
 
 	// Activating stops if a package or revision it changes doesn't exist.
@@ -517,7 +564,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// forward doesn't wait for runtimes to become ready or packages to
 	// become healthy, and gives up on a phase that makes no progress for
 	// the deadline, recording it as a failure.
-	rollForward := lr.GetCondition(v1alpha1.TypeActive).Reason == v1alpha1.ReasonRollingForward
+	rollForward := mode == v1alpha1.ReasonRollingForward
 	var pkgs map[plan.Key]*content.Package
 	for {
 		var waiting []string
@@ -534,9 +581,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 				break
 			}
 			if lr.Status.OnFailure == v1alpha1.FailureActionAbort {
-				adds, err := AddsFields(ctx, r.client, cs, pkgs)
-				if err != nil {
-					return reconcile.Result{}, fail(reasonActivate, errors.Wrap(err, "cannot tell whether expanding schemas adds fields"))
+				var adds bool
+				if adds, err = AddsFields(ctx, r.client, cs, pkgs); err != nil {
+					err = errors.Wrap(err, "cannot tell whether expanding schemas adds fields")
+					break
 				}
 				if adds {
 					lr.Status.OnFailure = v1alpha1.FailureActionRollForward
@@ -670,25 +718,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			continue
 		}
 
-		cond := v1alpha1.Committed()
 		if rollForward {
-			cond = v1alpha1.Degraded().WithMessage(Describe(lr.Status.Failures))
+			return reconcile.Result{}, commit(v1alpha1.Degraded().WithMessage(Describe(lr.Status.Failures)), false)
 		}
-		lr.Status.Phase = v1alpha1.PhaseDone
-		if contracts {
-			lr.Status.Phase = v1alpha1.PhaseContract
-		}
-		lr.Status.ProgressTime = new(metav1.NewTime(now))
-		lr.SetConditions(cond)
-
-		// Commit before we supersede the LockRevision that was active,
-		// so one is always active. The newer of two active LockRevisions
-		// is the active one.
-		if err := update(); err != nil {
-			return reconcile.Result{}, fail(reasonCommit, err)
-		}
-		r.record.Event(lr, event.Normal(reasonCommit, fmt.Sprintf("Activation finished: %s", cond.Reason)))
-		return reconcile.Result{}, supersede()
+		return reconcile.Result{}, commit(v1alpha1.Committed(), contracts)
 	}
 }
 

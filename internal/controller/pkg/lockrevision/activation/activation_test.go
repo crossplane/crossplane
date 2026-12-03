@@ -132,6 +132,23 @@ func TestActivation(t *testing.T) {
 	// flaky is a registry a case can stop serving packages from.
 	flaky := map[string]*content.Package{ref(configC2): pkg()}
 
+	// failGets makes the reconciler's client fail to get objects of the
+	// supplied kind once a case breaks it.
+	broken := map[string]bool{}
+	failGets := func(kind string) func(c client.WithWatch) client.Client {
+		return func(c client.WithWatch) client.Client {
+			return interceptor.NewClient(c, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if broken[kind] && obj.GetObjectKind().GroupVersionKind().Kind == kind {
+					return errBoom
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}})
+		}
+	}
+	breakGets := func(kind string) func(*testing.T, client.Client, *fakeApplier) {
+		return func(*testing.T, client.Client, *fakeApplier) { broken[kind] = true }
+	}
+
 	deleteLR := func(name string) func(t *testing.T, c client.Client, _ *fakeApplier) {
 		return func(t *testing.T, c client.Client, _ *fakeApplier) {
 			t.Helper()
@@ -432,6 +449,75 @@ func TestActivation(t *testing.T) {
 					DesiredStates: map[string]v1.PackageRevisionDesiredState{"provider-a-1": v1.PackageRevisionActive, "provider-a-2": v1.PackageRevisionInactive},
 					Selectors:     map[string]string{"provider-a": "provider-a-1"},
 					Controllers:   map[string]string{"CustomResourceDefinition/widgets.example.org": "provider-a-1"},
+					Fields:        map[string][]string{"widgets.example.org": {"a"}},
+					Versions:      map[string][]string{"widgets.example.org": {"v1"}},
+				},
+			},
+		},
+		"ReadErrorAbortsAtDeadline": {
+			reason: "An error reading the live schemas, here to tell whether expanding them adds fields, aborts activation at its deadline. Aborting gives up restoring control of the schemas at its own deadline, and fails.",
+			args: args{
+				objects:  upgradeA(),
+				packages: map[string]*content.Package{ref(providerA2): pkg(widgetsV1())},
+				cache:    failGets("CustomResourceDefinition"),
+				at:       map[time.Duration]func(*testing.T, client.Client, *fakeApplier){0: breakGets("CustomResourceDefinition")},
+				until:    3 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Committed", Phase: v1alpha1.PhaseDone, Finalizer: true},
+						"lock-2": {Active: "Failed", Phase: v1alpha1.PhaseExpand, OnFailure: v1alpha1.FailureActionAbort, Failures: []string{"LockRevision/lock-2"}},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{"provider-a-1": v1.PackageRevisionActive, "provider-a-2": v1.PackageRevisionInactive},
+					Selectors:     map[string]string{"provider-a": "provider-a-1"},
+					Controllers:   map[string]string{"CustomResourceDefinition/widgets.example.org": "provider-a-1"},
+					Fields:        map[string][]string{"widgets.example.org": {"a"}},
+					Versions:      map[string][]string{"widgets.example.org": {"v1"}},
+				},
+			},
+		},
+		"LoadErrorAbortsAtDeadline": {
+			reason: "An error loading the packages a LockRevision changes, here because the API server fails to get a package, aborts activation at its deadline, then fails it at abort's deadline. Nothing was handed over yet.",
+			args: args{
+				objects:  upgradeA(),
+				packages: map[string]*content.Package{ref(providerA2): pkg(widgetsV1())},
+				cache:    failGets(plan.KindProvider),
+				at:       map[time.Duration]func(*testing.T, client.Client, *fakeApplier){10 * time.Second: breakGets(plan.KindProvider)},
+				until:    3 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Committed", Phase: v1alpha1.PhaseDone, Finalizer: true},
+						"lock-2": {Active: "Failed", Phase: v1alpha1.PhaseHandOff, OnFailure: v1alpha1.FailureActionAbort, Failures: []string{"LockRevision/lock-2"}},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{"provider-a-1": v1.PackageRevisionActive, "provider-a-2": v1.PackageRevisionInactive},
+					Selectors:     map[string]string{"provider-a": "provider-a-1"},
+					Controllers:   map[string]string{"CustomResourceDefinition/widgets.example.org": "provider-a-2"},
+					Fields:        map[string][]string{"widgets.example.org": {"a"}},
+					Versions:      map[string][]string{"widgets.example.org": {"v1"}},
+				},
+			},
+		},
+		"LoadErrorRollsForwardAtDeadline": {
+			reason: "A LockRevision that can only roll forward, and can't load the packages it changes, gives up at the deadline and commits as Degraded, so it doesn't block the package manager.",
+			args: args{
+				objects:  upgradeA(breaking),
+				packages: map[string]*content.Package{ref(providerA2): pkg(widgetsV1())},
+				cache:    failGets(plan.KindProvider),
+				at:       map[time.Duration]func(*testing.T, client.Client, *fakeApplier){10 * time.Second: breakGets(plan.KindProvider)},
+				until:    3 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Degraded", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Failures: []string{"LockRevision/lock-2", "LockRevision/lock-2"}, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{"provider-a-1": v1.PackageRevisionActive, "provider-a-2": v1.PackageRevisionInactive},
+					Selectors:     map[string]string{"provider-a": "provider-a-1"},
+					Controllers:   map[string]string{"CustomResourceDefinition/widgets.example.org": "provider-a-2"},
 					Fields:        map[string][]string{"widgets.example.org": {"a"}},
 					Versions:      map[string][]string{"widgets.example.org": {"v1"}},
 				},
@@ -962,6 +1048,7 @@ func TestActivation(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			clear(broken)
 			server := newServer(tc.args.objects...)
 			var c client.Client = server
 			if tc.args.cache != nil {
