@@ -90,10 +90,13 @@ func NewValidator(c client.Client, d DryRunner, namespace string) *Validator {
 // changes. That catches what activation can't undo: it applies some objects,
 // like Compositions, only once it can no longer abort.
 //
-// It compares each schema with the one the package it changes from installed.
+// Activation stages each schema from the one the API server serves, so we
+// dry-run those stages. That schema may keep fields and versions an earlier
+// LockRevision didn't contract. We return how each schema changes from the one
+// the package it changes from installed, which is the change a user approves.
 // Without that package, because the package is new or the registry no longer
-// serves the version it changes from, it compares each schema with the one the
-// API server serves, as activation stages it.
+// serves the version it changes from, we return how each changes from the one
+// the API server serves.
 func (v *Validator) Validate(ctx context.Context, k plan.Key, from, to *plan.Contents) ([]v1alpha1.SchemaChange, error) {
 	var out []v1alpha1.SchemaChange
 	for _, o := range to.Objects {
@@ -111,19 +114,20 @@ func (v *Validator) Validate(ctx context.Context, k plan.Key, from, to *plan.Con
 			continue
 		}
 
-		prev := find(from, o)
-		if from == nil {
-			if prev, err = apply.Live(ctx, v.client, o); err != nil {
-				return nil, err
-			}
-		}
-		prev, err = v.withWebhook(k, prev)
+		live, err := apply.Live(ctx, v.client, o)
 		if err != nil {
+			return nil, err
+		}
+		prev := live
+		if from != nil {
+			prev = find(from, o)
+		}
+		if live, err = v.withWebhook(k, live); err != nil {
 			return nil, err
 		}
 
 		// Dry-run each stage the change applies.
-		for _, stage := range []*unstructured.Unstructured{schema.Expand(prev, o), schema.Promote(prev, o)} {
+		for _, stage := range []*unstructured.Unstructured{schema.Expand(live, o), schema.Promote(live, o)} {
 			if err := v.dryRun.DryRun(ctx, stage); err != nil {
 				return nil, errors.Wrapf(err, "%s would install an invalid %s %s", k, o.GetKind(), o.GetName())
 			}
@@ -139,7 +143,8 @@ func (v *Validator) Validate(ctx context.Context, k plan.Key, from, to *plan.Con
 }
 
 // validateGenerated dry-runs the CRDs a schema object generates, and returns
-// how they change. A CRD generates itself.
+// how they change from those the supplied previous schema object generates. A
+// CRD generates itself.
 func (v *Validator) validateGenerated(ctx context.Context, k plan.Key, prev, o *unstructured.Unstructured) ([]v1alpha1.SchemaChange, error) {
 	crds, err := content.RenderCRDs(o)
 	if err != nil {
@@ -160,10 +165,8 @@ func (v *Validator) validateGenerated(ctx context.Context, k plan.Key, prev, o *
 			}
 		}
 		if o.GroupVersionKind().GroupKind() != content.CRD {
-			// The generated CRD must apply too. Dry-run its promoted
-			// form, which still serves every version that may hold
-			// objects.
-			if err := v.dryRunGenerated(ctx, schema.Promote(was, crd)); err != nil {
+			// The generated CRD must apply too.
+			if err := v.dryRunGenerated(ctx, crd); err != nil {
 				return nil, errors.Wrapf(err, "%s would generate an invalid CustomResourceDefinition %s", k, crd.GetName())
 			}
 		}
@@ -173,7 +176,8 @@ func (v *Validator) validateGenerated(ctx context.Context, k plan.Key, prev, o *
 }
 
 // dryRunGenerated dry-runs a CRD another controller generates. If the CRD
-// exists we dry-run an update of it as that controller would, so the API
+// exists we dry-run an update of it as that controller would, promoted from
+// the live CRD so it still serves every version that may hold objects. The API
 // server checks the change against what's stored.
 func (v *Validator) dryRunGenerated(ctx context.Context, crd *unstructured.Unstructured) error {
 	crd = crd.DeepCopy()
@@ -187,7 +191,7 @@ func (v *Validator) dryRunGenerated(ctx context.Context, crd *unstructured.Unstr
 	if err != nil {
 		return errors.Wrapf(err, "cannot get CustomResourceDefinition %s", crd.GetName())
 	}
-	spec, _, _ := unstructured.NestedMap(crd.Object, "spec")
+	spec, _, _ := unstructured.NestedMap(schema.Promote(live, crd).Object, "spec")
 	_ = unstructured.SetNestedMap(live.Object, spec, "spec")
 	return v.client.Update(ctx, live, client.DryRunAll)
 }

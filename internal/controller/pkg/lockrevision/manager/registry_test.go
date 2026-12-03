@@ -97,16 +97,39 @@ func byKind(fns map[string]test.MockGetFn) test.MockGetFn {
 	}
 }
 
-// A dryRunner records what it dry-runs, and fails to dry-run objects of the
-// supplied kind.
+// withKept returns a copy of a CRD that also serves v1alpha0, a version an
+// earlier LockRevision didn't contract.
+func withKept(u *unstructured.Unstructured) *unstructured.Unstructured {
+	out := u.DeepCopy()
+	vs, _, _ := unstructured.NestedSlice(out.Object, "spec", "versions")
+	vs = append(vs, map[string]any{"name": "v1alpha0", "served": true, "storage": false})
+	_ = unstructured.SetNestedSlice(out.Object, vs, "spec", "versions")
+	return out
+}
+
+// serves returns true if a CRD serves the supplied version.
+func serves(u *unstructured.Unstructured, version string) bool {
+	vs, _, _ := unstructured.NestedSlice(u.Object, "spec", "versions")
+	for _, v := range vs {
+		if name, _, _ := unstructured.NestedString(v.(map[string]any), "name"); name == version {
+			return true
+		}
+	}
+	return false
+}
+
+// A dryRunner records what it dry-runs. It fails to dry-run objects of the
+// supplied kind, and, like the API server, schemas that don't serve the
+// version objects are stored at.
 type dryRunner struct {
-	fail string
-	runs []string
+	fail   string
+	stored string
+	runs   []string
 }
 
 func (d *dryRunner) DryRun(_ context.Context, o *unstructured.Unstructured) error {
 	d.runs = append(d.runs, o.GetKind()+"/"+o.GetName())
-	if o.GetKind() == d.fail {
+	if o.GetKind() == d.fail || d.stored != "" && !serves(o, d.stored) {
 		return errBoom
 	}
 	return nil
@@ -121,6 +144,7 @@ func TestValidatorValidate(t *testing.T) {
 	type params struct {
 		client *test.MockClient
 		fail   string
+		stored string
 	}
 	type args struct {
 		k        plan.Key
@@ -146,12 +170,28 @@ func TestValidatorValidate(t *testing.T) {
 		o.SetResourceVersion("1")
 		return nil
 	})})
-	// getLiveNop gets the installed nopresources CRD, which has the
-	// supplied properties.
-	getLiveNop := func(props map[string]any) test.MockGetFn {
+	// getLive gets the supplied installed CRD.
+	getLive := func(u *unstructured.Unstructured) test.MockGetFn {
 		return test.NewMockGetFn(nil, func(o client.Object) error {
-			return runtime.DefaultUnstructuredConverter.FromUnstructured(crd(crdName, props).Object, o)
+			return runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, o)
 		})
+	}
+	// getXWidgetsKept gets the CRD an XRD generated, which serves a version
+	// an earlier LockRevision didn't contract.
+	getXWidgetsKept := byKind(map[string]test.MockGetFn{"CustomResourceDefinition": test.NewMockGetFn(nil, func(o client.Object) error {
+		u := withKept(&unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}})
+		u.SetName("xwidgets.example.org")
+		u.SetResourceVersion("1")
+		o.(*unstructured.Unstructured).Object = u.Object
+		return nil
+	})})
+	// keepsV1alpha0 rejects a dry-run update of a CRD that doesn't serve
+	// v1alpha0, as the API server would if objects were stored at it.
+	keepsV1alpha0 := func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
+		if !serves(obj.(*unstructured.Unstructured), "v1alpha0") {
+			return errBoom
+		}
+		return nil
 	}
 
 	cases := map[string]struct {
@@ -201,13 +241,26 @@ func TestValidatorValidate(t *testing.T) {
 		},
 		"InstalledVersionUnavailable": {
 			reason: "A package that changes from a version the registry no longer serves is compared with the schemas the API server serves.",
-			params: params{client: &test.MockClient{MockGet: getLiveNop(map[string]any{"a": str, "old": str})}},
+			params: params{client: &test.MockClient{MockGet: getLive(crd(crdName, map[string]any{"a": str, "old": str}))}},
 			args: args{
 				k:  nopKey,
 				to: contents(crd(crdName, map[string]any{"a": str})),
 			},
 			want: want{
 				sc:   []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaFieldRemoved, API: crdName, Version: "v1alpha1", Field: "spec.old"}},
+				runs: []string{"CustomResourceDefinition/" + crdName, "CustomResourceDefinition/" + crdName},
+			},
+		},
+		"StagesFromLiveSchema": {
+			reason: "Activation stages each schema from the one the API server serves, which may keep a version an earlier LockRevision didn't contract. Each stage keeps that version, so the API server accepts it. The change reported is from the package the change is from.",
+			params: params{client: &test.MockClient{MockGet: getLive(withKept(crd(crdName, map[string]any{"a": str})))}, stored: "v1alpha0"},
+			args: args{
+				k:    nopKey,
+				from: contents(crd(crdName, map[string]any{"a": str})),
+				to:   contents(crd(crdName, map[string]any{"a": str, "b": str})),
+			},
+			want: want{
+				sc:   []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaFieldAdded, API: crdName, Version: "v1alpha1", Field: "spec.b"}},
 				runs: []string{"CustomResourceDefinition/" + crdName, "CustomResourceDefinition/" + crdName},
 			},
 		},
@@ -247,6 +300,15 @@ func TestValidatorValidate(t *testing.T) {
 				runs: []string{"CompositeResourceDefinition/xwidgets.example.org", "CompositeResourceDefinition/xwidgets.example.org"},
 			},
 		},
+		"GeneratedCRDKeepsLiveVersions": {
+			reason: "The CRD an XRD generates is promoted from the live CRD, so it keeps a version an earlier LockRevision didn't contract, and the API server accepts it.",
+			params: params{client: &test.MockClient{MockGet: getXWidgetsKept, MockUpdate: keepsV1alpha0}},
+			args:   args{k: platformKey, to: contents(xrd())},
+			want: want{
+				sc:   []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaAPIAdded, API: "xwidgets.example.org"}},
+				runs: []string{"CompositeResourceDefinition/xwidgets.example.org", "CompositeResourceDefinition/xwidgets.example.org"},
+			},
+		},
 		"GeneratedCRDRejected": {
 			reason: "We should return an error if the API server would reject the CRD an XRD generates.",
 			params: params{client: &test.MockClient{MockGet: getXWidgets, MockUpdate: test.NewMockUpdateFn(errBoom)}},
@@ -274,7 +336,7 @@ func TestValidatorValidate(t *testing.T) {
 				c = &test.MockClient{MockGet: notFound}
 			}
 			c.MockScheme = func() *runtime.Scheme { return s }
-			d := &dryRunner{fail: tc.params.fail}
+			d := &dryRunner{fail: tc.params.fail, stored: tc.params.stored}
 			got, err := NewValidator(c, d, namespace).Validate(t.Context(), tc.args.k, tc.args.from, tc.args.to)
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nValidate(...): -want error, +got error:\n%s", tc.reason, diff)
