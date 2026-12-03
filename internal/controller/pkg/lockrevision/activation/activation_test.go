@@ -726,6 +726,35 @@ func TestActivation(t *testing.T) {
 				handingOver: 1,
 			},
 		},
+		"HandsOverFromRuntimeLeftRunning": {
+			reason: "A LockRevision that gave up rolling forward may leave an old runtime running instead of the revision it locks. The next LockRevision hands over from the runtime that's running, so it doesn't run beside the new one.",
+			args: args{
+				objects: []client.Object{
+					lockRevision("lock-2", 2, withPackages(providerA2), withActive(v1alpha1.Degraded()), withPhase(v1alpha1.PhaseDone), withProgress(t0), withFinalizers(fin)),
+					lockRevision("lock-3", 3, withPackages(providerA3), withBase("lock-2")),
+					pkgObject(providerA2),
+					revision(providerA1, v1.PackageRevisionActive, healthy(t0.Add(-time.Hour))),
+					revision(providerA2, v1.PackageRevisionInactive, stopped()),
+					revision(providerA3, v1.PackageRevisionInactive),
+					service("provider-a", providerA1.Revision),
+				},
+				packages: map[string]*content.Package{ref(providerA3): pkg()},
+				until:    2 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-2": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-3": {Active: "Committed", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{
+						"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionInactive, "provider-a-3": v1.PackageRevisionActive,
+					},
+					Selectors: map[string]string{"provider-a": "provider-a-3"},
+				},
+				handingOver: 1,
+			},
+		},
 		"WaitingForServiceAbortsAtDeadline": {
 			reason: "An activation that makes no progress for the deadline aborts, even once the new runtime is ready. Here the runtime controller never creates the provider's Service.",
 			args: args{

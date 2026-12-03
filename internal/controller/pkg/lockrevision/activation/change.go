@@ -89,11 +89,13 @@ func (c Change) Exists() bool {
 //
 // A package hands over from the revision of it that the active LockRevision
 // locks, or, if it replaces another package, from that package's revision. A
-// package whose revision there no longer exists, or that the active
-// LockRevision doesn't lock, hands over from any other active revision of the
-// package, for example one adoption couldn't lock. The runtime controller only
-// runs a revision whose digest a LockRevision or its package reference pins,
-// so activation can't run such a revision again unless one does.
+// package whose revision there no longer exists or isn't active, or that the
+// active LockRevision doesn't lock, hands over from any other active revision
+// of the package, if it has one. For example adoption may not have locked a
+// revision, or a LockRevision that gave up rolling forward may have left an
+// old revision running. The runtime controller only runs a revision whose
+// digest a LockRevision or its package reference pins, so activation can't run
+// such a revision again unless one does.
 func HandOffs(ctx context.Context, c client.Reader, lr *v1alpha1.LockRevision, all []v1alpha1.LockRevision) ([]v1alpha1.HandOff, bool, error) {
 	before := history.Packages(history.Active(all))
 	replaces := map[plan.Key]string{}
@@ -115,29 +117,46 @@ func HandOffs(ctx context.Context, c client.Reader, lr *v1alpha1.LockRevision, a
 			b, ok = before[plan.Key{Kind: k.Kind, Name: r}]
 		}
 
-		ho := v1alpha1.HandOff{Kind: p.Kind, Name: p.Name}
+		var locked *v1alpha1.LockedPackage
 		if ok {
-			_, err := GetRevision(ctx, c, k.Kind, b.Revision)
-			if err != nil && !kerrors.IsNotFound(err) {
-				return nil, false, err
-			}
-			if err == nil {
-				ho.From = &v1alpha1.HandOffRevision{Package: b.Name, Revision: b.Revision}
-			}
+			locked = &b
 		}
-		if ho.From == nil {
-			rev, err := Stray(ctx, c, p)
-			if err != nil {
-				return nil, false, err
-			}
-			if rev != nil {
-				ho.From = &v1alpha1.HandOffRevision{Package: p.Name, Revision: rev.GetName()}
-				restorable = restorable && history.Digest(all, rev) != ""
-			}
+		from, pinned, err := HandOffFrom(ctx, c, p, locked, all)
+		if err != nil {
+			return nil, false, err
 		}
-		out = append(out, ho)
+		restorable = restorable && pinned
+		out = append(out, v1alpha1.HandOff{Kind: p.Kind, Name: p.Name, From: from})
 	}
 	return out, restorable, nil
+}
+
+// HandOffFrom returns the revision a package hands over from, given the
+// package the active LockRevision locks that it hands over from, if any. It
+// also returns whether a LockRevision pins that revision's digest, so
+// activation could run it again. HandOffs says which revision that is.
+func HandOffFrom(ctx context.Context, c client.Reader, p v1alpha1.LockedPackage, locked *v1alpha1.LockedPackage, all []v1alpha1.LockRevision) (*v1alpha1.HandOffRevision, bool, error) {
+	var from *v1alpha1.HandOffRevision
+	if locked != nil {
+		rev, err := GetRevision(ctx, c, p.Kind, locked.Revision)
+		if err != nil && !kerrors.IsNotFound(err) {
+			return nil, false, err
+		}
+		if err == nil {
+			from = &v1alpha1.HandOffRevision{Package: locked.Name, Revision: locked.Revision}
+		}
+		if err == nil && rev.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
+			return from, true, nil
+		}
+	}
+	rev, err := Stray(ctx, c, p)
+	if err != nil {
+		return nil, false, err
+	}
+	if rev != nil {
+		return &v1alpha1.HandOffRevision{Package: p.Name, Revision: rev.GetName()}, history.Digest(all, rev) != "", nil
+	}
+	return from, true, nil
 }
 
 // Stray returns the first active revision of a package, by name, that the
