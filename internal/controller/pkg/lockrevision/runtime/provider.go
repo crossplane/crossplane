@@ -48,39 +48,24 @@ type ProviderReconcilerOption func(*ProviderReconciler)
 
 // WithProviderLogger specifies how the ProviderReconciler logs.
 func WithProviderLogger(l logging.Logger) ProviderReconcilerOption {
-	return func(r *ProviderReconciler) {
-		r.log = l
-	}
+	return func(r *ProviderReconciler) { r.log = l }
 }
 
 // WithProviderRecorder specifies how the ProviderReconciler records events.
 func WithProviderRecorder(er event.Recorder) ProviderReconcilerOption {
-	return func(r *ProviderReconciler) {
-		r.record = er
-	}
+	return func(r *ProviderReconciler) { r.record = er }
 }
 
 // WithProviderImageConfigStore specifies where the ProviderReconciler finds
 // ImageConfigs.
 func WithProviderImageConfigStore(cs xpkg.ConfigStore) ProviderReconcilerOption {
-	return func(r *ProviderReconciler) {
-		r.config = cs
-	}
+	return func(r *ProviderReconciler) { r.config = cs }
 }
 
 // WithProviderApplier specifies how the ProviderReconciler applies runtime
 // objects.
 func WithProviderApplier(a Applier) ProviderReconcilerOption {
-	return func(r *ProviderReconciler) {
-		r.apply = a
-	}
-}
-
-// WithProviderNamespace specifies the namespace runtimes run in.
-func WithProviderNamespace(n string) ProviderReconcilerOption {
-	return func(r *ProviderReconciler) {
-		r.namespace = n
-	}
+	return func(r *ProviderReconciler) { r.apply = a }
 }
 
 // A ProviderReconciler runs the parts of a provider's runtime that every
@@ -97,16 +82,16 @@ type ProviderReconciler struct {
 	record event.Recorder
 }
 
-// NewProviderReconciler returns a ProviderReconciler. By default it applies
-// nothing.
-func NewProviderReconciler(c client.Client, opts ...ProviderReconcilerOption) *ProviderReconciler {
+// NewProviderReconciler returns a ProviderReconciler of providers whose
+// runtimes run in the supplied namespace. By default it applies nothing.
+func NewProviderReconciler(c client.Client, namespace string, opts ...ProviderReconcilerOption) *ProviderReconciler {
 	r := &ProviderReconciler{
 		client: c,
 		// ImageConfigs are cluster scoped, so the store needs no
 		// namespace.
 		config:    xpkg.NewImageConfigStore(c, ""),
 		apply:     ApplyFn(func(context.Context, client.Object) error { return nil }),
-		namespace: "crossplane-system",
+		namespace: namespace,
 		log:       logging.NewNopLogger(),
 		record:    event.NewNopRecorder(),
 	}

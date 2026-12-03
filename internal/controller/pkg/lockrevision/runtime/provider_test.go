@@ -252,10 +252,9 @@ func TestProviderReconcile(t *testing.T) {
 			if config == nil {
 				config = noImageConfigs()
 			}
-			r := NewProviderReconciler(tc.params.cluster.client(&got),
+			r := NewProviderReconciler(tc.params.cluster.client(&got), namespace,
 				WithProviderImageConfigStore(config),
 				WithProviderApplier(tc.params.cluster.applier(&got)),
-				WithProviderNamespace(namespace),
 			)
 
 			result, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "provider-a"}})

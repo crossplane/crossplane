@@ -119,28 +119,25 @@ func WithApplier(a Applier) ReconcilerOption {
 	return func(r *Reconciler) { r.apply = a }
 }
 
-// WithNamespace specifies the namespace runtimes run in.
-func WithNamespace(n string) ReconcilerOption {
-	return func(r *Reconciler) { r.namespace = n }
-}
+// Options configure how a Reconciler runs runtimes.
+type Options struct {
+	// Namespace runtimes run in.
+	Namespace string
 
-// WithServiceAccount specifies Crossplane's ServiceAccount. Runtimes pull
-// images with its pull secrets.
-func WithServiceAccount(sa string) ReconcilerOption {
-	return func(r *Reconciler) { r.serviceAccount = sa }
+	// ServiceAccount is Crossplane's ServiceAccount. Runtimes pull images
+	// with its pull secrets.
+	ServiceAccount string
 }
 
 // A Reconciler runs or stops the runtimes of package revisions of one kind.
 type Reconciler struct {
-	client client.Client
-	newRev func() v1.PackageRevisionWithRuntime
+	client  client.Client
+	newRev  func() v1.PackageRevisionWithRuntime
+	options Options
 
 	pods   client.Reader
 	config xpkg.ConfigStore
 	apply  Applier
-
-	namespace      string
-	serviceAccount string
 
 	conditions conditions.Manager
 	log        logging.Logger
@@ -148,24 +145,23 @@ type Reconciler struct {
 }
 
 // NewReconciler returns a Reconciler of the kind of package revision newRev
-// returns. It lists runtimes' pods in its namespace through the supplied
-// reader, which shouldn't be a cache: that would watch every pod in the
-// cluster, which Crossplane may not be allowed to list. By default it applies
-// nothing.
-func NewReconciler(c client.Client, pods client.Reader, newRev func() v1.PackageRevisionWithRuntime, opts ...ReconcilerOption) *Reconciler {
+// returns, configured by the supplied Options, which have no defaults. It
+// lists runtimes' pods in their namespace through the supplied reader, which
+// shouldn't be a cache: that would watch every pod in the cluster, which
+// Crossplane may not be allowed to list. By default it applies nothing.
+func NewReconciler(c client.Client, pods client.Reader, newRev func() v1.PackageRevisionWithRuntime, o Options, opts ...ReconcilerOption) *Reconciler {
 	r := &Reconciler{
-		client: c,
-		newRev: newRev,
-		pods:   pods,
+		client:  c,
+		newRev:  newRev,
+		options: o,
+		pods:    pods,
 		// ImageConfigs are cluster scoped, so the store needs no
 		// namespace.
-		config:         xpkg.NewImageConfigStore(c, ""),
-		apply:          ApplyFn(func(context.Context, client.Object) error { return nil }),
-		namespace:      "crossplane-system",
-		serviceAccount: "crossplane",
-		conditions:     conditions.ObservedGenerationPropagationManager{},
-		log:            logging.NewNopLogger(),
-		record:         event.NewNopRecorder(),
+		config:     xpkg.NewImageConfigStore(c, ""),
+		apply:      ApplyFn(func(context.Context, client.Object) error { return nil }),
+		conditions: conditions.ObservedGenerationPropagationManager{},
+		log:        logging.NewNopLogger(),
+		record:     event.NewNopRecorder(),
 	}
 	for _, o := range opts {
 		o(r)
@@ -224,7 +220,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			rc = &v1beta1.DeploymentRuntimeConfig{}
 		}
 
-		stopped, err := Stop(ctx, r.client, r.pods, rev, rc, r.namespace)
+		stopped, err := Stop(ctx, r.client, r.pods, rev, rc, r.options.Namespace)
 		if err != nil {
 			return reconcile.Result{}, fail(reasonStop, errors.Wrap(err, "cannot stop runtime"))
 		}
@@ -277,7 +273,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// A runtime's ServiceAccount pulls images with Crossplane's pull
 	// secrets. Its Deployment pulls them with the one an ImageConfig sets.
 	core := &corev1.ServiceAccount{}
-	if err := r.client.Get(ctx, types.NamespacedName{Namespace: r.namespace, Name: r.serviceAccount}, core); err != nil {
+	if err := r.client.Get(ctx, types.NamespacedName{Namespace: r.options.Namespace, Name: r.options.ServiceAccount}, core); err != nil {
 		return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot get Crossplane's ServiceAccount"))
 	}
 	pullSecrets, err := ImageConfigPullSecrets(ctx, r.client, rev)
@@ -285,7 +281,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot get the pull secret ImageConfig sets"))
 	}
 
-	sa := deployment.ServiceAccount(rev, rc, r.namespace, core.ImagePullSecrets)
+	sa := deployment.ServiceAccount(rev, rc, r.options.Namespace, core.ImagePullSecrets)
 	var d *appsv1.Deployment
 	awaiting := false
 	switch rev := rev.(type) {
@@ -295,22 +291,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		if awaiting, err = AwaitingActivation(ctx, r.client, rev); err != nil {
 			return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot determine whether runtime awaits activation"))
 		}
-		d = deployment.ProviderDeployment(rev, rc, r.namespace, sa.Name, img, pullSecrets, awaiting)
+		d = deployment.ProviderDeployment(rev, rc, r.options.Namespace, sa.Name, img, pullSecrets, awaiting)
 	case *v1.FunctionRevision:
 		// Each function revision has its own Service and TLS server
 		// certificate. A provider's belong to the provider.
-		svc := deployment.FunctionService(rev, rc, r.namespace)
+		svc := deployment.FunctionService(rev, rc, r.options.Namespace)
 		if err := r.apply.Apply(ctx, svc); err != nil {
 			return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot apply function Service"))
 		}
 		owner := []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(rev, rev.GetObjectKind().GroupVersionKind()))}
-		if err := initializer.NewTLSCertificateGenerator(r.namespace, initializer.RootCACertSecretName,
-			initializer.TLSCertificateGeneratorWithServerSecretName(deployment.TLSServerSecret(rev, r.namespace).GetName(), initializer.DNSNamesForService(svc.Name, svc.Namespace)),
+		if err := initializer.NewTLSCertificateGenerator(r.options.Namespace, initializer.RootCACertSecretName,
+			initializer.TLSCertificateGeneratorWithServerSecretName(deployment.TLSServerSecret(rev, r.options.Namespace).GetName(), initializer.DNSNamesForService(svc.Name, svc.Namespace)),
 			initializer.TLSCertificateGeneratorWithOwner(owner)).Run(ctx, r.client); err != nil {
 			return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot generate function TLS certificates"))
 		}
 		rev.Status.Endpoint = fmt.Sprintf(deployment.ServiceEndpointFmt, svc.Name, svc.Namespace, deployment.GRPCPort)
-		d = deployment.FunctionDeployment(rev, rc, r.namespace, sa.Name, img, pullSecrets)
+		d = deployment.FunctionDeployment(rev, rc, r.options.Namespace, sa.Name, img, pullSecrets)
 	}
 
 	// A DeploymentRuntimeConfig can name a ServiceAccount a user manages

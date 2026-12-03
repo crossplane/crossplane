@@ -72,11 +72,9 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 
 	for _, k := range kinds {
 		name := "lockrevision/runtime/" + k.name
-		r := NewReconciler(c, mgr.GetAPIReader(), k.newRev,
+		r := NewReconciler(c, mgr.GetAPIReader(), k.newRev, Options{Namespace: o.Namespace, ServiceAccount: o.ServiceAccount},
 			WithImageConfigStore(cs),
 			WithApplier(a),
-			WithNamespace(o.Namespace),
-			WithServiceAccount(o.ServiceAccount),
 			WithLogger(o.Logger.WithValues("controller", name)),
 			WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)))
 		revisions := func(ctx context.Context) ([]ConfigUser, error) {
@@ -125,10 +123,9 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		return nil
 	}
 	name := "lockrevision/runtime/provider"
-	r := NewProviderReconciler(c,
+	r := NewProviderReconciler(c, o.Namespace,
 		WithProviderImageConfigStore(cs),
 		WithProviderApplier(a),
-		WithProviderNamespace(o.Namespace),
 		WithProviderLogger(o.Logger.WithValues("controller", name)),
 		WithProviderRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)))
 	providerList := func(ctx context.Context) ([]ConfigUser, error) {

@@ -1574,11 +1574,9 @@ func TestReconcile(t *testing.T) {
 			if config == nil {
 				config = noImageConfigs()
 			}
-			r := NewReconciler(c, c, tc.params.newRev,
+			r := NewReconciler(c, c, tc.params.newRev, Options{Namespace: namespace, ServiceAccount: coreSA},
 				WithImageConfigStore(config),
 				WithApplier(tc.params.cluster.applier(&got)),
-				WithNamespace(namespace),
-				WithServiceAccount(coreSA),
 			)
 
 			result, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "rev-1"}})
