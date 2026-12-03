@@ -186,13 +186,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	status := r.conditions.For(rev)
 	spec := rev.GetPackageRevisionSpec()
 
+	// fail reports a step that failed: the revision is unhealthy, with a
+	// Warning event. We return the error so we retry with backoff.
+	fail := func(reason event.Reason, err error) error {
+		status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
+		r.record.Event(rev, event.Warning(reason, err))
+		_ = ApplyStatus(ctx, r.client, rev)
+		return err
+	}
+
 	lrs := &v1alpha1.LockRevisionList{}
 	if err := r.client.List(ctx, lrs); err != nil {
-		err = errors.Wrap(err, "cannot list LockRevisions")
-		status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning(reasonResolve, err))
-		_ = ApplyStatus(ctx, r.client, rev)
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(reasonResolve, errors.Wrap(err, "cannot list LockRevisions"))
 	}
 
 	// We never fetch a tag, which could move. A revision installs the
@@ -207,19 +212,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	source, version, err := plan.ParseRef(spec.Package)
 	if err != nil {
-		status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning(reasonResolve, err))
-		_ = ApplyStatus(ctx, r.client, rev)
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(reasonResolve, err)
 	}
 
 	pkg, err := r.fetcher.Fetch(ctx, plan.Ref(source, digest), v1.RefNames(spec.PackagePullSecrets)...)
 	if err != nil {
-		err = errors.Wrapf(err, "cannot fetch %s", plan.Ref(source, digest))
-		status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning(reasonFetch, err))
-		_ = ApplyStatus(ctx, r.client, rev)
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(reasonFetch, errors.Wrapf(err, "cannot fetch %s", plan.Ref(source, digest)))
 	}
 
 	// Propagate the package's labels and annotations to its revision. Some,
@@ -253,11 +251,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if _, ok := rev.(v1.PackageRevisionWithRuntime); ok {
 		ic, rt, err := r.config.RuntimeConfigFor(ctx, resolved)
 		if err != nil {
-			err = errors.Wrapf(err, "cannot look up the runtime ImageConfig for %s", resolved)
-			status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
-			r.record.Event(rev, event.Warning(reasonResolve, err))
-			_ = ApplyStatus(ctx, r.client, rev)
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(reasonResolve, errors.Wrapf(err, "cannot look up the runtime ImageConfig for %s", resolved))
 		}
 		if rt != nil && rt.ConfigReference != nil {
 			runtimeConfig = ic
@@ -269,11 +263,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		if cs := pkg.Meta.GetCrossplaneConstraints(); cs != nil {
 			ok, err := r.versioner.InConstraints(cs.Version)
 			if err != nil {
-				err = errors.Wrapf(err, "cannot check the package's Crossplane version constraint %s", cs.Version)
-				status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
-				r.record.Event(rev, event.Warning(reasonHealth, err))
-				_ = ApplyStatus(ctx, r.client, rev)
-				return reconcile.Result{}, err
+				return reconcile.Result{}, fail(reasonHealth, errors.Wrapf(err, "cannot check the package's Crossplane version constraint %s", cs.Version))
 			}
 			if !ok {
 				status.MarkConditions(v1.RevisionUnhealthy().WithMessage(fmt.Sprintf("Crossplane %s doesn't satisfy the package's constraint %s", r.versioner.GetVersionString(), cs.Version)))
@@ -287,11 +277,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if spec.DesiredState == v1.PackageRevisionActive {
 		missing, err := Missing(ctx, r.client, pkg)
 		if err != nil {
-			err = errors.Wrap(err, "cannot check the objects the package installs")
-			status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
-			r.record.Event(rev, event.Warning(reasonHealth, err))
-			_ = ApplyStatus(ctx, r.client, rev)
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(reasonHealth, errors.Wrap(err, "cannot check the objects the package installs"))
 		}
 		if len(missing) > 0 {
 			log.Debug("Waiting for the objects the package installs", "missing", missing)
