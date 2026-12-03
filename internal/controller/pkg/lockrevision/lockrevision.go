@@ -42,6 +42,7 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/deletion"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/manager"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/revision"
@@ -118,14 +119,26 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 	return nil
 }
 
-// RemoveFinalizers removes the LockRevision package manager's finalizers from
-// every provider, configuration, and LockRevision. Crossplane calls it when it
-// starts without LockRevisions. Nothing else would remove them, and nobody
-// could delete an object that has one. It tries every object, and returns the
-// errors it hit.
+// Relinquish hands a control plane back to the package manager that runs
+// without LockRevisions. Crossplane calls it when it starts without them.
+//
+// It ends what the LockRevision package manager was doing, because the other
+// package manager will change the packages it was doing it to. It deletes each
+// LockRevision that hasn't started, or that's activating, aborting, or rolling
+// forward. Adoption locks whatever the other package manager runs when
+// LockRevisions turn on again, but it adopts nothing while a LockRevision is
+// activating or about to. A LockRevision that's contracting schemas stops, and
+// keeps the fields and versions it hasn't removed yet, which a package the
+// other package manager installs may use.
+//
+// It also removes the LockRevision package manager's finalizers from every
+// provider, configuration, and LockRevision. Nothing else would remove them,
+// and nobody could delete an object that has one.
+//
+// It tries every object, and returns the errors it hit.
 //
 // TODO(negz): Delete with the old package manager.
-func RemoveFinalizers(ctx context.Context, c client.Client) error {
+func Relinquish(ctx context.Context, c client.Client) error {
 	var errs []error
 	remove := func(o client.Object, finalizer, desc string) {
 		if !meta.FinalizerExists(o, finalizer) {
@@ -158,7 +171,29 @@ func RemoveFinalizers(ctx context.Context, c client.Client) error {
 		return errors.Join(append(errs, errors.Wrap(err, "cannot list LockRevisions"))...)
 	}
 	for i := range l.Items {
-		remove(&l.Items[i], v1alpha1.FinalizerActivation, "LockRevision "+l.Items[i].GetName())
+		lr := &l.Items[i]
+		if lr.Status.Phase == v1alpha1.PhaseContract {
+			err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				if err := c.Get(ctx, types.NamespacedName{Name: lr.GetName()}, lr); err != nil {
+					return err
+				}
+				lr.Status.Phase = v1alpha1.PhaseDone
+				lr.Status.Migration = nil
+				lr.SetConditions(lr.GetCondition(v1alpha1.TypeActive).WithMessage("Gave up contracting schemas because LockRevisions were turned off"))
+				return c.Status().Update(ctx, lr)
+			})
+			if resource.IgnoreNotFound(err) != nil {
+				errs = append(errs, errors.Wrapf(err, "cannot stop LockRevision %s contracting schemas", lr.GetName()))
+			}
+		}
+		end := !history.IsStarted(lr) || history.IsActivating(lr)
+		remove(lr, v1alpha1.FinalizerActivation, "LockRevision "+lr.GetName())
+		if !end {
+			continue
+		}
+		if err := c.Delete(ctx, lr); resource.IgnoreNotFound(err) != nil {
+			errs = append(errs, errors.Wrapf(err, "cannot delete LockRevision %s", lr.GetName()))
+		}
 	}
 	return errors.Join(errs...)
 }

@@ -809,7 +809,12 @@ Turning the flag off returns control to the existing controllers, which find the
 Lock they expect. Their revision names differ, so they replace each revision
 with one that runs the same package, and each runtime restarts once. Crossplane
 removes the deletion finalizer from every package, and the activation finalizer
-from every LockRevision, when it starts with the flag off.
+from every LockRevision, when it starts with the flag off. It also deletes each
+LockRevision that's activating or hasn't started, and stops contracting
+schemas, because the existing controllers will change the packages those
+LockRevisions were planned against. Turning the flag on again adopts what they
+ran. A user who approved a LockRevision that hadn't started approves its
+replacement again.
 
 ## Future Improvements
 

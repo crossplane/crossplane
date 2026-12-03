@@ -2666,6 +2666,100 @@ lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [crossplane-contrib-provider-nop@v0.2.1, depends-on-provider-nop@v0.2.1, function-dummy@v0.4.1]}
 `),
 	},
+	"TurnLockRevisionsOffMidActivation": {
+		Reason:         "Turning LockRevisions off while a LockRevision hands a provider over, then on again, adopts what the package manager that ran in between runs, and runs one copy of the provider.",
+		Classification: Keep,
+		Evidence:       "Migration: turning the flag off returns control cleanly. Each time Crossplane starts with the flag on, the package manager locks any revision the existing controllers activated while the flag was off. Activating a Lock Revision: a provider's old runtime stops before its new one starts.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
+		},
+		// Long enough that the upgrade is still handing over when
+		// LockRevisions turn off.
+		ReadyFor: 90 * time.Second,
+		Steps: []Step{
+			Switch{To: CurrentPackageManager},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+`),
+			Settle{},
+			Switch{To: LockRevisionsPackageManager},
+			Settle{},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+`),
+			AwaitHealthyRuntime{Package: "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0"},
+			Switch{To: CurrentPackageManager},
+			Settle{},
+			Switch{To: LockRevisionsPackageManager},
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-nop@v0.4.0#2"}, Within: 5 * time.Minute},
+			Settle{},
+		},
+		// The package manager that ran in between replaced the revision
+		// the LockRevision was handing over to with one of its own. The
+		// LockRevision that was activating ended when LockRevisions turned
+		// off, so adoption locks the revision that runs.
+		Want: MustParseState(`
+lock:
+- name: provider-nop@v0.4.0#2
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
+  version: v0.4.0
+lockConditions:
+- {type: Resolved, status: "True", reason: DependencyResolutionSucceeded}
+packages:
+- kind: Provider
+  name: provider-nop
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  currentRevision: provider-nop@v0.4.0#2
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+revisions:
+- kind: ProviderRevision
+  name: provider-nop@v0.3.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0#2
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0#2}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.4.0#2}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.4.0#2}
+deployments:
+- name: provider-nop@v0.4.0#2
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0@sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.4.0#2
+services:
+- {name: provider-nop, selects: provider-nop@v0.4.0#2, controller: Provider/provider-nop}
+secrets:
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+lockRevisions:
+- {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.4.0#2]}
+`),
+	},
 	"InstallConfigurationWithDependency": {
 		Reason:         "Installing a configuration installs the provider it depends on, under a name derived from the provider's repository.",
 		Classification: Keep,
