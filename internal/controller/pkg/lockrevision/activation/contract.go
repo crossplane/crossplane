@@ -43,18 +43,12 @@ const migratePageSize = 500
 // Contracts returns true if contracting any changed package's schemas would
 // remove fields or versions from the live ones.
 func Contracts(ctx context.Context, c client.Client, cs []Change, pkgs map[plan.Key]*content.Package) (bool, error) {
-	for _, ch := range cs {
-		for _, o := range pkgs[ch.Key()].Objects {
-			if !content.IsSchema(o.GroupVersionKind().GroupKind()) {
-				continue
-			}
-			live, err := apply.Live(ctx, c, o)
-			if err != nil {
-				return false, err
-			}
-			if schema.Contracts(live, o) {
-				return true, nil
-			}
+	for s, err := range Schemas(ctx, c, cs, pkgs) {
+		if err != nil {
+			return false, err
+		}
+		if schema.Contracts(s.Live, s.New) {
+			return true, nil
 		}
 	}
 	return false, nil

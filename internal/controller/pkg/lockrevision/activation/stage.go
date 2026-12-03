@@ -18,6 +18,7 @@ package activation
 
 import (
 	"context"
+	"iter"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -59,6 +60,38 @@ func ExpandOwner(c Change) client.Object {
 // package itself.
 func PromoteOwner(c Change) client.Object { return c.Package }
 
+// A Schema is a CRD, MRD, or XRD a changed package installs.
+type Schema struct {
+	// Change whose package installs the schema.
+	Change Change
+
+	// New schema, as the package installs it.
+	New *unstructured.Unstructured
+
+	// Live schema the API server serves, or nil if the API doesn't exist
+	// yet.
+	Live *unstructured.Unstructured
+}
+
+// Schemas yields each CRD, MRD, and XRD each changed package installs, with
+// the live schema it changes. It stops after the first error reading a live
+// schema.
+func Schemas(ctx context.Context, c client.Client, cs []Change, pkgs map[plan.Key]*content.Package) iter.Seq2[Schema, error] {
+	return func(yield func(Schema, error) bool) {
+		for _, ch := range cs {
+			for _, o := range pkgs[ch.Key()].Objects {
+				if !content.IsSchema(o.GroupVersionKind().GroupKind()) {
+					continue
+				}
+				live, err := apply.Live(ctx, c, o)
+				if !yield(Schema{Change: ch, New: o, Live: live}, err) || err != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
 // Stage applies a stage of the schemas each changed package installs,
 // controlled by its new revision, and returns what the API server doesn't
 // serve yet.
@@ -76,31 +109,25 @@ func PromoteOwner(c Change) client.Object { return c.Package }
 // schema drops.
 func Stage(ctx context.Context, c client.Client, a Applier, cs []Change, pkgs map[plan.Key]*content.Package, stage StageFn, owner OwnerFn, additive bool) ([]string, error) {
 	var waiting []string
-	for _, ch := range cs {
-		for _, o := range pkgs[ch.Key()].Objects {
-			if !content.IsSchema(o.GroupVersionKind().GroupKind()) {
-				continue
-			}
-			live, err := apply.Live(ctx, c, o)
-			if err != nil {
+	for s, err := range Schemas(ctx, c, cs, pkgs) {
+		if err != nil {
+			return nil, err
+		}
+		d, err := a.Desired(ctx, stage(s.Live, s.New), s.Change.Revision, owner(s.Change))
+		if err != nil {
+			return nil, err
+		}
+		if !additive || s.Live == nil || !apply.Contains(s.Live.Object, d.Object) {
+			if err := a.Apply(ctx, d); err != nil {
 				return nil, err
 			}
-			d, err := a.Desired(ctx, stage(live, o), ch.Revision, owner(ch))
-			if err != nil {
-				return nil, err
-			}
-			if !additive || live == nil || !apply.Contains(live.Object, d.Object) {
-				if err := a.Apply(ctx, d); err != nil {
-					return nil, err
-				}
-			}
-			ok, msg, err := a.Ready(ctx, d)
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				waiting = append(waiting, msg)
-			}
+		}
+		ok, msg, err := a.Ready(ctx, d)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			waiting = append(waiting, msg)
 		}
 	}
 	return waiting, nil
@@ -109,18 +136,12 @@ func Stage(ctx context.Context, c client.Client, a Applier, cs []Change, pkgs ma
 // AddsFields returns true if expanding any changed package's schemas adds
 // fields to the live ones. A new API adds no fields an old runtime could drop.
 func AddsFields(ctx context.Context, c client.Client, cs []Change, pkgs map[plan.Key]*content.Package) (bool, error) {
-	for _, ch := range cs {
-		for _, o := range pkgs[ch.Key()].Objects {
-			if !content.IsSchema(o.GroupVersionKind().GroupKind()) {
-				continue
-			}
-			live, err := apply.Live(ctx, c, o)
-			if err != nil {
-				return false, err
-			}
-			if schema.AddsFields(live, o) {
-				return true, nil
-			}
+	for s, err := range Schemas(ctx, c, cs, pkgs) {
+		if err != nil {
+			return false, err
+		}
+		if schema.AddsFields(s.Live, s.New) {
+			return true, nil
 		}
 	}
 	return false, nil
