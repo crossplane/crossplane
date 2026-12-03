@@ -135,13 +135,21 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 		return reconcile.Result{}, nil
 	}
 
+	// fail reports a step that failed with a Warning event, and returns the
+	// error so we retry with backoff. A conflict means we read a stale
+	// object, so we retry without reporting it.
+	fail := func(err error) error {
+		if !kerrors.IsConflict(err) {
+			r.record.Event(p, event.Warning(reasonRunShared, err))
+		}
+		return err
+	}
+
 	// A provider that has never been planned, for example because planning
 	// held it back, runs nothing.
 	revs := &v1.ProviderRevisionList{}
 	if err := r.client.List(ctx, revs, client.MatchingLabels{v1.LabelParentPackage: p.GetName()}); err != nil {
-		err = errors.Wrap(err, "cannot list ProviderRevisions")
-		r.record.Event(p, event.Warning(reasonRunShared, err))
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(errors.Wrap(err, "cannot list ProviderRevisions"))
 	}
 	if len(revs.Items) == 0 {
 		return reconcile.Result{}, nil
@@ -152,18 +160,11 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 	// the revision that serves, with its own field manager.
 	rc, err := DeploymentRuntimeConfig(ctx, r.client, r.config, p.Spec.RuntimeConfigReference, p.Status.ResolvedPackage)
 	if err != nil {
-		err = errors.Wrap(err, "cannot get runtime config")
-		r.record.Event(p, event.Warning(reasonRunShared, err))
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(errors.Wrap(err, "cannot get runtime config"))
 	}
 	svc := deployment.ProviderPackageService(p, rc, r.namespace)
 	if err := r.apply.Apply(ctx, svc); err != nil {
-		if kerrors.IsConflict(err) {
-			return reconcile.Result{}, err
-		}
-		err = errors.Wrap(err, "cannot apply provider Service")
-		r.record.Event(p, event.Warning(reasonRunShared, err))
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(errors.Wrap(err, "cannot apply provider Service"))
 	}
 
 	owner := []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(p, v1.ProviderGroupVersionKind))}
@@ -173,12 +174,7 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 		initializer.TLSCertificateGeneratorWithOwner(owner),
 		initializer.TLSCertificateGeneratorWithServerSecretName(*server, initializer.DNSNamesForService(svc.GetName(), svc.GetNamespace())),
 		initializer.TLSCertificateGeneratorWithClientSecretName(*clientSecret, []string{p.GetName()})).Run(ctx, r.client); err != nil {
-		if kerrors.IsConflict(err) {
-			return reconcile.Result{}, err
-		}
-		err = errors.Wrap(err, "cannot generate TLS certificates")
-		r.record.Event(p, event.Warning(reasonRunShared, err))
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(errors.Wrap(err, "cannot generate TLS certificates"))
 	}
 
 	// Secrets an older package manager created belong to a revision. We
@@ -186,21 +182,14 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 	for _, n := range []string{*server, *clientSecret} {
 		s := &corev1.Secret{}
 		if err := r.client.Get(ctx, types.NamespacedName{Namespace: r.namespace, Name: n}, s); err != nil {
-			err = errors.Wrapf(err, "cannot get Secret %s", n)
-			r.record.Event(p, event.Warning(reasonRunShared, err))
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(errors.Wrapf(err, "cannot get Secret %s", n))
 		}
 		if metav1.IsControlledBy(s, p) {
 			continue
 		}
 		s.SetOwnerReferences(owner)
 		if err := r.client.Update(ctx, s); err != nil {
-			if kerrors.IsConflict(err) {
-				return reconcile.Result{}, err
-			}
-			err = errors.Wrapf(err, "cannot make the Provider control Secret %s", n)
-			r.record.Event(p, event.Warning(reasonRunShared, err))
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(errors.Wrapf(err, "cannot make the Provider control Secret %s", n))
 		}
 	}
 	return reconcile.Result{}, nil

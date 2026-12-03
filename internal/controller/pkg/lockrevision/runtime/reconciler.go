@@ -185,8 +185,7 @@ func NewReconciler(c client.Client, pods client.Reader, newRev func() v1.Package
 	return r
 }
 
-// Reconcile a package revision's runtime. A write that conflicts means we read
-// a stale object, so we try again rather than report the runtime unhealthy.
+// Reconcile a package revision's runtime.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) { //nolint:gocognit // Reconcilers are complex.
 	log := r.log.WithValues("request", req)
 	log.Debug("Reconciling")
@@ -209,6 +208,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	status := r.conditions.For(rev)
 	NameSecrets(rev)
 
+	// fail reports a step that failed: the runtime is unhealthy, with a
+	// Warning event. We return the error so we retry with backoff. A
+	// conflict means we read a stale object, so we retry without reporting
+	// it.
+	fail := func(reason event.Reason, err error) error {
+		if kerrors.IsConflict(err) {
+			return err
+		}
+		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
+		r.record.Event(rev, event.Warning(reason, err))
+		_ = ApplyStatus(ctx, r.client, rev)
+		return err
+	}
+
 	// A runtime config decides the names of a runtime's objects, so we need
 	// it to stop a runtime too.
 	rc, err := DeploymentRuntimeConfig(ctx, r.client, r.config, rev.GetPackageRevisionRuntimeSpec().RuntimeConfigReference, rev.GetPackageRevisionStatus().ResolvedPackage)
@@ -225,14 +238,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		stopped, err := Stop(ctx, r.client, r.pods, rev, rc, r.namespace)
 		if err != nil {
-			if kerrors.IsConflict(err) {
-				return reconcile.Result{}, err
-			}
-			err = errors.Wrap(err, "cannot stop runtime")
-			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
-			r.record.Event(rev, event.Warning(reasonStop, err))
-			_ = ApplyStatus(ctx, r.client, rev)
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(reasonStop, errors.Wrap(err, "cannot stop runtime"))
 		}
 		if !stopped {
 			// Deleting a runtime's Deployment doesn't delete its pods
@@ -249,11 +255,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	if err != nil {
-		err = errors.Wrap(err, "cannot get runtime config")
-		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = ApplyStatus(ctx, r.client, rev)
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot get runtime config"))
 	}
 
 	// The revision controller records where the package comes from after
@@ -266,11 +268,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	lrs := &v1alpha1.LockRevisionList{}
 	if err := r.client.List(ctx, lrs); err != nil {
-		err = errors.Wrap(err, "cannot list LockRevisions")
-		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = ApplyStatus(ctx, r.client, rev)
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot list LockRevisions"))
 	}
 
 	// We never run a tag, which could move. We leave any runtime another
@@ -285,30 +283,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	img, err := Image(rev, digest)
 	if err != nil {
-		err = errors.Wrap(err, "cannot determine runtime image")
-		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = ApplyStatus(ctx, r.client, rev)
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot determine runtime image"))
 	}
 
 	// A runtime's ServiceAccount pulls images with Crossplane's pull
 	// secrets. Its Deployment pulls them with the one an ImageConfig sets.
 	core := &corev1.ServiceAccount{}
 	if err := r.client.Get(ctx, types.NamespacedName{Namespace: r.namespace, Name: r.serviceAccount}, core); err != nil {
-		err = errors.Wrap(err, "cannot get Crossplane's ServiceAccount")
-		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = ApplyStatus(ctx, r.client, rev)
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot get Crossplane's ServiceAccount"))
 	}
 	pullSecrets, err := ImageConfigPullSecrets(ctx, r.client, rev)
 	if err != nil {
-		err = errors.Wrap(err, "cannot get the pull secret ImageConfig sets")
-		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = ApplyStatus(ctx, r.client, rev)
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot get the pull secret ImageConfig sets"))
 	}
 
 	sa := deployment.ServiceAccount(rev, rc, r.namespace, core.ImagePullSecrets)
@@ -319,11 +305,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// A provider that can start safely runs nothing until one of its
 		// MRDs is active.
 		if awaiting, err = AwaitingActivation(ctx, r.client, rev); err != nil {
-			err = errors.Wrap(err, "cannot determine whether runtime awaits activation")
-			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
-			r.record.Event(rev, event.Warning(reasonRun, err))
-			_ = ApplyStatus(ctx, r.client, rev)
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot determine whether runtime awaits activation"))
 		}
 		d = deployment.ProviderDeployment(rev, rc, r.namespace, sa.Name, img, pullSecrets, awaiting)
 	case *v1.FunctionRevision:
@@ -331,27 +313,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// certificate. A provider's belong to the provider.
 		svc := deployment.FunctionService(rev, rc, r.namespace)
 		if err := r.apply.Apply(ctx, svc); err != nil {
-			if kerrors.IsConflict(err) {
-				return reconcile.Result{}, err
-			}
-			err = errors.Wrap(err, "cannot apply function Service")
-			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
-			r.record.Event(rev, event.Warning(reasonRun, err))
-			_ = ApplyStatus(ctx, r.client, rev)
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot apply function Service"))
 		}
 		owner := []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(rev, rev.GetObjectKind().GroupVersionKind()))}
 		if err := initializer.NewTLSCertificateGenerator(r.namespace, initializer.RootCACertSecretName,
 			initializer.TLSCertificateGeneratorWithServerSecretName(deployment.TLSServerSecret(rev, r.namespace).GetName(), initializer.DNSNamesForService(svc.Name, svc.Namespace)),
 			initializer.TLSCertificateGeneratorWithOwner(owner)).Run(ctx, r.client); err != nil {
-			if kerrors.IsConflict(err) {
-				return reconcile.Result{}, err
-			}
-			err = errors.Wrap(err, "cannot generate function TLS certificates")
-			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
-			r.record.Event(rev, event.Warning(reasonRun, err))
-			_ = ApplyStatus(ctx, r.client, rev)
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot generate function TLS certificates"))
 		}
 		rev.Status.Endpoint = fmt.Sprintf(deployment.ServiceEndpointFmt, svc.Name, svc.Namespace, deployment.GRPCPort)
 		d = deployment.FunctionDeployment(rev, rc, r.namespace, sa.Name, img, pullSecrets)
@@ -361,26 +329,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// instead.
 	if sa.Name == d.Spec.Template.Spec.ServiceAccountName {
 		if err := ApplyServiceAccount(ctx, r.client, rev, sa); err != nil {
-			if kerrors.IsConflict(err) {
-				return reconcile.Result{}, err
-			}
-			err = errors.Wrap(err, "cannot apply runtime ServiceAccount")
-			status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
-			r.record.Event(rev, event.Warning(reasonRun, err))
-			_ = ApplyStatus(ctx, r.client, rev)
-			return reconcile.Result{}, err
+			return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot apply runtime ServiceAccount"))
 		}
 	}
 
 	if err := r.apply.Apply(ctx, d); err != nil {
-		if kerrors.IsConflict(err) {
-			return reconcile.Result{}, err
-		}
-		err = errors.Wrap(err, "cannot apply runtime Deployment")
-		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = ApplyStatus(ctx, r.client, rev)
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot apply runtime Deployment"))
 	}
 
 	available, msg := Available(d)
@@ -398,11 +352,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// available until then. It's on standby once its pods have started.
 	standby, err := Standby(ctx, r.pods, rev, d)
 	if err != nil {
-		err = errors.Wrap(err, "cannot determine whether runtime is on standby")
-		status.MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
-		r.record.Event(rev, event.Warning(reasonRun, err))
-		_ = ApplyStatus(ctx, r.client, rev)
-		return reconcile.Result{}, err
+		return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot determine whether runtime is on standby"))
 	}
 	if standby {
 		status.MarkConditions(v1.RuntimeStandby().WithMessage("The runtime has started, and waits to take over"))
