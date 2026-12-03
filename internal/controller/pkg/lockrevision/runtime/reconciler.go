@@ -36,7 +36,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -298,18 +297,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, fail(reasonRun, errors.Wrap(err, "cannot determine whether runtime awaits activation"))
 		}
 		d = deployment.ProviderDeployment(rev, rc, r.options.Namespace, sa.Name, img, pullSecrets, awaiting)
-
-		// Two pods of a provider would both reconcile its managed
-		// resources, unless it uses leader election. So unless its
-		// runtime config says how, a rollout of its Deployment, like
-		// the restart adopting it causes, stops an old pod before it
-		// starts a new one, and never runs more pods than replicas.
-		if d.Spec.Strategy.Type == "" && d.Spec.Strategy.RollingUpdate == nil {
-			d.Spec.Strategy = appsv1.DeploymentStrategy{
-				Type:          appsv1.RollingUpdateDeploymentStrategyType,
-				RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: new(intstr.FromInt32(0)), MaxUnavailable: new(intstr.FromInt32(1))},
-			}
-		}
 	case *v1.FunctionRevision:
 		// Each function revision has its own Service and TLS server
 		// certificate. A provider's belong to the provider.

@@ -484,10 +484,7 @@ Each runtime Deployment runs the digest the LockRevision pins, at the location
 an ImageConfig rewrites it to, so a pod that restarts after a tag moves runs the
 same package. The revision and runtime controllers read that digest from the
 LockRevisions that lock a revision, whose packages can't change, so updating a
-locked revision can't change what it runs. Unless its runtime configuration
-says how, a provider's Deployment stops an old pod before it starts a new one
-when it rolls out, for example when adoption pins its digest, so it never runs
-more pods than its replicas. A revision no LockRevision locks
+locked revision can't change what it runs. A revision no LockRevision locks
 runs only if its package reference pins a digest. A provider's Service and TLS
 Secrets belong to the Provider rather than a revision, and the controller points
 the Services the Provider controls at the revision that serves. Its webhook
