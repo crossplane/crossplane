@@ -473,11 +473,12 @@ version an earlier LockRevision kept, until it migrates the objects stored at
 it, and it never needs the old package, which the registry may no longer serve.
 
 A package that replaces another hands over from the replaced package's revision,
-as an upgrade does. So does a package whose running revision no LockRevision
-locks, for example because adoption couldn't fetch it. When activation starts,
-the controller records in the LockRevision's `status.handOffs` the revision each
-package it changes hands over from, so it never needs the LockRevision that was
-active before.
+as an upgrade does. When the revision the active LockRevision locks isn't the
+one that runs, such as when adoption couldn't fetch it or a LockRevision that
+rolled forward couldn't start it, the package hands over from the one that
+runs. When activation starts, the controller records in the LockRevision's
+`status.handOffs` the revision each package it changes hands over from, so it
+never needs the LockRevision that was active before.
 
 Each runtime Deployment runs the digest the LockRevision pins, at the location
 an ImageConfig rewrites it to, so a pod that restarts after a tag moves runs the
@@ -570,13 +571,13 @@ ready or packages to report `Healthy`. It still stops each old runtime before
 it starts the new one. It records anything else it can't finish within the
 deadline in `status.failures`, and skips it. When handing over stalls for the
 deadline, it hands every runtime left over at once, whatever the concurrency
-limit, and committing finishes any handoff an error interrupted. A runtime it
-can't start keeps its old one, as does a package whose new revision someone
-deletes. It becomes active with the reason `Degraded`, and later changes build
-on it. A `Degraded` LockRevision doesn't contract its schemas, because its
-runtimes may not convert what's stored. Planning and activating the next
-LockRevision that changes those packages stage their schemas from the live
-ones, so it contracts what the `Degraded` one kept.
+limit. Committing finishes any handoff an error interrupted. If it can't
+start a new runtime it starts the old one again, as it does for a package whose
+new revision someone deletes. It becomes active with the reason `Degraded`, and
+later changes build on it. A `Degraded` LockRevision doesn't contract its
+schemas, because its runtimes may not convert what's stored. Planning and
+activating the next LockRevision that changes those packages stage their
+schemas from the live ones, so it contracts what the `Degraded` one kept.
 
 Stop-then-start has two exceptions. An external controller that runs package
 runtimes, under `--package-runtime=External`, doesn't say when an old runtime
