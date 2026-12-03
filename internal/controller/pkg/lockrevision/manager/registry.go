@@ -89,6 +89,11 @@ func NewValidator(c client.Client, d DryRunner, namespace string) *Validator {
 // installs, and each stage of each schema change, and returns how each schema
 // changes. That catches what activation can't undo: it applies some objects,
 // like Compositions, only once it can no longer abort.
+//
+// It compares each schema with the one the package it changes from installed.
+// Without that package, because the package is new or the registry no longer
+// serves the version it changes from, it compares each schema with the one the
+// API server serves, as activation stages it.
 func (v *Validator) Validate(ctx context.Context, k plan.Key, from, to *plan.Contents) ([]v1alpha1.SchemaChange, error) {
 	var out []v1alpha1.SchemaChange
 	for _, o := range to.Objects {
@@ -106,7 +111,13 @@ func (v *Validator) Validate(ctx context.Context, k plan.Key, from, to *plan.Con
 			continue
 		}
 
-		prev, err := v.withWebhook(k, find(from, o))
+		prev := find(from, o)
+		if from == nil {
+			if prev, err = apply.Live(ctx, v.client, o); err != nil {
+				return nil, err
+			}
+		}
+		prev, err = v.withWebhook(k, prev)
 		if err != nil {
 			return nil, err
 		}

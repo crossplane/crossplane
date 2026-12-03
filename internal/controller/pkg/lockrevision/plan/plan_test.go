@@ -361,6 +361,30 @@ func TestPlan(t *testing.T) {
 				},
 			}},
 		},
+		"UnservedInstalledVersionCanBeUpgraded": {
+			reason: "The registry may stop serving the version a package changes from. Planning validates the change as if from nothing, so the validator compares it with the schemas the API server serves, rather than hold it back.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+			}, reg: without(registry(), Ref(nop, dNop031)), v: ValidatorFn(func(_ context.Context, _ Key, from, _ *Contents) ([]v1alpha1.SchemaChange, error) {
+				if from != nil {
+					return nil, errors.New("validated against the installed package, which the registry doesn't serve")
+				}
+				return nil, nil
+			})},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged},
+				},
+			}},
+		},
 		"AdoptedRevisionsAreKept": {
 			reason: "Packages the package manager adopted keep the revisions they run, though their names aren't the ones planning would derive, as long as their spec and settings don't change.",
 			args: args{in: Input{

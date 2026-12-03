@@ -138,7 +138,7 @@ type Crossplane interface {
 // A Validator validates a change to one package. It returns how the schemas
 // of the APIs the package defines change, or an error if the API server would
 // reject anything the package installs. The package changes from nothing if
-// it's new.
+// it's new, or if the registry no longer serves the version it changes from.
 type Validator interface {
 	Validate(ctx context.Context, k Key, from, to *Contents) ([]v1alpha1.SchemaChange, error)
 }
@@ -474,13 +474,15 @@ func (p *planner) validateOne(ctx context.Context, k Key, from v1alpha1.LockedPa
 	if err != nil {
 		return nil, errors.Wrapf(err, "cannot fetch %s", k)
 	}
+	// The registry may no longer serve the version a package changes from,
+	// for example because a retention policy deleted it. That mustn't stop
+	// anyone upgrading away from it, so we validate the change as if from
+	// nothing, and the validator compares with the schemas it installed.
 	var installed *Contents
 	if existed {
-		c, err := p.reg.Get(ctx, Ref(from.Source, from.Digest), from.Settings.PackagePullSecrets...)
-		if err != nil {
-			return nil, errors.Wrapf(err, "cannot fetch installed %s %s", from.Kind, from.Name)
+		if c, err := p.reg.Get(ctx, Ref(from.Source, from.Digest), from.Settings.PackagePullSecrets...); err == nil {
+			installed = &c
 		}
-		installed = &c
 	}
 	return p.validator.Validate(ctx, k, installed, &contents)
 }

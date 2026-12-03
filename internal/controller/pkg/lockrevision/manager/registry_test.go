@@ -22,8 +22,10 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -84,6 +86,17 @@ func object(apiVersion, kind, name string) *unstructured.Unstructured {
 	}}
 }
 
+// byKind returns a get function that gets objects of each kind with the
+// supplied function, and finds no object of any other kind.
+func byKind(fns map[string]test.MockGetFn) test.MockGetFn {
+	return func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+		if fn, ok := fns[obj.GetObjectKind().GroupVersionKind().Kind]; ok {
+			return fn(ctx, key, obj)
+		}
+		return kerrors.NewNotFound(schema.GroupResource{}, key.Name)
+	}
+}
+
 // A dryRunner records what it dry-runs, and fails to dry-run objects of the
 // supplied kind.
 type dryRunner struct {
@@ -100,6 +113,11 @@ func (d *dryRunner) DryRun(_ context.Context, o *unstructured.Unstructured) erro
 }
 
 func TestValidatorValidate(t *testing.T) {
+	s := runtime.NewScheme()
+	if err := extv1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+
 	type params struct {
 		client *test.MockClient
 		fail   string
@@ -122,12 +140,19 @@ func TestValidatorValidate(t *testing.T) {
 		return &plan.Contents{Objects: objs}
 	}
 	notFound := test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{}, ""))
-	// getXWidgets gets the CRD an XRD generated.
-	getXWidgets := test.NewMockGetFn(nil, func(o client.Object) error {
+	// getXWidgets gets the CRD an XRD generated. The XRD isn't installed.
+	getXWidgets := byKind(map[string]test.MockGetFn{"CustomResourceDefinition": test.NewMockGetFn(nil, func(o client.Object) error {
 		o.SetName("xwidgets.example.org")
 		o.SetResourceVersion("1")
 		return nil
-	})
+	})})
+	// getLiveNop gets the installed nopresources CRD, which has the
+	// supplied properties.
+	getLiveNop := func(props map[string]any) test.MockGetFn {
+		return test.NewMockGetFn(nil, func(o client.Object) error {
+			return runtime.DefaultUnstructuredConverter.FromUnstructured(crd(crdName, props).Object, o)
+		})
+	}
 
 	cases := map[string]struct {
 		reason string
@@ -168,6 +193,18 @@ func TestValidatorValidate(t *testing.T) {
 				k:    plan.Key{Kind: plan.KindProvider, Name: "crossplane-contrib-provider-nop"},
 				from: contents(crd(crdName, map[string]any{"a": str, "old": str})),
 				to:   contents(crd(crdName, map[string]any{"a": str})),
+			},
+			want: want{
+				sc:   []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaFieldRemoved, API: crdName, Version: "v1alpha1", Field: "spec.old"}},
+				runs: []string{"CustomResourceDefinition/" + crdName, "CustomResourceDefinition/" + crdName},
+			},
+		},
+		"InstalledVersionUnavailable": {
+			reason: "A package that changes from a version the registry no longer serves is compared with the schemas the API server serves.",
+			params: params{client: &test.MockClient{MockGet: getLiveNop(map[string]any{"a": str, "old": str})}},
+			args: args{
+				k:  nopKey,
+				to: contents(crd(crdName, map[string]any{"a": str})),
 			},
 			want: want{
 				sc:   []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaFieldRemoved, API: crdName, Version: "v1alpha1", Field: "spec.old"}},
@@ -221,7 +258,7 @@ func TestValidatorValidate(t *testing.T) {
 		},
 		"GetGeneratedCRDError": {
 			reason: "We should return an error if we can't tell whether the CRD an XRD generates exists.",
-			params: params{client: &test.MockClient{MockGet: test.NewMockGetFn(errBoom)}},
+			params: params{client: &test.MockClient{MockGet: byKind(map[string]test.MockGetFn{"CustomResourceDefinition": test.NewMockGetFn(errBoom)})}},
 			args:   args{k: platformKey, to: contents(xrd())},
 			want: want{
 				err:  cmpopts.AnyError,
@@ -234,8 +271,9 @@ func TestValidatorValidate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := tc.params.client
 			if c == nil {
-				c = &test.MockClient{}
+				c = &test.MockClient{MockGet: notFound}
 			}
+			c.MockScheme = func() *runtime.Scheme { return s }
 			d := &dryRunner{fail: tc.params.fail}
 			got, err := NewValidator(c, d, namespace).Validate(t.Context(), tc.args.k, tc.args.from, tc.args.to)
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {

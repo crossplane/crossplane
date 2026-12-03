@@ -6545,50 +6545,6 @@ secrets:
 lockRevisions:
 - {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.4.0]}
 `),
-		ExpectedFailures: map[string][]ExpectedFailure{
-			LockRevisionsPackageManager: {{Finding: "P1", Reason: "fetches the installed version of the package it upgrades to compare their schemas, so it holds back the upgrade away from a digest the registry no longer serves", Got: new(MustParseState(`
-lock:
-- name: provider-nop@v0.3.1
-  apiVersion: pkg.crossplane.io/v1
-  kind: Provider
-  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
-  version: v0.3.1
-lockConditions:
-- {type: Resolved, status: "False", reason: DependencyResolutionFailed}
-packages:
-- kind: Provider
-  name: provider-nop
-  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
-  currentRevision: provider-nop@v0.3.1
-  conditions:
-  - {type: Healthy, status: "False", reason: UnhealthyPackageRevision}
-  - {type: Installed, status: "False", reason: UnpackingPackage}
-revisions:
-- kind: ProviderRevision
-  name: provider-nop@v0.3.1
-  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
-  desiredState: Active
-  conditions:
-  - {type: RevisionHealthy, status: "False", reason: UnhealthyPackageRevision}
-  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
-controllers:
-- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
-- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
-- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.1}
-deployments:
-- name: provider-nop@v0.3.1
-  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
-  replicas: 1
-  controller: ProviderRevision/provider-nop@v0.3.1
-services:
-- {name: provider-nop, selects: provider-nop@v0.3.1, controller: Provider/provider-nop}
-secrets:
-- {name: provider-nop-tls-client, controller: Provider/provider-nop}
-- {name: provider-nop-tls-server, controller: Provider/provider-nop}
-lockRevisions:
-- {desiredState: Active, active: "True", reason: Committed, locks: [provider-nop@v0.3.1]}
-`))}},
-		},
 	},
 	"ExcludedPackageCanIgnoreCrossplaneConstraints": {
 		Reason:         "An installed package whose Crossplane constraint a Crossplane upgrade excludes can be told to ignore the constraint.",
