@@ -370,7 +370,7 @@ func Unhealthy(cs []Change) []string {
 
 // FetchPackages fetches what each package a LockRevision changes installs, at
 // the digest the LockRevision pins.
-func FetchPackages(ctx context.Context, f Fetcher, cs []Change) (map[plan.Key]*content.Package, error) {
+func FetchPackages(ctx context.Context, f content.Fetcher, cs []Change) (map[plan.Key]*content.Package, error) {
 	out := make(map[plan.Key]*content.Package, len(cs))
 	for _, c := range cs {
 		p, err := f.Fetch(ctx, plan.Ref(c.Locked.Source, c.Locked.Digest), c.Locked.Settings.PackagePullSecrets...)

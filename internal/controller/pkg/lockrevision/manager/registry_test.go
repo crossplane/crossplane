@@ -18,12 +18,10 @@ package manager
 
 import (
 	"context"
-	"net/http"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -31,12 +29,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
-	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
 
@@ -153,50 +149,6 @@ func (d *dryRunner) DryRun(_ context.Context, o *unstructured.Unstructured) erro
 		return errBoom
 	}
 	return nil
-}
-
-// A fetcher fails to fetch every package with the supplied error.
-type fetcher struct{ err error }
-
-func (f fetcher) Fetch(_ context.Context, _ string, _ ...string) (*content.Package, error) {
-	return nil, f.err
-}
-
-func (f fetcher) Versions(_ context.Context, _ string, _ ...string) ([]string, error) {
-	return nil, f.err
-}
-
-func TestRegistryGet(t *testing.T) {
-	cases := map[string]struct {
-		reason    string
-		err       error
-		notServed bool
-	}{
-		"NotServed": {
-			reason:    "A registry that says a package doesn't exist doesn't serve it.",
-			err:       errors.Wrap(&transport.Error{StatusCode: http.StatusNotFound}, "cannot fetch package"),
-			notServed: true,
-		},
-		"Forbidden": {
-			reason: "A registry that won't let us fetch a package may serve it.",
-			err:    errors.Wrap(&transport.Error{StatusCode: http.StatusForbidden}, "cannot fetch package"),
-		},
-		"OtherError": {
-			reason: "Any other error says nothing about whether the registry serves a package.",
-			err:    errBoom,
-		},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, err := NewRegistry(fetcher{err: tc.err}).Get(t.Context(), "xpkg.example.org/provider-nop@sha256:abc")
-			if diff := cmp.Diff(tc.err, err, cmpopts.EquateErrors()); diff != "" {
-				t.Errorf("\n%s\nGet(...): -want error, +got error:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.notServed, errors.Is(err, plan.ErrNotServed)); diff != "" {
-				t.Errorf("\n%s\nerrors.Is(Get(...), plan.ErrNotServed): -want, +got:\n%s", tc.reason, diff)
-			}
-		})
-	}
 }
 
 func TestValidatorValidate(t *testing.T) {

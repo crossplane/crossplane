@@ -79,19 +79,6 @@ const (
 	reasonProtect     event.Reason = "ProtectLockRevision"
 )
 
-// A Fetcher fetches packages.
-type Fetcher interface {
-	Fetch(ctx context.Context, ref string, pullSecrets ...string) (*content.Package, error)
-}
-
-// A FetcherFn fetches packages.
-type FetcherFn func(ctx context.Context, ref string, pullSecrets ...string) (*content.Package, error)
-
-// Fetch a package.
-func (fn FetcherFn) Fetch(ctx context.Context, ref string, pullSecrets ...string) (*content.Package, error) {
-	return fn(ctx, ref, pullSecrets...)
-}
-
 // An Applier applies the objects a package installs.
 type Applier interface {
 	// Desired returns the object a revision should apply.
@@ -147,7 +134,7 @@ type Reconciler struct {
 	reader  client.Reader
 	options Options
 
-	fetch     Fetcher
+	fetch     content.Fetcher
 	apply     Applier
 	config    xpkg.ConfigStore
 	finalizer resource.Finalizer
@@ -171,7 +158,7 @@ func WithAPIReader(rd client.Reader) ReconcilerOption {
 }
 
 // WithFetcher sets how the Reconciler fetches packages.
-func WithFetcher(f Fetcher) ReconcilerOption {
+func WithFetcher(f content.Fetcher) ReconcilerOption {
 	return func(r *Reconciler) { r.fetch = f }
 }
 
@@ -209,7 +196,7 @@ func NewReconciler(c client.Client, o Options, opts ...ReconcilerOption) *Reconc
 		client:  c,
 		reader:  c,
 		options: o,
-		fetch: FetcherFn(func(_ context.Context, ref string, _ ...string) (*content.Package, error) {
+		fetch: content.FetcherFn(func(_ context.Context, ref string, _ ...string) (*content.Package, error) {
 			return nil, errors.Errorf("cannot fetch %s: no package fetcher", ref)
 		}),
 		apply:     NopApplier{},

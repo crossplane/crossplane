@@ -59,10 +59,9 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 	if o.MaxConcurrentHandoffs == 0 {
 		o.MaxConcurrentHandoffs = DefaultMaxConcurrentHandoffs
 	}
-	f := content.NewFetcher(o.Client)
+	reg := content.NewRegistry(o.Client)
 	ro := o.ForControllerRuntime()
 
-	reg := manager.NewRegistry(f)
 	pl := plan.NewPlanner(reg, o.Versioner, manager.NewValidator(mgr.GetClient(), apply.New(mgr.GetClient(), o.Namespace), o.Namespace))
 	ml := o.Logger.WithValues("controller", "lockrevision/manager")
 	mr := event.NewAPIRecorder(mgr.GetEventRecorderFor("lockrevision/manager"), o.EventFilterFunctions...)
@@ -89,7 +88,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 	}
 	a := activation.NewReconciler(mgr.GetClient(), ao,
 		activation.WithAPIReader(mgr.GetAPIReader()),
-		activation.WithFetcher(f),
+		activation.WithFetcher(reg),
 		activation.WithApplier(apply.New(mgr.GetClient(), o.Namespace)),
 		activation.WithImageConfigStore(xpkg.NewImageConfigStore(mgr.GetClient(), o.Namespace)),
 		activation.WithLogger(o.Logger.WithValues("controller", "lockrevision/activation")),
@@ -98,7 +97,7 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		return errors.Wrap(err, "cannot set up the activation controller")
 	}
 
-	if err := revision.Setup(mgr, f, o); err != nil {
+	if err := revision.Setup(mgr, reg, o); err != nil {
 		return errors.Wrap(err, "cannot set up the revision controllers")
 	}
 

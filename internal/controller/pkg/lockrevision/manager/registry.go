@@ -18,9 +18,7 @@ package manager
 
 import (
 	"context"
-	"net/http"
 
-	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -34,48 +32,6 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/schema"
 )
-
-// A Fetcher fetches packages, and lists the tags of their repositories.
-type Fetcher interface {
-	Fetch(ctx context.Context, ref string, pullSecrets ...string) (*content.Package, error)
-	Versions(ctx context.Context, source string, pullSecrets ...string) ([]string, error)
-}
-
-// A Registry serves planning the packages a Fetcher fetches.
-type Registry struct {
-	fetcher Fetcher
-}
-
-// NewRegistry returns a Registry that fetches packages with the supplied
-// Fetcher.
-func NewRegistry(f Fetcher) *Registry {
-	return &Registry{fetcher: f}
-}
-
-// Get the contents of a package. The error wraps plan.ErrNotServed if the
-// registry says the package doesn't exist.
-func (r *Registry) Get(ctx context.Context, ref string, pullSecrets ...string) (plan.Contents, error) {
-	p, err := r.fetcher.Fetch(ctx, ref, pullSecrets...)
-	if terr := (&transport.Error{}); errors.As(err, &terr) && terr.StatusCode == http.StatusNotFound {
-		return plan.Contents{}, notServedError{err}
-	}
-	if err != nil {
-		return plan.Contents{}, err
-	}
-	return p.Contents(), nil
-}
-
-// notServedError is an error fetching a package the registry doesn't serve.
-type notServedError struct{ error }
-
-func (e notServedError) Unwrap() error { return e.error }
-
-func (e notServedError) Is(target error) bool { return target == plan.ErrNotServed }
-
-// Versions lists the tags of a repository.
-func (r *Registry) Versions(ctx context.Context, source string, pullSecrets ...string) ([]string, error) {
-	return r.fetcher.Versions(ctx, source, pullSecrets...)
-}
 
 // A DryRunner applies an object without persisting it.
 type DryRunner interface {

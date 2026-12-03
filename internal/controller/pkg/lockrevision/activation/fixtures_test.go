@@ -744,8 +744,8 @@ func observe(t *testing.T, c client.Client, rt *runtimes) world {
 
 // fetcher serves the supplied packages by reference, and fails to fetch any
 // other.
-func fetcher(pkgs map[string]*content.Package) Fetcher {
-	return FetcherFn(func(_ context.Context, ref string, _ ...string) (*content.Package, error) {
+func fetcher(pkgs map[string]*content.Package) content.Fetcher {
+	return content.FetcherFn(func(_ context.Context, ref string, _ ...string) (*content.Package, error) {
 		if p, ok := pkgs[ref]; ok {
 			return p, nil
 		}

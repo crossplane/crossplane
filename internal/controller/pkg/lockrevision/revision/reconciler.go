@@ -83,20 +83,6 @@ const (
 	reasonHealth  event.Reason = "CheckHealth"
 )
 
-// A Fetcher fetches packages.
-type Fetcher interface {
-	// Fetch the package at the supplied reference.
-	Fetch(ctx context.Context, ref string, pullSecrets ...string) (*content.Package, error)
-}
-
-// A FetcherFn is a function that satisfies Fetcher.
-type FetcherFn func(ctx context.Context, ref string, pullSecrets ...string) (*content.Package, error)
-
-// Fetch the package at the supplied reference.
-func (fn FetcherFn) Fetch(ctx context.Context, ref string, pullSecrets ...string) (*content.Package, error) {
-	return fn(ctx, ref, pullSecrets...)
-}
-
 // A ReconcilerOption configures a Reconciler.
 type ReconcilerOption func(*Reconciler)
 
@@ -125,7 +111,7 @@ func WithImageConfigStore(cs xpkg.ConfigStore) ReconcilerOption {
 // A Reconciler reports the health of package revisions of one kind.
 type Reconciler struct {
 	client    client.Client
-	fetcher   Fetcher
+	fetcher   content.Fetcher
 	versioner version.Operations
 	config    xpkg.ConfigStore
 	newRev    func() v1.PackageRevision
@@ -137,7 +123,7 @@ type Reconciler struct {
 
 // NewReconciler returns a Reconciler of the kind of package revision newRev
 // returns, which fetches their packages with the supplied Fetcher.
-func NewReconciler(c client.Client, f Fetcher, newRev func() v1.PackageRevision, opts ...ReconcilerOption) *Reconciler {
+func NewReconciler(c client.Client, f content.Fetcher, newRev func() v1.PackageRevision, opts ...ReconcilerOption) *Reconciler {
 	r := &Reconciler{
 		client:    c,
 		fetcher:   f,
@@ -380,7 +366,7 @@ func ApplyStatus(ctx context.Context, c client.Client, rev v1.PackageRevision) e
 
 // Setup adds controllers that report the health of each kind of package
 // revision.
-func Setup(mgr ctrl.Manager, f Fetcher, o controller.Options) error {
+func Setup(mgr ctrl.Manager, f content.Fetcher, o controller.Options) error {
 	for _, k := range []struct {
 		kind    string
 		pkgKind string

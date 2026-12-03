@@ -19,11 +19,13 @@ package content
 import (
 	"context"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	corev1 "k8s.io/api/core/v1"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -502,7 +504,7 @@ func TestFetch(t *testing.T) {
 				return tc.args.get(ctx, ref, o...)
 			}}
 
-			got, err := NewFetcher(c).Fetch(context.Background(), "registry.example.org/nop@sha256:abc", tc.args.pullSecrets...)
+			got, err := NewRegistry(c).Fetch(context.Background(), "registry.example.org/nop@sha256:abc", tc.args.pullSecrets...)
 			if diff := cmp.Diff(tc.want.err, err, test.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nFetch(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
@@ -513,6 +515,42 @@ func TestFetch(t *testing.T) {
 			xpkg.WithPullSecrets(tc.args.pullSecrets...)(&want)
 			if diff := cmp.Diff(want, opts, cmp.AllowUnexported(xpkg.GetConfig{})); diff != "" {
 				t.Errorf("\n%s\nFetch(...): -want get options, +got get options:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestGet(t *testing.T) {
+	cases := map[string]struct {
+		reason    string
+		err       error
+		notServed bool
+	}{
+		"NotServed": {
+			reason:    "A registry that says a package doesn't exist doesn't serve it.",
+			err:       errors.Wrap(&transport.Error{StatusCode: http.StatusNotFound}, "cannot fetch package"),
+			notServed: true,
+		},
+		"Forbidden": {
+			reason: "A registry that won't let us fetch a package may serve it.",
+			err:    errors.Wrap(&transport.Error{StatusCode: http.StatusForbidden}, "cannot fetch package"),
+		},
+		"OtherError": {
+			reason: "Any other error says nothing about whether the registry serves a package.",
+			err:    errBoom,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := &xpkgfake.MockClient{MockGet: func(context.Context, string, ...xpkg.GetOption) (*xpkg.Package, error) {
+				return nil, tc.err
+			}}
+			_, err := NewRegistry(c).Get(t.Context(), "xpkg.example.org/provider-nop@sha256:abc")
+			if diff := cmp.Diff(tc.err, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\nGet(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.notServed, errors.Is(err, plan.ErrNotServed)); diff != "" {
+				t.Errorf("\n%s\nerrors.Is(Get(...), plan.ErrNotServed): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}
@@ -560,7 +598,7 @@ func TestVersions(t *testing.T) {
 				return tc.list(ctx, source, o...)
 			}}
 
-			got, err := NewFetcher(c).Versions(context.Background(), "registry.example.org/nop", "secret")
+			got, err := NewRegistry(c).Versions(context.Background(), "registry.example.org/nop", "secret")
 			if diff := cmp.Diff(tc.want, want{versions: got, secrets: opts, err: err}, test.EquateErrors(), cmp.AllowUnexported(want{}, xpkg.GetConfig{})); diff != "" {
 				t.Errorf("\n%s\nVersions(...): -want, +got:\n%s", tc.reason, diff)
 			}

@@ -46,7 +46,7 @@ func TestReconcile(t *testing.T) {
 		lr       string
 		objects  []client.Object
 		packages map[string]*content.Package
-		fetch    Fetcher
+		fetch    content.Fetcher
 		fns      interceptor.Funcs
 
 		// ended is true if the reconcile's context has ended, as if a step
@@ -279,7 +279,7 @@ func TestReconcile(t *testing.T) {
 					committed("lock-1", 1, providerA1), activating(withProgress(t0.Add(-2 * deadline))),
 					pkgObject(providerA1), revision(providerA1, v1.PackageRevisionActive), revision(providerA2, v1.PackageRevisionInactive),
 				},
-				fetch: FetcherFn(func(ctx context.Context, _ string, _ ...string) (*content.Package, error) {
+				fetch: content.FetcherFn(func(ctx context.Context, _ string, _ ...string) (*content.Package, error) {
 					return nil, ctx.Err()
 				}),
 				fns: interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {

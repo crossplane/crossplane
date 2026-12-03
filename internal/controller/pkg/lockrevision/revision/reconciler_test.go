@@ -142,7 +142,7 @@ func NewMockGetObjectsFn(objs ...client.Object) test.MockGetFn {
 
 // NewFetchFn returns a FetcherFn that returns the supplied package when asked
 // for the supplied reference, and an error when asked for any other.
-func NewFetchFn(ref string, pkg *content.Package) FetcherFn {
+func NewFetchFn(ref string, pkg *content.Package) content.FetcherFn {
 	return func(_ context.Context, got string, _ ...string) (*content.Package, error) {
 		if got != ref {
 			return nil, errors.Errorf("fetched %s, not %s", got, ref)
@@ -188,7 +188,7 @@ func TestReconcile(t *testing.T) {
 	type params struct {
 		newRev    func() v1.PackageRevision
 		client    *test.MockClient
-		fetcher   Fetcher
+		fetcher   content.Fetcher
 		versioner *verfake.MockVersioner
 		config    xpkg.ConfigStore
 	}
@@ -277,7 +277,7 @@ func TestReconcile(t *testing.T) {
 					}),
 					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
-				fetcher: FetcherFn(func(_ context.Context, _ string, _ ...string) (*content.Package, error) {
+				fetcher: content.FetcherFn(func(_ context.Context, _ string, _ ...string) (*content.Package, error) {
 					return nil, errBoom
 				}),
 			},
@@ -371,7 +371,7 @@ func TestReconcile(t *testing.T) {
 					}),
 					MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
 				},
-				fetcher: FetcherFn(func(_ context.Context, _ string, _ ...string) (*content.Package, error) {
+				fetcher: content.FetcherFn(func(_ context.Context, _ string, _ ...string) (*content.Package, error) {
 					return nil, errBoom
 				}),
 			},

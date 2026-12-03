@@ -20,8 +20,10 @@ package content
 
 import (
 	"context"
+	"net/http"
 	"slices"
 
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -146,19 +148,34 @@ func (p *Package) Contents() plan.Contents {
 }
 
 // A Fetcher fetches packages.
-type Fetcher struct {
+type Fetcher interface {
+	// Fetch the package at the supplied reference.
+	Fetch(ctx context.Context, ref string, pullSecrets ...string) (*Package, error)
+}
+
+// A FetcherFn is a function that satisfies Fetcher.
+type FetcherFn func(ctx context.Context, ref string, pullSecrets ...string) (*Package, error)
+
+// Fetch the package at the supplied reference.
+func (fn FetcherFn) Fetch(ctx context.Context, ref string, pullSecrets ...string) (*Package, error) {
+	return fn(ctx, ref, pullSecrets...)
+}
+
+// A Registry fetches packages from OCI registries, and serves them to
+// planning.
+type Registry struct {
 	client xpkg.Client
 }
 
-// NewFetcher returns a Fetcher that uses the supplied package client.
-func NewFetcher(c xpkg.Client) *Fetcher {
-	return &Fetcher{client: c}
+// NewRegistry returns a Registry that uses the supplied package client.
+func NewRegistry(c xpkg.Client) *Registry {
+	return &Registry{client: c}
 }
 
 // Fetch the package at the supplied reference. Fetching a reference by digest
 // never asks the registry what a tag points to.
-func (f *Fetcher) Fetch(ctx context.Context, ref string, pullSecrets ...string) (*Package, error) {
-	p, err := f.client.Get(ctx, ref, xpkg.WithPullSecrets(pullSecrets...))
+func (r *Registry) Fetch(ctx context.Context, ref string, pullSecrets ...string) (*Package, error) {
+	p, err := r.client.Get(ctx, ref, xpkg.WithPullSecrets(pullSecrets...))
 	if err != nil {
 		return nil, err
 	}
@@ -202,9 +219,30 @@ func (f *Fetcher) Fetch(ctx context.Context, ref string, pullSecrets ...string) 
 	return out, nil
 }
 
+// Get what planning needs to know about the package at the supplied
+// reference. The error wraps plan.ErrNotServed if the registry says the
+// package doesn't exist.
+func (r *Registry) Get(ctx context.Context, ref string, pullSecrets ...string) (plan.Contents, error) {
+	p, err := r.Fetch(ctx, ref, pullSecrets...)
+	if terr := (&transport.Error{}); errors.As(err, &terr) && terr.StatusCode == http.StatusNotFound {
+		return plan.Contents{}, notServedError{err}
+	}
+	if err != nil {
+		return plan.Contents{}, err
+	}
+	return p.Contents(), nil
+}
+
+// notServedError is an error fetching a package the registry doesn't serve.
+type notServedError struct{ error }
+
+func (e notServedError) Unwrap() error { return e.error }
+
+func (e notServedError) Is(target error) bool { return target == plan.ErrNotServed }
+
 // Versions lists the tags of a repository.
-func (f *Fetcher) Versions(ctx context.Context, source string, pullSecrets ...string) ([]string, error) {
-	return f.client.ListVersions(ctx, source, xpkg.WithPullSecrets(pullSecrets...))
+func (r *Registry) Versions(ctx context.Context, source string, pullSecrets ...string) ([]string, error) {
+	return r.client.ListVersions(ctx, source, xpkg.WithPullSecrets(pullSecrets...))
 }
 
 // ToUnstructured converts an object a package installs to an unstructured
