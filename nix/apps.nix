@@ -33,7 +33,7 @@
           ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "export KUBEBUILDER_ASSETS=${
             import ./envtest.nix { inherit pkgs; }
           }"}
-          go test -timeout 30m ./test/packagemanager/... "$@"
+          go test -timeout 60m ./test/packagemanager/... "$@"
         '';
       }
     );

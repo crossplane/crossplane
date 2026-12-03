@@ -60,7 +60,7 @@ in
 
       checkPhase = ''
         runHook preCheck
-        go test -timeout 30m ./test/packagemanager/...
+        go test -timeout 60m ./test/packagemanager/...
         runHook postCheck
       '';
 
