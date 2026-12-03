@@ -22,6 +22,8 @@ limitations under the License.
 // while. Adoption creates a LockRevision that locks each package at the
 // revision it runs, so nothing changes until a root does. It runs once each
 // time the package manager starts, before the package manager plans anything.
+//
+// TODO(negz): Delete with the old package manager.
 package adoption
 
 import (

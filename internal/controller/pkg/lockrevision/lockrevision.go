@@ -123,6 +123,8 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 // starts without LockRevisions. Nothing else would remove them, and nobody
 // could delete an object that has one. It tries every object, and returns the
 // errors it hit.
+//
+// TODO(negz): Delete with the old package manager.
 func RemoveFinalizers(ctx context.Context, c client.Client) error {
 	var errs []error
 	remove := func(o client.Object, finalizer, desc string) {

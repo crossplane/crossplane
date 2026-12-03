@@ -164,6 +164,8 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 
 	// Secrets an older package manager created belong to a revision. We
 	// hand them to the provider, so they outlive the revision.
+	//
+	// TODO(negz): Delete with the old package manager.
 	for _, n := range []string{*server, *clientSecret} {
 		s := &corev1.Secret{}
 		if err := r.client.Get(ctx, types.NamespacedName{Namespace: r.namespace, Name: n}, s); err != nil {

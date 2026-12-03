@@ -311,6 +311,9 @@ func (r *Reconciler) definedResources(ctx context.Context, pr *v1.ProviderRevisi
 		// family's APIs below. This happens while the package manager
 		// adopts the revisions it finds when LockRevisions turn on, and
 		// when core Crossplane doesn't use LockRevisions.
+		//
+		// TODO(negz): Delete the family code below with the old package
+		// manager.
 		if a, ok := Accesses(Running(lrs.Items))[pr.GetName()]; ok {
 			others, err := r.accessibleResources(ctx, pr, a)
 			if err != nil {

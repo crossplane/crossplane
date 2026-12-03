@@ -134,6 +134,10 @@ func LockDependency(d pkgmetav1.Dependency) (v1alpha1.LockedDependency, error) {
 // package of its kind that defines every API that version does. Link leaves a
 // dependency it can't satisfy unresolved, including one it can't fetch, and
 // planning leaves it so until the package that declares it changes.
+//
+// Only adoption links packages.
+//
+// TODO(negz): Delete with the old package manager.
 func Link(ctx context.Context, reg Registry, cp []Package, pkgs []v1alpha1.LockedPackage) []v1alpha1.LockedPackage {
 	r := &resolution{p: &planner{reg: memoize(reg), in: Input{Packages: cp}}, nodes: map[Key]*node{}}
 	for _, l := range pkgs {
