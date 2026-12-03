@@ -185,6 +185,12 @@ func TestMissingPackages(t *testing.T) {
 				}),
 			}},
 		},
+		"DoesntRestoreUnneeded": {
+			reason: "A package the package manager installed that nothing depends on any more stays installed, but isn't created again if someone deletes it.",
+			args: args{cp: &ControlPlane{
+				LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lCCNop030), committed())},
+			}},
+		},
 		"DoesntRestoreReplacedWhileActivating": {
 			reason: "A LockRevision that activates deletes a package the active one installs, when it replaces it. That package isn't created again.",
 			args: args{cp: &ControlPlane{

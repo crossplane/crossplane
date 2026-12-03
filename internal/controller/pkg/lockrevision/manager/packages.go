@@ -271,9 +271,20 @@ func MissingPackages(cp *ControlPlane) ([]v1.Package, error) {
 		if activating && active != nil && lr.GetName() == active.GetName() {
 			continue
 		}
+		// The package manager leaves a dependency installed after the
+		// packages that needed it go, but doesn't install it again if a
+		// user deletes it then.
+		needed := map[plan.Key]bool{}
+		for _, l := range lr.Spec.Packages {
+			for _, d := range l.Dependencies {
+				if d.SatisfiedBy != "" {
+					needed[plan.SatisfiedBy(d)] = true
+				}
+			}
+		}
 		for _, l := range lr.Spec.Packages {
 			k := plan.KeyOf(l)
-			if l.InstalledBy != v1alpha1.InstalledByPackageManager || seen[k] || cp.Package(k) != nil {
+			if l.InstalledBy != v1alpha1.InstalledByPackageManager || !needed[k] || seen[k] || cp.Package(k) != nil {
 				continue
 			}
 			seen[k] = true
