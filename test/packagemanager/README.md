@@ -35,9 +35,14 @@ nix develop -c go test ./test/packagemanager -run 'TestScenarios/UpgradeProvider
 nix develop -c go test ./test/packagemanager -run 'TestScenarios/UpgradeProvider' -v -debug
 ```
 
-`nix flake check` runs the scenarios as the `test-package-manager` check.
-Without `KUBEBUILDER_ASSETS`, pointing at a directory holding `kube-apiserver`
-and `etcd`, the scenarios skip.
+`nix flake check` runs the scenarios as the `test-package-manager` check, and
+CI runs that check in the `package-manager-tests` job. Without
+`KUBEBUILDER_ASSETS`, pointing at a directory holding `kube-apiserver` and
+`etcd`, the scenarios skip.
+
+The scenarios spend most of their time waiting for the control plane to
+settle, so they run two per CPU unless `-parallel` says otherwise. A run takes
+about 7 minutes on 8 CPUs, and about 16 on 4.
 
 ## Adding a Scenario
 
@@ -59,7 +64,8 @@ Add an entry to `scenarios` in `scenarios_test.go`. A scenario has:
   `Switch` restarts it as another controller set, as turning
   `--enable-lock-revisions` on or off does.
   `Approve` approves every LockRevision that awaits approval,
-  `AwaitLockRevision` waits for a LockRevision to reach a state, and
+  `AwaitLockRevision` waits for a LockRevision, optionally one that locks
+  given revisions, to reach a state, and
   `DeleteLockRevisions` deletes those in a state. `AwaitHealthyRuntime`
   waits for a package's runtime to report it's healthy. `Delete` deletes
   objects.
@@ -124,6 +130,16 @@ comparison.
 To see the state a scenario ends in, set its `Want` to an empty `State{}` and
 run it. The failure prints the whole state. Work out what the state should be
 from the design rather than copying it.
+
+A scenario that sets a short `ActivationDeadline` or a long `ReadyFor` must
+pass on a loaded CI runner, where every step takes longer but the deadline
+doesn't. Give a correct package manager a wide margin: leave a runtime that
+must become ready at least 18 seconds, besides `ReadyFor`, before its
+deadline. Wait for what the scenario needs rather than for a fixed time.
+Activation can go quiet for longer than a quiet period while a runtime stays
+ready, so `AwaitLockRevision` for the change's LockRevision to commit or fail
+before `Settle`, rather than lengthen the quiet period. `Locks` tells that
+LockRevision from the committed one before it.
 
 ## Adding Fixtures
 
