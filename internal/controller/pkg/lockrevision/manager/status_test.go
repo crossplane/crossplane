@@ -242,6 +242,24 @@ func TestSetStatus(t *testing.T) {
 				v1.Healthy(),
 			}, "provider-nop-0123456789ab"))},
 		},
+		"AdoptedRevisionInstallsSpec": {
+			reason: "A package's current revision is the one the active LockRevision installs its spec with, even if another revision planning named installs the same spec. Adoption locks revisions another package manager named.",
+			args: args{
+				cp: &ControlPlane{
+					Revisions: []v1.PackageRevision{
+						providerRevision(nop040, rNop040, nop+":v0.4.0", 2, withDigest(dNop040), stoppedRev()),
+						providerRevision(nop040, "provider-nop-0123456789ab", nop+":v0.4.0", 3, withDigest(dNop040), activeRev(), healthyRev()),
+					},
+					LockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(func() v1alpha1.LockedPackage {
+						l := lNop040
+						l.Revision = "provider-nop-0123456789ab"
+						return l
+					}()), committed())},
+				},
+				p: provider("provider-nop", nop+":v0.4.0"),
+			},
+			want: want{p: provider("provider-nop", nop+":v0.4.0", withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, "provider-nop-0123456789ab"))},
+		},
 		"LockedRevisionStopped": {
 			reason: "A package whose locked revision doesn't run, while another of its revisions does, reports the health of the one that runs. A LockRevision that rolled forward runs the old revision again when it can't start the one it locks.",
 			args: args{

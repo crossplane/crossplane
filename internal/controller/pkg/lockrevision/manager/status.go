@@ -166,10 +166,16 @@ func runningRevision(cp *ControlPlane, p v1.Package) v1.PackageRevision {
 // specRevision returns the newest revision that installs a package's spec, if
 // one exists: one at the version and digest the spec names, with the settings
 // it sets. Planning names a revision for its package, digest, and settings.
+// Adoption locks revisions another package manager named, so a revision the
+// active LockRevision installs the spec with counts too.
 func specRevision(cp *ControlPlane, p v1.Package, pkg plan.Package) v1.PackageRevision {
 	src, ver, err := plan.ParseRef(pkg.Ref)
 	if err != nil {
 		return nil
+	}
+	locked := ""
+	if l, ok := history.Packages(history.Active(cp.LockRevisions))[pkg.Key()]; ok && plan.Installs(l, pkg) {
+		locked = l.Revision
 	}
 	var out v1.PackageRevision
 	for _, rev := range cp.RevisionsOf(p) {
@@ -181,7 +187,7 @@ func specRevision(cp *ControlPlane, p v1.Package, pkg plan.Package) v1.PackageRe
 		if pin := plan.PinnedDigest(pkg.Ref); pin != "" && pin != d {
 			continue
 		}
-		if plan.RevisionName(pkg.Name, d, pkg.Settings) != rev.GetName() {
+		if rev.GetName() != locked && plan.RevisionName(pkg.Name, d, pkg.Settings) != rev.GetName() {
 			continue
 		}
 		if out == nil || rev.GetPackageRevisionSpec().Revision > out.GetPackageRevisionSpec().Revision {
