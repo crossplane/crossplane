@@ -773,3 +773,7 @@ func safe(r v1.PackageRevision) v1.PackageRevision {
 func withFailures(fs ...v1alpha1.PackageFailure) lrModifier {
 	return func(lr *v1alpha1.LockRevision) { lr.Status.Failures = fs }
 }
+
+func withMigration(m *v1alpha1.Migration) lrModifier {
+	return func(lr *v1alpha1.LockRevision) { lr.Status.Migration = m }
+}

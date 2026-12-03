@@ -354,7 +354,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// define. The next LockRevision waits for us, so we give up
 		// once we make no progress for the deadline. Contracting only
 		// removes what the new schemas no longer use.
-		expired := r.now().After(ProgressTime(lr).Add(r.deadline))
+		now := r.now()
+		expired := now.After(ProgressTime(lr).Add(r.deadline))
 		m := lr.Status.Migration
 		var waiting []string
 		cs, err := LoadChanges(ctx, r.client, r.reader, lr)
@@ -362,7 +363,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			cs = slices.DeleteFunc(cs, func(c Change) bool { return !c.Exists() })
 			var pkgs map[plan.Key]*content.Package
 			if pkgs, err = FetchPackages(ctx, r.fetch, cs); err == nil {
-				m, waiting, err = Contract(ctx, r.client, r.apply, cs, pkgs, m, time.Now().Add(migrateFor))
+				more := func() bool { return r.now().Before(now.Add(migrateFor)) }
+				m, waiting, err = Contract(ctx, r.client, r.apply, cs, pkgs, m, more)
 			}
 		}
 
@@ -370,7 +372,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// API that keeps migrating isn't cut off by the deadline.
 		if !reflect.DeepEqual(m, lr.Status.Migration) {
 			lr.Status.Migration = m
-			lr.Status.ProgressTime = new(metav1.NewTime(r.now()))
+			lr.Status.ProgressTime = new(metav1.NewTime(now))
 			expired = false
 		}
 		if (err != nil || len(waiting) > 0) && !expired {

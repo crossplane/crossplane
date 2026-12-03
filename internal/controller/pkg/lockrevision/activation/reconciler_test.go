@@ -49,8 +49,12 @@ func TestReconcile(t *testing.T) {
 		fetch    Fetcher
 		fns      interceptor.Funcs
 
-		// timeout is how long the reconcile may take, if not forever.
-		timeout time.Duration
+		// ended is true if the reconcile's context has ended, as if a step
+		// used up its timeout.
+		ended bool
+
+		// clock tells the reconciler the time. It defaults to t0.
+		clock func() time.Time
 	}
 	type want struct {
 		r      reconcile.Result
@@ -268,7 +272,7 @@ func TestReconcile(t *testing.T) {
 			},
 		},
 		"StepOutlastsReconcile": {
-			reason: "A step that uses up the reconcile's timeout, here fetching from a registry that stalls, still stops activating once it has made no progress for the deadline. Recording that doesn't need the time the step used up.",
+			reason: "A step that uses up the reconcile's context, here fetching from a registry that stalls, still stops activating once it has made no progress for the deadline. Recording that doesn't need the context the step used up.",
 			args: args{
 				lr: "lock-2",
 				objects: []client.Object{
@@ -276,7 +280,6 @@ func TestReconcile(t *testing.T) {
 					pkgObject(providerA1), revision(providerA1, v1.PackageRevisionActive), revision(providerA2, v1.PackageRevisionInactive),
 				},
 				fetch: FetcherFn(func(ctx context.Context, _ string, _ ...string) (*content.Package, error) {
-					<-ctx.Done()
 					return nil, ctx.Err()
 				}),
 				fns: interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
@@ -286,15 +289,45 @@ func TestReconcile(t *testing.T) {
 					}
 					return c.SubResource(sub).Update(ctx, obj, opts...)
 				}},
-				timeout: 100 * time.Millisecond,
+				ended: true,
 			},
 			want: want{
 				lr: activating(synced(
 					withProgress(t0),
-					withActive(v1alpha1.Aborting().WithMessage("LockRevision lock-2: phase Expand made no progress within 1m0s: cannot fetch Provider provider-a: context deadline exceeded")),
-					withFailures(v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: "lock-2", Message: "phase Expand made no progress within 1m0s: cannot fetch Provider provider-a: context deadline exceeded"}),
+					withActive(v1alpha1.Aborting().WithMessage("LockRevision lock-2: phase Expand made no progress within 1m0s: cannot fetch Provider provider-a: context canceled")),
+					withFailures(v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: "lock-2", Message: "phase Expand made no progress within 1m0s: cannot fetch Provider provider-a: context canceled"}),
 				)...),
 				events: []event.Event{{Type: event.TypeWarning, Reason: reasonAbort}},
+			},
+		},
+		"ContractRecordsMigrationProgress": {
+			reason: "Contracting migrates stored objects for a while, then records where it got to, so the next reconcile carries on rather than start again.",
+			args: args{
+				lr: "lock-2",
+				objects: []client.Object{
+					lockRevision("lock-2", 2, withPackages(providerA2), withActive(v1alpha1.Committed()), withPhase(v1alpha1.PhaseContract), withProgress(t0), withFinalizers(fin), withHandOffs(handOff(providerA2, &providerA1))),
+					pkgObject(providerA2), revision(providerA2, v1.PackageRevisionActive),
+					crdObject(owned(crd("widgets.example.org", version("v2", true, "a"), version("v1", false, "a")), providerA2, providerA2), "v1", "v2"),
+				},
+				packages: map[string]*content.Package{ref(providerA2): pkg(widgetsV2())},
+				fns:      widgetPages(new([]string), nil, nil),
+				// The time for migrating passes each time the
+				// reconciler asks the time.
+				clock: func() func() time.Time {
+					calls := 0
+					return func() time.Time {
+						calls++
+						return t0.Add(time.Duration(calls-1) * migrateFor)
+					}
+				}(),
+			},
+			want: want{
+				r: reconcile.Result{RequeueAfter: wait},
+				lr: lockRevision("lock-2", 2, synced(
+					withPackages(providerA2), withActive(v1alpha1.Committed().WithMessage("Contracting schemas: migrating the objects widgets.example.org stores to its storage version")),
+					withPhase(v1alpha1.PhaseContract), withFinalizers(fin), withHandOffs(handOff(providerA2, &providerA1)),
+					withProgress(t0), withMigration(&v1alpha1.Migration{API: "widgets.example.org", Continue: "2"}),
+				)...),
 			},
 		},
 		"WaitForSchemas": {
@@ -364,11 +397,14 @@ func TestReconcile(t *testing.T) {
 			if f == nil {
 				f = fetcher(tc.args.packages)
 			}
-			ctx := context.Background()
-			if tc.args.timeout > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, tc.args.timeout)
-				defer cancel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.args.ended {
+				cancel()
+			}
+			clk := tc.args.clock
+			if clk == nil {
+				clk = func() time.Time { return t0 }
 			}
 			r := NewReconciler(c,
 				WithFetcher(f),
@@ -376,7 +412,7 @@ func TestReconcile(t *testing.T) {
 				WithImageConfigStore(imageConfigs()),
 				WithNamespace(ns),
 				WithDeadline(deadline),
-				WithClock(func() time.Time { return t0 }),
+				WithClock(clk),
 				WithRecorder(rec),
 			)
 

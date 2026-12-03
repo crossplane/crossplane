@@ -20,7 +20,6 @@ import (
 	"context"
 	"maps"
 	"testing"
-	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -86,8 +85,9 @@ func widgetPages(updated *[]string, listErr, updateErr error) interceptor.Funcs 
 }
 
 func TestMigrate(t *testing.T) {
-	later := time.Now().Add(time.Hour)
-	soon := time.Time{}
+	// all migrates every page, and one migrates a page at a time.
+	all := func() bool { return true }
+	one := func() bool { return false }
 	stores := func(stored ...string) *extv1.CustomResourceDefinition {
 		return crdObject(widgetsV1AndV2(), stored...)
 	}
@@ -95,7 +95,7 @@ func TestMigrate(t *testing.T) {
 	type args struct {
 		objects   []client.Object
 		from      string
-		until     time.Time
+		more      func() bool
 		listErr   error
 		updateErr error
 	}
@@ -114,52 +114,52 @@ func TestMigrate(t *testing.T) {
 	}{
 		"NoCRD": {
 			reason: "An inactive MRD has no CRD, so nothing to migrate.",
-			args:   args{until: later},
+			args:   args{more: all},
 			want:   want{done: true},
 		},
 		"AlreadyMigrated": {
 			reason: "A CRD that only stores objects at its storage version needs no migration.",
-			args:   args{objects: []client.Object{stores("v2")}, until: later},
+			args:   args{objects: []client.Object{stores("v2")}, more: all},
 			want:   want{done: true, stored: []string{"v2"}},
 		},
 		"MigratesEveryPage": {
 			reason: "Migrating rewrites every stored object, then records that the CRD only stores objects at its storage version.",
-			args:   args{objects: []client.Object{stores("v1", "v2")}, until: later},
+			args:   args{objects: []client.Object{stores("v1", "v2")}, more: all},
 			want:   want{done: true, updated: []string{"w1", "w2", "w3"}, stored: []string{"v2"}},
 		},
 		"StopsAfterPages": {
-			reason: "Migrating migrates at least one page, then stops once the supplied time passes, and says where to continue.",
-			args:   args{objects: []client.Object{stores("v1", "v2")}, until: soon},
+			reason: "Migrating migrates at least one page, then stops once it's told to migrate no more, and says where to continue.",
+			args:   args{objects: []client.Object{stores("v1", "v2")}, more: one},
 			want:   want{next: "2", updated: []string{"w1", "w2"}, stored: []string{"v1", "v2"}},
 		},
 		"Continues": {
 			reason: "Migrating continues where it left off.",
-			args:   args{objects: []client.Object{stores("v1", "v2")}, from: "2", until: soon},
+			args:   args{objects: []client.Object{stores("v1", "v2")}, from: "2", more: one},
 			want:   want{done: true, updated: []string{"w3"}, stored: []string{"v2"}},
 		},
 		"ExpiredContinueCarriesOn": {
 			reason: "Migrating carries on from where the API server says to when it no longer accepts a continue token, so a migration that outlives the API server's list snapshot still finishes.",
-			args:   args{objects: []client.Object{stores("v1", "v2")}, from: "stale-at-2", until: soon},
+			args:   args{objects: []client.Object{stores("v1", "v2")}, from: "stale-at-2", more: one},
 			want:   want{done: true, updated: []string{"w3"}, stored: []string{"v2"}},
 		},
 		"ExpiredContinueStartsAgain": {
 			reason: "A continue token the API server no longer accepts, without one to carry on from, makes migrating start again from the first page.",
-			args:   args{objects: []client.Object{stores("v1", "v2")}, from: "stale", until: soon},
+			args:   args{objects: []client.Object{stores("v1", "v2")}, from: "stale", more: one},
 			want:   want{next: "2", updated: []string{"w1", "w2"}, stored: []string{"v1", "v2"}},
 		},
 		"ConflictIsMigrated": {
 			reason: "An object someone else rewrites as we do is stored at the storage version.",
-			args:   args{objects: []client.Object{stores("v1", "v2")}, until: later, updateErr: kerrors.NewConflict(schema.GroupResource{Resource: "widgets"}, "w", errBoom)},
+			args:   args{objects: []client.Object{stores("v1", "v2")}, more: all, updateErr: kerrors.NewConflict(schema.GroupResource{Resource: "widgets"}, "w", errBoom)},
 			want:   want{done: true, updated: []string{"w1", "w2", "w3"}, stored: []string{"v2"}},
 		},
 		"ListError": {
 			reason: "We should return an error if we can't list stored objects, and where to continue from.",
-			args:   args{objects: []client.Object{stores("v1", "v2")}, from: "2", until: later, listErr: errBoom},
+			args:   args{objects: []client.Object{stores("v1", "v2")}, from: "2", more: all, listErr: errBoom},
 			want:   want{next: "2", err: cmpopts.AnyError, stored: []string{"v1", "v2"}},
 		},
 		"UpdateError": {
 			reason: "We should return an error if we can't rewrite a stored object.",
-			args:   args{objects: []client.Object{stores("v1", "v2")}, until: later, updateErr: errBoom},
+			args:   args{objects: []client.Object{stores("v1", "v2")}, more: all, updateErr: errBoom},
 			want:   want{err: cmpopts.AnyError, updated: []string{"w1"}, stored: []string{"v1", "v2"}},
 		},
 	}
@@ -170,7 +170,7 @@ func TestMigrate(t *testing.T) {
 			server := newServer(tc.args.objects...)
 			c := interceptor.NewClient(server, widgetPages(&updated, tc.args.listErr, tc.args.updateErr))
 
-			next, done, err := Migrate(context.Background(), c, "widgets.example.org", tc.args.from, tc.args.until)
+			next, done, err := Migrate(context.Background(), c, "widgets.example.org", tc.args.from, tc.args.more)
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nMigrate(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
@@ -196,8 +196,9 @@ func TestMigrate(t *testing.T) {
 }
 
 func TestContract(t *testing.T) {
-	later := time.Now().Add(time.Hour)
-	soon := time.Time{}
+	// all migrates every page, and one migrates a page at a time.
+	all := func() bool { return true }
+	one := func() bool { return false }
 	// The live CRD keeps v1, which provider a's new package removes.
 	live := func() client.Object {
 		return crdObject(owned(crd("widgets.example.org", version("v2", true, "a"), version("v1", false, "a", "b")), providerA2, providerA2), "v1", "v2")
@@ -215,7 +216,7 @@ func TestContract(t *testing.T) {
 		objects  []client.Object
 		packages map[plan.Key]*content.Package
 		m        *v1alpha1.Migration
-		until    time.Time
+		more     func() bool
 		notReady map[string]string
 	}
 	type want struct {
@@ -236,7 +237,7 @@ func TestContract(t *testing.T) {
 			args: args{
 				objects:  []client.Object{live()},
 				packages: map[plan.Key]*content.Package{plan.KeyOf(providerA2): pkg(widgetsV2())},
-				until:    later,
+				more:     all,
 			},
 			want: want{versions: []string{"v2"}, fields: []string{"a"}},
 		},
@@ -245,7 +246,7 @@ func TestContract(t *testing.T) {
 			args: args{
 				objects:  []client.Object{live()},
 				packages: map[plan.Key]*content.Package{plan.KeyOf(providerA2): pkg(widgetsV2())},
-				until:    soon,
+				more:     one,
 			},
 			want: want{
 				m:        &v1alpha1.Migration{API: "widgets.example.org", Continue: "2"},
@@ -260,7 +261,7 @@ func TestContract(t *testing.T) {
 				objects:  []client.Object{live()},
 				packages: map[plan.Key]*content.Package{plan.KeyOf(providerA2): pkg(widgetsV2())},
 				m:        &v1alpha1.Migration{API: "widgets.example.org", Continue: "2"},
-				until:    soon,
+				more:     one,
 			},
 			want: want{versions: []string{"v2"}, fields: []string{"a"}},
 		},
@@ -269,7 +270,7 @@ func TestContract(t *testing.T) {
 			args: args{
 				objects:  []client.Object{crdObject(owned(widgetsV2(), providerA2, providerA2), "v1", "v2")},
 				packages: map[plan.Key]*content.Package{plan.KeyOf(providerA2): pkg(widgetsV2())},
-				until:    later,
+				more:     all,
 			},
 			want: want{versions: []string{"v2"}, fields: []string{"a"}},
 		},
@@ -278,7 +279,7 @@ func TestContract(t *testing.T) {
 			args: args{
 				objects:  []client.Object{crdObject(owned(widgetsV2(), providerA2, providerA2), "v2")},
 				packages: map[plan.Key]*content.Package{plan.KeyOf(providerA2): pkg(widgetsV2())},
-				until:    later,
+				more:     all,
 				notReady: map[string]string{"widgets.example.org": "waiting for widgets"},
 			},
 			want: want{waiting: []string{"waiting for widgets"}, versions: []string{"v2"}, fields: []string{"a"}},
@@ -294,7 +295,7 @@ func TestContract(t *testing.T) {
 			a.ready = map[string]string{}
 			maps.Copy(a.ready, tc.args.notReady)
 
-			m, waiting, err := Contract(context.Background(), c, a, changes(), tc.args.packages, tc.args.m, tc.args.until)
+			m, waiting, err := Contract(context.Background(), c, a, changes(), tc.args.packages, tc.args.m, tc.args.more)
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nContract(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
