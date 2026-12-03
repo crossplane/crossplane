@@ -278,6 +278,61 @@ func TestFailedHolds(t *testing.T) {
 	}
 }
 
+func TestTrack(t *testing.T) {
+	pkg := plan.Package{Kind: plan.KindProvider, Name: "provider-nop", Ref: nop + ":latest", Settings: runtimeDefaults}
+	k := pkg.Key()
+	conflict := plan.Hold{Reason: plan.HoldConflict, Message: "conflict"}
+	unpacking := plan.Hold{Reason: plan.HoldUnpacking, Message: "unpacking"}
+	failed := plan.Hold{Reason: plan.HoldActivationFailed, Message: "failed", Digests: map[string]string{dNop040: "failed"}}
+
+	type args struct {
+		tracked  fakeTracker
+		withheld map[plan.Key]plan.Hold
+		held     map[plan.Key]plan.Hold
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   fakeTracker
+	}{
+		"RemembersHeldChange": {
+			reason: "We remember a change planning held back.",
+			args:   args{tracked: fakeTracker{}, held: map[plan.Key]plan.Hold{k: conflict}},
+			want:   fakeTracker{k: conflict},
+		},
+		"ForgetsMadeChange": {
+			reason: "We forget a change planning made.",
+			args:   args{tracked: fakeTracker{k: conflict}},
+			want:   fakeTracker{},
+		},
+		"KeepsWithheldChange": {
+			reason: "Planning didn't try a change we told it to hold back, so we remember it as it was.",
+			args:   args{tracked: fakeTracker{k: conflict}, withheld: map[plan.Key]plan.Hold{k: conflict}, held: map[plan.Key]plan.Hold{k: unpacking}},
+			want:   fakeTracker{k: conflict},
+		},
+		"RemembersDigestHold": {
+			reason: "Planning decides whether a hold on digests applies, so we remember what it decided.",
+			args:   args{tracked: fakeTracker{}, withheld: map[plan.Key]plan.Hold{k: failed}, held: map[plan.Key]plan.Hold{k: failed}},
+			want:   fakeTracker{k: failed},
+		},
+		"ForgetsReleasedDigestHold": {
+			reason: "Planning released a hold on digests because the tag moved on, so we forget it.",
+			args:   args{tracked: fakeTracker{k: failed}, withheld: map[plan.Key]plan.Hold{k: failed}},
+			want:   fakeTracker{},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			Track(tc.args.tracked, []plan.Package{pkg}, tc.args.withheld, tc.args.held)
+			if diff := cmp.Diff(tc.want, tc.args.tracked); diff != "" {
+				t.Errorf("\n%s\nTrack(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
 func TestBackoffTracker(t *testing.T) {
 	nop040 := plan.Package{Kind: plan.KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", Settings: runtimeDefaults}
 	nop050 := plan.Package{Kind: plan.KindProvider, Name: "provider-nop", Ref: nop + ":v0.5.0", Settings: runtimeDefaults}

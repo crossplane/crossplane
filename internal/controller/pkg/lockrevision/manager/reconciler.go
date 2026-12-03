@@ -26,7 +26,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -192,26 +191,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		r.record.Event(p, event.Normal(reasonInstall, "Package is user-installed now that its spec.package changed"))
 	}
 
-	// Work out which changes are held back. A failed LockRevision holds
-	// back the changes that introduced the packages that failed. Planning
-	// holds back changes it can't make, and we remember those so we can
-	// report them while we aren't planning, and retry them with backoff.
-	// Planning decides whether a hold on the digest a tag moved to
-	// applies, because only it knows where the tag points, so we report
-	// what it decided last.
+	// Work out which changes are held back, both to tell planning and to
+	// report while we aren't planning.
 	pkgs := Plannable(cp.Packages)
-	holds, holding := FailedHolds(cp.LockRevisions, cp.Packages)
-	withheld := maps.Clone(holds)
-	maps.DeleteFunc(holds, func(_ plan.Key, h plan.Hold) bool { return len(h.Digests) > 0 })
-	for k, th := range r.holds.Holds(pkgs) {
-		if _, ok := holds[k]; ok {
-			continue
-		}
-		holds[k] = th.Hold
-		if !th.Due && len(th.Digests) == 0 {
-			withheld[k] = th.Hold
-		}
-	}
+	withheld, holds, holding := Holds(cp, pkgs, r.holds)
 
 	// Only one LockRevision activates at a time. We plan only while none
 	// is activating or about to, so we always plan relative to the active
@@ -230,19 +213,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 		p := r.planner.Plan(ctx, in)
 
-		// Remember what planning held back, and forget what it made.
-		// Planning didn't try what it was told to hold, except where it
-		// decided whether a hold on a digest applies.
-		for _, pkg := range pkgs {
-			if h, ok := withheld[pkg.Key()]; ok && len(h.Digests) == 0 {
-				continue
-			}
-			if h, ok := p.Held[pkg.Key()]; ok {
-				r.holds.Hold(pkg, h)
-				continue
-			}
-			r.holds.Forget(pkg.Key())
-		}
+		// Remember what planning held back, to report it while we
+		// aren't planning and retry it with backoff.
+		Track(r.holds, pkgs, withheld, p.Held)
 		holds = p.Held
 
 		var del []v1alpha1.LockRevision

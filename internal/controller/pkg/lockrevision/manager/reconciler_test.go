@@ -18,6 +18,7 @@ package manager
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"time"
 
@@ -322,14 +323,6 @@ func (w *world) client() *test.MockClient {
 	}
 }
 
-// installedCondition returns a package's Installed condition, without when
-// it last changed.
-func installedCondition(p v1.Package) xpv2.Condition {
-	c := p.GetCondition(v1.TypeInstalled)
-	c.LastTransitionTime = c.LastTransitionTime.Rfc3339Copy()
-	return c
-}
-
 // lockWith returns the Lock, mirroring the supplied packages, with the
 // supplied conditions.
 func lockWith(pkgs []v1beta1.LockPackage, cs ...xpv2.Condition) *v1beta1.Lock {
@@ -364,6 +357,10 @@ func TestReconcile(t *testing.T) {
 		w       *world
 		planner Planner
 
+		// holds are the changes planning last held back. Defaults to
+		// none.
+		holds fakeTracker
+
 		// refresh, if true, resolves every tag whose pull policy is
 		// Always again.
 		refresh bool
@@ -376,6 +373,10 @@ func TestReconcile(t *testing.T) {
 		preconditions []string
 		updated       []client.Object
 		status        []client.Object
+
+		// holds are the changes planning last held back, as the
+		// tracker remembers them after Reconcile.
+		holds fakeTracker
 	}
 
 	nop030 := provider("provider-nop", nop+":v0.3.0")
@@ -407,6 +408,32 @@ func TestReconcile(t *testing.T) {
 	latestRev030 := providerRevision(latest, lLatest030.Revision, nop+":latest", 1, withDigest(dNop030), activeRev(), healthyRev())
 	latest030 := []v1beta1.LockPackage{{Name: lLatest030.Revision, APIVersion: new(plan.APIVersion), Kind: new(plan.KindProvider), Source: nop, Version: "latest", Dependencies: []v1beta1.Dependency{}}}
 	failedLatest040 := lockRevision(2, withBase("lock-1"), withPackages(lLatest040), failed("Provider provider-nop: crashloop"), withFailures(v1alpha1.PackageFailure{Kind: plan.KindProvider, Name: "provider-nop", Message: "crashloop"}))
+	latestRev040 := providerRevision(latest, lLatest040.Revision, nop+":latest", 2, withDigest(dNop040))
+
+	// Planning held back the digest lock-2 moved the tag to.
+	heldLatest040 := plan.Hold{Reason: plan.HoldActivationFailed, Message: "LockRevision lock-2 failed: Provider provider-nop: crashloop", Digests: map[string]string{dNop040: "LockRevision lock-2 failed: Provider provider-nop: crashloop"}}
+	heldLatest := v1beta1.ResolutionFailed(errors.New("planning held back Provider provider-nop (LockRevision lock-2 failed: Provider provider-nop: crashloop)"))
+
+	// The tag moved on to a digest that didn't fail.
+	dNop050 := "sha256:5000000000000000000000000000000000000000000000000000000000000000"
+	lLatest050 := locked(plan.KindProvider, "provider-nop", v1alpha1.InstalledByUser, nop, "latest", dNop050, plan.RevisionName("provider-nop", dNop050, always), always)
+
+	// tagAt040 returns a planner whose registry resolves the tag provider-nop
+	// follows to v0.4.0's digest.
+	tagAt040 := func() Planner {
+		return plan.NewPlanner(registry{
+			nop + ":latest":     {Digest: dNop040, Kind: plan.KindProvider, APIs: nopAPIs},
+			nop + "@" + dNop030: {Digest: dNop030, Kind: plan.KindProvider, APIs: nopAPIs},
+			nop + "@" + dNop040: {Digest: dNop040, Kind: plan.KindProvider, APIs: nopAPIs},
+		}, anyCrossplane{}, plan.ValidatorFn(func(context.Context, plan.Key, *plan.Contents, *plan.Contents) ([]v1alpha1.SchemaChange, error) {
+			return nil, nil
+		}))
+	}
+
+	// provider-nop is upgrading to v0.4.0. Another copy of it, which
+	// planning held back, conflicts with it.
+	dup := provider("upbound-provider-nop", "xpkg.upbound.io/upbound/provider-nop:v0.4.0")
+	upgrading := lockRevision(2, withBase("lock-1"), withPackages(lNop040), activating())
 
 	cases := map[string]struct {
 		reason string
@@ -584,25 +611,104 @@ func TestReconcile(t *testing.T) {
 				w: &world{
 					lock:          lockWith(latest030, v1beta1.ResolutionSucceeded()),
 					pkgs:          []v1.Package{latest},
-					revs:          []v1.PackageRevision{latestRev030, providerRevision(latest, lLatest040.Revision, nop+":latest", 2, withDigest(dNop040))},
+					revs:          []v1.PackageRevision{latestRev030, latestRev040},
 					lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lLatest030), committed()), failedLatest040},
 				},
-				planner: plan.NewPlanner(registry{
-					nop + ":latest":     {Digest: dNop040, Kind: plan.KindProvider, APIs: nopAPIs},
-					nop + "@" + dNop030: {Digest: dNop030, Kind: plan.KindProvider, APIs: nopAPIs},
-					nop + "@" + dNop040: {Digest: dNop040, Kind: plan.KindProvider, APIs: nopAPIs},
-				}, anyCrossplane{}, plan.ValidatorFn(func(context.Context, plan.Key, *plan.Contents, *plan.Contents) ([]v1alpha1.SchemaChange, error) {
-					return nil, nil
-				})),
+				planner: tagAt040(),
 				refresh: true,
 			},
 			want: want{
 				r: reconcile.Result{RequeueAfter: time.Minute},
+				// We remember that planning held back the digest, so we
+				// report it while we aren't planning.
+				holds: fakeTracker{plan.Key{Kind: plan.KindProvider, Name: "provider-nop"}: heldLatest040},
 				status: []client.Object{
 					// The package still runs v0.3.0's digest. Its current
 					// revision is v0.4.0's, which failed.
 					provider("provider-nop", nop+":latest", withPullPolicy(corev1.PullAlways), withStatus([]xpv2.Condition{notInstalledBecause(v1alpha1.ReasonActivationFailed, "LockRevision lock-2 failed: Provider provider-nop: crashloop. "+nop+":latest is still running."), v1.Healthy()}, lLatest040.Revision)),
-					lockWith(latest030, v1beta1.ResolutionFailed(errors.New("planning held back Provider provider-nop (LockRevision lock-2 failed: Provider provider-nop: crashloop)"))),
+					lockWith(latest030, heldLatest),
+				},
+			},
+		},
+		"ReportsHoldsWhileActivating": {
+			reason: "We don't plan while a LockRevision activates, so we report the changes planning last held back.",
+			args: args{
+				w: &world{
+					lock:          lock030,
+					pkgs:          []v1.Package{nop040, dup},
+					revs:          []v1.PackageRevision{rev030, providerRevision(nop040, rNop040, nop+":v0.4.0", 2, withDigest(dNop040))},
+					lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed()), upgrading},
+				},
+				planner: noChange,
+				holds:   fakeTracker{plan.Key{Kind: plan.KindProvider, Name: "upbound-provider-nop"}: plan.Hold{Reason: plan.HoldConflict, Message: "both define nopresources"}},
+			},
+			want: want{
+				r:     reconcile.Result{RequeueAfter: time.Minute},
+				holds: fakeTracker{plan.Key{Kind: plan.KindProvider, Name: "upbound-provider-nop"}: plan.Hold{Reason: plan.HoldConflict, Message: "both define nopresources"}},
+				status: []client.Object{
+					provider("provider-nop", nop+":v0.4.0", withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, rNop040)),
+					provider("upbound-provider-nop", "xpkg.upbound.io/upbound/provider-nop:v0.4.0", withStatus([]xpv2.Condition{notInstalledBecause(v1alpha1.ReasonConflict, "both define nopresources")}, "")),
+					lockWith(mirror030, v1beta1.ResolutionFailed(errors.New("planning held back Provider upbound-provider-nop (both define nopresources)"))),
+				},
+			},
+		},
+		"ReportsTagHoldWhileActivating": {
+			reason: "Planning held back the digest a failed LockRevision moved a tag to. While another LockRevision activates, we report what planning decided.",
+			args: args{
+				w: &world{
+					lock:          lockWith(latest030, v1beta1.ResolutionSucceeded()),
+					pkgs:          []v1.Package{latest},
+					revs:          []v1.PackageRevision{latestRev030},
+					lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lLatest030), committed()), failedLatest040, lockRevision(3, withBase("lock-1"), withPackages(lLatest030), activating())},
+				},
+				planner: noChange,
+				holds:   fakeTracker{plan.Key{Kind: plan.KindProvider, Name: "provider-nop"}: heldLatest040},
+			},
+			want: want{
+				r:     reconcile.Result{RequeueAfter: time.Minute},
+				holds: fakeTracker{plan.Key{Kind: plan.KindProvider, Name: "provider-nop"}: heldLatest040},
+				status: []client.Object{
+					provider("provider-nop", nop+":latest", withPullPolicy(corev1.PullAlways), withStatus([]xpv2.Condition{notInstalledBecause(v1alpha1.ReasonActivationFailed, "LockRevision lock-2 failed: Provider provider-nop: crashloop. "+nop+":latest is still running."), v1.Healthy()}, lLatest030.Revision)),
+					lockWith(latest030, heldLatest),
+				},
+			},
+		},
+		"DoesntReportFailedTagHoldWhileActivating": {
+			reason: "Only planning knows whether a failed LockRevision holds back the digest a tag moved to. Once planning made the change, because the tag moved on, we don't report the failure while it activates.",
+			args: args{
+				w: &world{
+					lock:          lockWith(latest030, v1beta1.ResolutionSucceeded()),
+					pkgs:          []v1.Package{latest},
+					revs:          []v1.PackageRevision{latestRev030, providerRevision(latest, lLatest050.Revision, nop+":latest", 2, withDigest(dNop050))},
+					lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lLatest030), committed()), failedLatest040, lockRevision(3, withBase("lock-1"), withPackages(lLatest050), activating())},
+				},
+				planner: noChange,
+			},
+			want: want{
+				r: reconcile.Result{RequeueAfter: time.Minute},
+				status: []client.Object{
+					provider("provider-nop", nop+":latest", withPullPolicy(corev1.PullAlways), withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, lLatest050.Revision)),
+				},
+			},
+		},
+		"RetriesTagHoldOnceBaseChanges": {
+			reason: "Once another LockRevision commits, the failed one no longer holds back the digest it moved the tag to, though planning last held it back. Planning tries it again, and we forget the hold.",
+			args: args{
+				w: &world{
+					lock:          lockWith(latest030, v1beta1.ResolutionSucceeded()),
+					pkgs:          []v1.Package{latest},
+					revs:          []v1.PackageRevision{latestRev030, latestRev040},
+					lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lLatest030), committed()), failedLatest040, lockRevision(3, withBase("lock-1"), withPackages(lLatest030), committed())},
+				},
+				planner: tagAt040(),
+				holds:   fakeTracker{plan.Key{Kind: plan.KindProvider, Name: "provider-nop"}: heldLatest040},
+				refresh: true,
+			},
+			want: want{
+				r:       reconcile.Result{RequeueAfter: time.Minute},
+				created: []client.Object{new(lockRevision(4, withBase("lock-3"), withPackages(lLatest040), withChanges(v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-nop", From: nop + ":latest", To: nop + ":latest", Schema: v1alpha1.SchemaUnchanged})))},
+				status: []client.Object{
+					provider("provider-nop", nop+":latest", withPullPolicy(corev1.PullAlways), withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, lLatest040.Revision)),
 				},
 			},
 		},
@@ -626,7 +732,9 @@ func TestReconcile(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			r := NewReconciler(tc.args.w.client(), time.Minute, WithPlanner(tc.args.planner), WithRefresher(RefresherFn(func(plan.Key) bool { return tc.args.refresh })))
+			holds := fakeTracker{}
+			maps.Copy(holds, tc.args.holds)
+			r := NewReconciler(tc.args.w.client(), time.Minute, WithPlanner(tc.args.planner), WithHoldTracker(holds), WithRefresher(RefresherFn(func(plan.Key) bool { return tc.args.refresh })))
 			got, err := r.Reconcile(t.Context(), reconcile.Request{})
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nReconcile(...): -want error, +got error:\n%s", tc.reason, diff)
@@ -649,177 +757,8 @@ func TestReconcile(t *testing.T) {
 			if diff := cmp.Diff(tc.want.status, tc.args.w.status, cmpopts.EquateEmpty(), ignoreTimes); diff != "" {
 				t.Errorf("\n%s\nReconcile(...): -want status, +got status:\n%s", tc.reason, diff)
 			}
-		})
-	}
-}
-
-// TestReconcileReportsHoldsWhileActivating drives Reconcile twice: once while
-// nothing activates, when planning holds a change back, then while a
-// LockRevision activates, when we don't plan. The held change must stay held,
-// in the package's status and the Lock's, though we didn't plan it again.
-func TestReconcileReportsHoldsWhileActivating(t *testing.T) {
-	nop040 := provider("provider-nop", nop+":v0.4.0")
-	dup := provider("upbound-provider-nop", "xpkg.upbound.io/upbound/provider-nop:v0.4.0")
-	conflict := plan.Hold{Reason: plan.HoldConflict, Message: "both define nopresources"}
-
-	w := &world{
-		lock: &v1beta1.Lock{},
-		pkgs: []v1.Package{nop040, dup},
-		revs: []v1.PackageRevision{
-			providerRevision(nop040, rNop030, nop+":v0.3.0", 1, withDigest(dNop030), activeRev()),
-		},
-		lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed())},
-	}
-	planned := 0
-	r := NewReconciler(w.client(), time.Minute,
-		WithHoldTracker(NewBackoffTracker(time.Minute, time.Hour)),
-		WithPlanner(PlannerFn(func(_ context.Context, _ plan.Input) plan.Plan {
-			planned++
-			return plan.Plan{
-				Packages: []v1alpha1.LockedPackage{lNop040},
-				Held:     map[plan.Key]plan.Hold{{Kind: plan.KindProvider, Name: "upbound-provider-nop"}: conflict},
-			}
-		})),
-	)
-
-	// Planning holds the duplicate back, and plans the upgrade.
-	if _, err := r.Reconcile(t.Context(), reconcile.Request{}); err != nil {
-		t.Fatalf("Reconcile(...): %v", err)
-	}
-
-	// The upgrade activates.
-	w.lockRevisions = append(w.lockRevisions, lockRevision(2, withBase("lock-1"), withPackages(lNop040), activating()))
-	w.revs = append(w.revs, providerRevision(nop040, rNop040, nop+":v0.4.0", 2, withDigest(dNop040)))
-	w.status = nil
-	if _, err := r.Reconcile(t.Context(), reconcile.Request{}); err != nil {
-		t.Fatalf("Reconcile(...): %v", err)
-	}
-
-	if planned != 1 {
-		t.Errorf("Reconcile(...): planned %d times, want once: we don't plan while a LockRevision activates", planned)
-	}
-
-	got := map[string]xpv2.Condition{}
-	for _, o := range w.status {
-		switch s := o.(type) {
-		case v1.Package:
-			got[s.GetName()] = installedCondition(s)
-		case *v1beta1.Lock:
-			got["lock"] = s.GetCondition(v1beta1.TypeResolved)
-		}
-	}
-	want := map[string]xpv2.Condition{
-		"provider-nop":         v1.Active(),
-		"upbound-provider-nop": notInstalledBecause(v1alpha1.ReasonConflict, "both define nopresources"),
-		"lock":                 v1beta1.ResolutionFailed(errors.New("planning held back Provider upbound-provider-nop (both define nopresources)")),
-	}
-	if diff := cmp.Diff(want, got, ignoreTimes); diff != "" {
-		t.Errorf("\nWhile a LockRevision activates, a change planning held back stays held, and the Lock reports it.\nReconcile(...): -want status, +got status:\n%s", diff)
-	}
-}
-
-// TestReconcileReportsTagHolds drives a root whose pull policy is Always
-// through several reconciles. Planning decides whether a failed LockRevision
-// holds back the digest its tag moved to, and the package manager reports
-// what it decided while it isn't planning.
-func TestReconcileReportsTagHolds(t *testing.T) {
-	always := v1alpha1.PackageSettings{PackagePullPolicy: "Always", RuntimeConfigName: "default"}
-	dNop050 := "sha256:5000000000000000000000000000000000000000000000000000000000000000"
-	latestAt := func(d string) v1alpha1.LockedPackage {
-		return locked(plan.KindProvider, "provider-nop", v1alpha1.InstalledByUser, nop, "latest", d, plan.RevisionName("provider-nop", d, always), always)
-	}
-	contents := func(d string) plan.Contents { return plan.Contents{Digest: d, Kind: plan.KindProvider, APIs: nopAPIs} }
-	reg := func(latest string) registry {
-		return registry{nop + ":latest": contents(latest), nop + "@" + dNop030: contents(dNop030), nop + "@" + dNop040: contents(dNop040), nop + "@" + dNop050: contents(dNop050)}
-	}
-	held := v1beta1.ResolutionFailed(errors.New("planning held back Provider provider-nop (LockRevision lock-2 failed: Provider provider-nop: crashloop)"))
-
-	type step struct {
-		// latest is the digest the tag resolves to.
-		latest string
-
-		// then are the LockRevisions created after the last step.
-		then []v1alpha1.LockRevision
-	}
-	type want struct {
-		created []string
-		lock    xpv2.Condition
-	}
-	cases := map[string]struct {
-		reason string
-		steps  []step
-		want   want
-	}{
-		"ReportsHoldWhileActivating": {
-			reason: "Planning holds back the digest a failed LockRevision moved the tag to. While another LockRevision activates, the Lock still reports that.",
-			steps: []step{
-				{latest: dNop040},
-				{latest: dNop040, then: []v1alpha1.LockRevision{lockRevision(3, withBase("lock-1"), withPackages(lDummy, latestAt(dNop030)), activating())}},
-			},
-			want: want{lock: held},
-		},
-		"DoesntReportReleasedHold": {
-			reason: "Once the tag moves on, planning makes the change, and the Lock doesn't report the old failure while it activates.",
-			steps: []step{
-				{latest: dNop050},
-				{latest: dNop050, then: []v1alpha1.LockRevision{lockRevision(3, withBase("lock-1"), withPackages(latestAt(dNop050)), activating())}},
-			},
-			want: want{created: []string{"lock-3"}, lock: v1beta1.ResolutionSucceeded()},
-		},
-		"RetriesOnceBaseChanges": {
-			reason: "Once another LockRevision activates, the failed one no longer holds back the digest, though planning held it back before, so planning tries it again.",
-			steps: []step{
-				{latest: dNop040},
-				{latest: dNop040, then: []v1alpha1.LockRevision{lockRevision(3, withBase("lock-1"), withPackages(lDummy, latestAt(dNop030)), committed())}},
-			},
-			want: want{created: []string{"lock-4"}, lock: v1beta1.ResolutionSucceeded()},
-		},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			pkg := provider("provider-nop", nop+":latest", withPullPolicy(corev1.PullAlways))
-			w := &world{
-				lock: &v1beta1.Lock{},
-				pkgs: []v1.Package{pkg, function("function-dummy", dummy+":v0.4.0")},
-				revs: []v1.PackageRevision{providerRevision(pkg, latestAt(dNop030).Revision, nop+":latest", 1, withDigest(dNop030), activeRev(), healthyRev())},
-				lockRevisions: []v1alpha1.LockRevision{
-					lockRevision(1, withPackages(lDummy, latestAt(dNop030)), committed()),
-					lockRevision(2, withBase("lock-1"), withPackages(lDummy, latestAt(dNop040)), failed("Provider provider-nop: crashloop"), withFailures(v1alpha1.PackageFailure{Kind: plan.KindProvider, Name: "provider-nop", Message: "crashloop"})),
-				},
-			}
-			tracker := NewBackoffTracker(time.Minute, time.Hour)
-			for i, s := range tc.steps {
-				w.lockRevisions = append(w.lockRevisions, s.then...)
-				w.status = nil
-				r := NewReconciler(w.client(), time.Minute,
-					WithHoldTracker(tracker),
-					WithRefresher(RefresherFn(func(plan.Key) bool { return true })),
-					WithPlanner(plan.NewPlanner(reg(s.latest), anyCrossplane{}, plan.ValidatorFn(func(context.Context, plan.Key, *plan.Contents, *plan.Contents) ([]v1alpha1.SchemaChange, error) {
-						return nil, nil
-					}))))
-				if _, err := r.Reconcile(t.Context(), reconcile.Request{}); err != nil {
-					t.Fatalf("step %d: Reconcile(...): %v", i, err)
-				}
-				// The world's Lock is what we last wrote.
-				for _, o := range w.status {
-					if l, ok := o.(*v1beta1.Lock); ok {
-						w.lock = l
-					}
-				}
-			}
-
-			var created []string
-			for _, o := range w.created {
-				if _, ok := o.(*v1alpha1.LockRevision); ok {
-					created = append(created, o.GetName())
-				}
-			}
-			if diff := cmp.Diff(tc.want.created, created, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("\n%s\nReconcile(...): -want LockRevisions created, +got:\n%s", tc.reason, diff)
-			}
-			if diff := cmp.Diff(tc.want.lock, w.lock.GetCondition(v1beta1.TypeResolved), ignoreTimes); diff != "" {
-				t.Errorf("\n%s\nReconcile(...): -want Lock Resolved condition, +got:\n%s", tc.reason, diff)
+			if diff := cmp.Diff(tc.want.holds, holds, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nReconcile(...): -want holds, +got holds:\n%s", tc.reason, diff)
 			}
 		})
 	}

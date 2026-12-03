@@ -340,3 +340,22 @@ func newRevision(owner v1.Package, l v1alpha1.LockedPackage, ref string, n int64
 	r.Spec.RuntimeConfigReference = &v1.RuntimeConfigReference{Name: rc}
 	return r
 }
+
+// A fakeTracker is a HoldTracker that remembers what it's told to, and finds
+// no hold due to retry. It returns the holds of the supplied packages, as if
+// none of their specs changed.
+type fakeTracker map[plan.Key]plan.Hold
+
+func (t fakeTracker) Holds(pkgs []plan.Package) map[plan.Key]TrackedHold {
+	out := map[plan.Key]TrackedHold{}
+	for _, p := range pkgs {
+		if h, ok := t[p.Key()]; ok {
+			out[p.Key()] = TrackedHold{Hold: h}
+		}
+	}
+	return out
+}
+
+func (t fakeTracker) Hold(p plan.Package, h plan.Hold) { t[p.Key()] = h }
+
+func (t fakeTracker) Forget(k plan.Key) { delete(t, k) }

@@ -18,6 +18,7 @@ package manager
 
 import (
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -176,6 +177,54 @@ func (r *IntervalRefresher) Refresh(k plan.Key) bool {
 	}
 	r.last[k] = r.now()
 	return true
+}
+
+// Holds returns the changes held back: those planning must hold back, and
+// those to report while the package manager isn't planning. It also returns
+// the names of the failed LockRevisions that hold any back.
+//
+// A failed LockRevision holds back the changes that introduced the packages
+// that failed. Planning holds back changes it can't make, and the supplied
+// tracker remembers them, so they're reported while the package manager isn't
+// planning, and planning retries them with backoff.
+//
+// A hold on the digest a root's tag moved to applies only while the tag
+// resolves to that digest, which only planning knows. So a failed
+// LockRevision's hold on digests goes to planning, and is reported as
+// planning last decided it, which the tracker remembers. The tracker's holds
+// on digests are only reported. The failed LockRevisions they came from may no
+// longer hold them.
+func Holds(cp *ControlPlane, pkgs []plan.Package, t HoldTracker) (withheld, reported map[plan.Key]plan.Hold, holding map[string]bool) {
+	withheld, holding = FailedHolds(cp.LockRevisions, cp.Packages)
+	reported = maps.Clone(withheld)
+	maps.DeleteFunc(reported, func(_ plan.Key, h plan.Hold) bool { return len(h.Digests) > 0 })
+	for k, th := range t.Holds(pkgs) {
+		if _, ok := reported[k]; ok {
+			continue
+		}
+		reported[k] = th.Hold
+		if !th.Due && len(th.Digests) == 0 {
+			withheld[k] = th.Hold
+		}
+	}
+	return withheld, reported, holding
+}
+
+// Track records in the supplied tracker the changes planning held back, and
+// forgets those it made, given the holds it was told to apply. Planning didn't
+// try a change it was told to hold back, unless the hold was on digests, which
+// planning decides whether to apply.
+func Track(t HoldTracker, pkgs []plan.Package, withheld, held map[plan.Key]plan.Hold) {
+	for _, p := range pkgs {
+		if h, ok := withheld[p.Key()]; ok && len(h.Digests) == 0 {
+			continue
+		}
+		if h, ok := held[p.Key()]; ok {
+			t.Hold(p, h)
+			continue
+		}
+		t.Forget(p.Key())
+	}
 }
 
 // FailedHolds returns the changes failed LockRevisions hold back, and the
