@@ -258,12 +258,16 @@ func ReplaceProvider(ctx context.Context, c client.Client, ch Change, o HandOffO
 
 // StopNew stops each changed package's new runtime, and returns the runtimes
 // that haven't stopped yet. A runtime that's inactive and whose hand-off hadn't
-// started never ran, so we don't wait for it.
+// started never ran, so we don't wait for it. A revision that doesn't exist
+// runs no runtime.
 func StopNew(ctx context.Context, c client.Client, cs []Change, external map[string]bool) ([]string, error) {
 	var waiting []string
 	for _, ch := range cs {
+		if !ch.HasRuntime() || ch.Revision == nil {
+			continue
+		}
 		active := ch.Revision.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive
-		if !ch.HasRuntime() || !active && ch.HandOff.StartTime == nil {
+		if !active && ch.HandOff.StartTime == nil {
 			continue
 		}
 		if active {

@@ -246,7 +246,8 @@ func Prune(ctx context.Context, c client.Client, rev v1.PackageRevision, kind, p
 // installed, which expanding them gave to the new revision. It applies each
 // schema as it is, because aborting is only possible until expanding schemas
 // adds fields. The revision controller records what a revision installs in
-// its status.
+// its status. We find what the new revision controls by its name, because
+// someone may have deleted it.
 func RestoreControl(ctx context.Context, c client.Client, a Applier, ch Change) error {
 	for _, ref := range ch.From.GetPackageRevisionStatus().ObjectRefs {
 		gvk := kschema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind)
@@ -260,7 +261,10 @@ func RestoreControl(ctx context.Context, c client.Client, a Applier, ch Change) 
 		if err != nil {
 			return err
 		}
-		if live == nil || !metav1.IsControlledBy(live, ch.Revision) {
+		if live == nil {
+			continue
+		}
+		if ref := metav1.GetControllerOf(live); ref == nil || ref.Kind != ch.HandOff.Kind+"Revision" || ref.Name != ch.Locked.Revision {
 			continue
 		}
 		d, err := a.Desired(ctx, live, ch.From, ch.FromOwner)

@@ -461,6 +461,38 @@ func TestActivation(t *testing.T) {
 				handingOver: 1,
 			},
 		},
+		"DeletingNewRevisionRestores": {
+			reason: "Deleting the new revision a LockRevision locks aborts it, and aborting still restores the old runtime and gives it back control of its schemas.",
+			args: args{
+				objects:  upgradeA(),
+				packages: map[string]*content.Package{ref(providerA2): pkg(widgetsV1())},
+				rollouts: map[string]Rollout{"provider-a-2": {Crashloops: true}},
+				at: map[time.Duration]func(*testing.T, client.Client, *fakeApplier){30 * time.Second: func(t *testing.T, c client.Client, _ *fakeApplier) {
+					t.Helper()
+					rev := &v1.ProviderRevision{}
+					rev.SetName(providerA2.Revision)
+					if err := c.Delete(context.Background(), rev); err != nil {
+						t.Fatalf("cannot delete revision: %v", err)
+					}
+				}},
+				until: 2 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Committed", Phase: v1alpha1.PhaseDone, Finalizer: true},
+						"lock-2": {Active: "Failed", Phase: v1alpha1.PhaseHandOff, OnFailure: v1alpha1.FailureActionAbort, Failures: []string{"Provider/provider-a"}},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{"provider-a-1": v1.PackageRevisionActive},
+					Selectors:     map[string]string{"provider-a": "provider-a-1"},
+					Controllers:   map[string]string{"CustomResourceDefinition/widgets.example.org": "provider-a-1"},
+					Fields:        map[string][]string{"widgets.example.org": {"a"}},
+					Versions:      map[string][]string{"widgets.example.org": {"v1"}},
+					Starts:        map[string]int{"provider-a-1": 2},
+				},
+				handingOver: 1,
+			},
+		},
 		"DeletingRollForwardOnlyActivationKeepsIt": {
 			reason: "Deleting a LockRevision that can only roll forward rolls it forward at once. It becomes active as Degraded, supersedes the one it built on, and stays until a newer one supersedes it, so one is always active.",
 			args: args{

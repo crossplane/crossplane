@@ -456,15 +456,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 	}
 
-	// Activating stops if a package or revision it changes doesn't exist.
-	// Aborting or rolling forward carries on without it.
-	cs = slices.DeleteFunc(cs, func(c Change) bool { return !c.Exists() })
-
 	if lr.GetCondition(v1alpha1.TypeActive).Reason == v1alpha1.ReasonAborting {
 		// Stop the new runtimes before we restore the old ones, so two
 		// runtimes of a provider never run at once. A runtime that
 		// doesn't stop within the deadline won't stop us restoring the
-		// old one, or the activation would never end.
+		// old one, or the activation would never end. We restore the
+		// old runtime of a package whose new revision someone deleted,
+		// too.
 		waiting, err := StopNew(ctx, r.client, cs, r.external)
 		if err != nil && !expired() {
 			return reconcile.Result{}, fail(reasonAbort, errors.Wrap(err, "cannot stop new runtimes"))
@@ -485,6 +483,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 		return reconcile.Result{}, errors.Wrap(resource.IgnoreNotFound(r.finalizer.RemoveFinalizer(ctx, lr)), "cannot remove finalizer")
 	}
+
+	// Activating stops if a package or revision it changes doesn't exist.
+	// Rolling forward carries on without it.
+	cs = slices.DeleteFunc(cs, func(c Change) bool { return !c.Exists() })
 
 	// Activate, or roll forward, in phases. Each phase waits for the one
 	// before it, and we take as many as we can in one reconcile. A phase

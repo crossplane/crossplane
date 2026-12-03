@@ -534,7 +534,16 @@ func (rt *runtimes) observe(t *testing.T, c client.Client) {
 func (rt *runtimes) step(t *testing.T, c client.Client, now time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	for _, rev := range revisions(t, c) {
+	revs := revisions(t, c)
+
+	// Deleting a revision deletes its runtime.
+	for name := range rt.running {
+		if !slices.ContainsFunc(revs, func(r v1.PackageRevision) bool { return r.GetName() == name }) {
+			delete(rt.running, name)
+		}
+	}
+
+	for _, rev := range revs {
 		if _, ok := rev.(v1.PackageRevisionWithRuntime); !ok {
 			continue
 		}
