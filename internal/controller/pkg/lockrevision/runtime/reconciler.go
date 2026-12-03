@@ -69,6 +69,12 @@ const (
 	// over every field it set.
 	FieldOwner = "pkg.crossplane.io/lock-revision-runtime"
 
+	// StrategyFieldOwner is the field manager ClearRollingUpdate patches a
+	// Deployment with. It isn't FieldOwner, because we take over the
+	// fields the other package manager set only while FieldOwner owns
+	// none, and the patch would own some.
+	StrategyFieldOwner = "pkg.crossplane.io/lock-revision-runtime-strategy"
+
 	// How often to check on a runtime whose pods we wait for. Nothing
 	// watches pods, so nothing tells us when they start or stop.
 	podWait = 10 * time.Second
@@ -696,5 +702,5 @@ func ClearRollingUpdate(ctx context.Context, c client.Client, d *appsv1.Deployme
 		return nil
 	}
 	p := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}`))
-	return errors.Wrap(c.Patch(ctx, live, p, client.FieldOwner(FieldOwner)), "cannot patch Deployment")
+	return errors.Wrap(c.Patch(ctx, live, p, client.FieldOwner(StrategyFieldOwner)), "cannot patch Deployment")
 }
