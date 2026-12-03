@@ -412,8 +412,12 @@ func (a *Adopter) AdoptOnce(ctx context.Context) error {
 	if err != nil {
 		return errors.Wrap(err, "cannot observe packages")
 	}
+	// A LockRevision that's being deleted, such as one turning LockRevisions
+	// off ended that another finalizer keeps, doesn't mean this package
+	// manager was running.
 	active := history.Active(cp.LockRevisions)
-	if history.Activating(cp.LockRevisions) != nil || history.Next(cp.LockRevisions) != nil || active == nil && len(cp.LockRevisions) > 0 {
+	kept := slices.ContainsFunc(cp.LockRevisions, func(lr v1alpha1.LockRevision) bool { return !meta.WasDeleted(&lr) })
+	if history.Activating(cp.LockRevisions) != nil || history.Next(cp.LockRevisions) != nil || active == nil && kept {
 		return nil
 	}
 

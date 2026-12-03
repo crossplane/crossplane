@@ -658,6 +658,25 @@ func TestAdoptOnce(t *testing.T) {
 			}},
 			want: want{created: []client.Object{adopted("lock-2", 2, "lock-1", lCfg, lNop)}},
 		},
+		"EndedFirstAdoption": {
+			reason: "LockRevisions were turned off while the first adoption activated. Turning them off deleted its LockRevision, but another finalizer keeps it. Turning LockRevisions on again adopts what runs, numbering its LockRevision after the one that lingers.",
+			args: args{w: &world{
+				pkgs: []v1.Package{nopPkg(nil, nil, nop+":v0.2.1"), cfgPkg},
+				revs: []v1.PackageRevision{nopRev(""), cfgRev},
+				lockRevisions: []v1alpha1.LockRevision{func() v1alpha1.LockRevision {
+					lr := *adopted("lock-1", 1, "", lCfg, lNop)
+					lr.SetFinalizers([]string{"example.org/other"})
+					lr.SetDeletionTimestamp(new(metav1.Now()))
+					lr.Status.Phase = v1alpha1.PhaseHandOff
+					lr.SetConditions(v1alpha1.Failed().WithMessage("Ended because LockRevisions were turned off"))
+					return lr
+				}()},
+			}},
+			want: want{
+				created: []client.Object{adopted("lock-2", 2, "", lCfg, lNop)},
+				patched: []client.Object{nopRev(dNop021), nopPkg(pm, map[string]string{"pkg.crossplane.io/installed-package": nop + ":v0.2.1"}, nop+":v0.2.1")},
+			},
+		},
 		"ListError": {
 			reason: "Adoption returns an error if it can't observe the control plane.",
 			args:   args{w: &world{listErr: errBoom}},
