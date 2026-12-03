@@ -7782,6 +7782,219 @@ starts: {provider-nop@v0.3.1: 2}
 			CurrentPackageManager: {Reason: "deletes the old runtime as soon as the new revision exists, and never restores it", Differs: []string{"Lock", "LockConditions", "Packages", "Revisions", "Controllers", "Deployments", "Services", "Secrets", "Starts"}},
 		},
 	},
+	"FetchErrorPastDeadlineAborts": {
+		Reason:         "An activation that can't fetch a package it changes aborts once it has made no progress for its deadline, and the old runtime keeps running.",
+		Classification: CurrentBug,
+		Evidence:       "Activating a Lock Revision: activation as a whole has the deadline to make progress. An error leaves activation where it was, and the deadline bounds it too, such as a package the registry no longer serves. A LockRevision that misses its deadline aborts. Review finding A1.",
+		Registry: map[string]string{
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1":   "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1",
+			"xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0":   "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0",
+			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0": "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0",
+			"xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1": "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1",
+		},
+		// The function's change takes ReadyFor to activate, long enough to
+		// restart Crossplane before the provider's change starts. Its new
+		// runtime has 20 seconds to become healthy.
+		ReadyFor:           20 * time.Second,
+		ActivationDeadline: 40 * time.Second,
+		Steps: []Step{
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-dummy
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+`),
+			AwaitLockRevision{Reason: "Committed", Locks: []string{"provider-nop@v0.3.1", "function-dummy@v0.4.0"}},
+			Settle{},
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-nop
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  revisionActivationPolicy: Manual
+`),
+			AwaitLockRevision{Reason: "AwaitingApproval"},
+			Settle{},
+			// The function's change needs no approval, so it's planned
+			// first. The provider's change is planned on top of it.
+			Apply(`
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-dummy
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+`),
+			AwaitLockRevision{Reason: "AwaitingApproval", Locks: []string{"function-dummy@v0.4.1", "provider-nop@v0.4.0"}},
+			AwaitLockRevision{Reason: "Activating"},
+			Approve{},
+			// While the function's change activates, the registry stops
+			// serving v0.4.0's digest, and Crossplane's pod moves, emptying
+			// the package cache. Planning waits for the approved change,
+			// so only activation fetches v0.4.0 again, when it expands
+			// the provider's schemas.
+			Fail{Repository: "xpkg.crossplane.io/crossplane-contrib/provider-nop", Reference: "sha256:a52ba8a7a0548d8b709c53462a135affaf5b277c5738053c38d5d7ddfcfb1331", Status: http.StatusNotFound},
+			Restart{EmptyCache: true},
+			AwaitLockRevision{Reason: "Failed"},
+			Settle{},
+		},
+		// The provider's change fails before it hands over, so nothing
+		// stops provider-nop@v0.3.1.
+		Want: MustParseState(`
+lock:
+- name: function-dummy@v0.4.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Function
+  source: xpkg.crossplane.io/crossplane-contrib/function-dummy
+  version: v0.4.1
+- name: provider-nop@v0.3.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
+  version: v0.3.1
+lockConditions:
+- {type: Resolved, status: "False", reason: DependencyResolutionFailed}
+packages:
+- kind: Function
+  name: function-dummy
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  currentRevision: function-dummy@v0.4.1
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+- kind: Provider
+  name: provider-nop
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  currentRevision: provider-nop@v0.4.0
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "False", reason: ActivationFailed}
+revisions:
+- kind: FunctionRevision
+  name: function-dummy@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+  desiredState: Inactive
+- kind: FunctionRevision
+  name: function-dummy@v0.4.1
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: ProviderRevision
+  name: provider-nop@v0.3.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  desiredState: Inactive
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io, controller: ProviderRevision/provider-nop@v0.3.1}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop, controller: ProviderRevision/provider-nop@v0.3.1}
+deployments:
+- name: function-dummy@v0.4.1
+  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1@sha256:b8a8590f61fb002115313d8f5f756675aa6b55ef6c31568ebcbcf65d1f17a727
+  replicas: 1
+  controller: FunctionRevision/function-dummy@v0.4.1
+- name: provider-nop@v0.3.1
+  image: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1@sha256:761d51fed1281d3a272ac88a96f105a99899cfb6798ce380f06fd729a28f40c6
+  replicas: 1
+  controller: ProviderRevision/provider-nop@v0.3.1
+services:
+- {name: function-dummy@v0.4.1, selects: function-dummy@v0.4.1, controller: FunctionRevision/function-dummy@v0.4.1}
+- {name: provider-nop, selects: provider-nop@v0.3.1, controller: Provider/provider-nop}
+secrets:
+- {name: function-dummy@v0.4.1-tls-server, controller: FunctionRevision/function-dummy@v0.4.1}
+- {name: provider-nop-tls-client, controller: Provider/provider-nop}
+- {name: provider-nop-tls-server, controller: Provider/provider-nop}
+lockRevisions:
+- {desiredState: Active, active: "True", reason: Committed, locks: [function-dummy@v0.4.1, provider-nop@v0.3.1]}
+- {desiredState: Active, active: "False", reason: Failed, locks: [function-dummy@v0.4.1, provider-nop@v0.4.0]}
+`),
+		Divergences: map[string]Divergence{
+			CurrentPackageManager: {Reason: "deactivates the running revision as soon as the new revision exists, whatever the activation policy, records the inactive new revision in the Lock, and can't unpack it once the registry stops serving it", Want: new(MustParseState(`
+lock:
+- name: function-dummy@v0.4.1
+  apiVersion: pkg.crossplane.io/v1
+  kind: Function
+  source: xpkg.crossplane.io/crossplane-contrib/function-dummy
+  version: v0.4.1
+- name: provider-nop@v0.4.0
+  apiVersion: pkg.crossplane.io/v1
+  kind: Provider
+  source: xpkg.crossplane.io/crossplane-contrib/provider-nop
+  version: v0.4.0
+lockConditions:
+- {type: Resolved, status: "True", reason: DependencyResolutionSucceeded}
+packages:
+- kind: Function
+  name: function-dummy
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  currentRevision: function-dummy@v0.4.1
+  conditions:
+  - {type: Healthy, status: "True", reason: HealthyPackageRevision}
+  - {type: Installed, status: "True", reason: ActivePackageRevision}
+- kind: Provider
+  name: provider-nop
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+  currentRevision: provider-nop@v0.4.0
+  conditions:
+  - {type: Healthy, status: "False", reason: UnhealthyPackageRevision}
+  - {type: Installed, status: "False", reason: UnpackingPackage}
+revisions:
+- kind: FunctionRevision
+  name: function-dummy@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0
+  desiredState: Inactive
+- kind: FunctionRevision
+  name: function-dummy@v0.4.1
+  package: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  desiredState: Active
+  conditions:
+  - {type: RevisionHealthy, status: "True", reason: HealthyPackageRevision}
+  - {type: RuntimeHealthy, status: "True", reason: HealthyPackageRevision}
+- kind: ProviderRevision
+  name: provider-nop@v0.3.1
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1
+  desiredState: Inactive
+- kind: ProviderRevision
+  name: provider-nop@v0.4.0
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0
+controllers:
+- {object: CustomResourceDefinition/nopresources.nop.crossplane.io}
+- {object: ManagedResourceDefinition/nopresources.nop.crossplane.io}
+- {object: ValidatingWebhookConfiguration/crossplane-provider-provider-nop}
+deployments:
+- name: function-dummy@v0.4.1
+  image: xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.1
+  replicas: 1
+  controller: FunctionRevision/function-dummy@v0.4.1
+services:
+- {name: function-dummy@v0.4.1, selects: function-dummy@v0.4.1, controller: FunctionRevision/function-dummy@v0.4.1}
+- {name: provider-nop, selects: provider-nop@v0.3.1, controller: ProviderRevision/provider-nop@v0.3.1}
+secrets:
+- {name: function-dummy@v0.4.1-tls-server, controller: FunctionRevision/function-dummy@v0.4.1}
+- {name: provider-nop-tls-client, controller: ProviderRevision/provider-nop@v0.3.1}
+- {name: provider-nop-tls-server, controller: ProviderRevision/provider-nop@v0.3.1}
+`))},
+		},
+	},
 	"DeletingActivatingLockRevisionRestoresRuntime": {
 		Reason:         "Deleting a LockRevision while it activates aborts it and restores the old runtime, even when activation can't fetch a package it needs.",
 		Classification: CurrentBug,
