@@ -17,11 +17,14 @@ limitations under the License.
 package packagemanager
 
 import (
+	"cmp"
 	"encoding/json"
 	"flag"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,14 +44,42 @@ func TestScenarios(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for name, sc := range scenarios {
+	// Scenarios that set an activation deadline or readiness window wait on
+	// timers, and take longest. They start first, so the run doesn't end
+	// waiting on one that started late. Go starts parallel subtests in no
+	// particular order, so workers take scenarios from a queue instead, as
+	// many at once as -parallel allows.
+	untimed := func(name string) int {
+		if sc := scenarios[name]; sc.ActivationDeadline != 0 || sc.ReadyFor != 0 {
+			return 0
+		}
+		return 1
+	}
+	type run struct {
+		name string
+		set  ControllerSet
+	}
+	queue := make(chan run, len(scenarios)*len(ControllerSets))
+	for _, name := range slices.SortedFunc(maps.Keys(scenarios), func(a, b string) int {
+		return cmp.Or(cmp.Compare(untimed(a), untimed(b)), cmp.Compare(a, b))
+	}) {
 		for _, set := range ControllerSets {
-			t.Run(name+"/"+set.Name, func(t *testing.T) {
-				t.Parallel()
-				sc.Run(t, f, set, *debug)
-			})
+			queue <- run{name: name, set: set}
 		}
 	}
+	close(queue)
+
+	wg := sync.WaitGroup{}
+	for range flag.Lookup("test.parallel").Value.(flag.Getter).Get().(int) {
+		wg.Go(func() {
+			for r := range queue {
+				t.Run(r.name+"/"+r.set.Name, func(t *testing.T) {
+					scenarios[r.name].Run(t, f, r.set, *debug)
+				})
+			}
+		})
+	}
+	wg.Wait()
 }
 
 var scenarios = map[string]Scenario{
