@@ -626,7 +626,7 @@ func TestReconcile(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			r := NewReconciler(tc.args.w.client(), WithPlanner(tc.args.planner), WithRefresher(RefresherFn(func(plan.Key) bool { return tc.args.refresh })))
+			r := NewReconciler(tc.args.w.client(), time.Minute, WithPlanner(tc.args.planner), WithRefresher(RefresherFn(func(plan.Key) bool { return tc.args.refresh })))
 			got, err := r.Reconcile(t.Context(), reconcile.Request{})
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nReconcile(...): -want error, +got error:\n%s", tc.reason, diff)
@@ -671,7 +671,7 @@ func TestReconcileReportsHoldsWhileActivating(t *testing.T) {
 		lockRevisions: []v1alpha1.LockRevision{lockRevision(1, withPackages(lNop030), committed())},
 	}
 	planned := 0
-	r := NewReconciler(w.client(),
+	r := NewReconciler(w.client(), time.Minute,
 		WithHoldTracker(NewBackoffTracker(time.Minute, time.Hour)),
 		WithPlanner(PlannerFn(func(_ context.Context, _ plan.Input) plan.Plan {
 			planned++
@@ -792,7 +792,7 @@ func TestReconcileReportsTagHolds(t *testing.T) {
 			for i, s := range tc.steps {
 				w.lockRevisions = append(w.lockRevisions, s.then...)
 				w.status = nil
-				r := NewReconciler(w.client(),
+				r := NewReconciler(w.client(), time.Minute,
 					WithHoldTracker(tracker),
 					WithRefresher(RefresherFn(func(plan.Key) bool { return true })),
 					WithPlanner(plan.NewPlanner(reg(s.latest), anyCrossplane{}, plan.ValidatorFn(func(context.Context, plan.Key, *plan.Contents, *plan.Contents) ([]v1alpha1.SchemaChange, error) {

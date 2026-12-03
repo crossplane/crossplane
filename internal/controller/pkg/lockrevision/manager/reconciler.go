@@ -115,12 +115,6 @@ func WithRefresher(rf Refresher) ReconcilerOption {
 	return func(r *Reconciler) { r.refresh = rf }
 }
 
-// WithPollInterval sets how often the Reconciler plans when nothing changes,
-// to retry held back changes and resolve tags again.
-func WithPollInterval(d time.Duration) ReconcilerOption {
-	return func(r *Reconciler) { r.poll = d }
-}
-
 // WithLogger sets the Reconciler's logger.
 func WithLogger(l logging.Logger) ReconcilerOption {
 	return func(r *Reconciler) { r.log = l }
@@ -131,14 +125,16 @@ func WithRecorder(er event.Recorder) ReconcilerOption {
 	return func(r *Reconciler) { r.record = er }
 }
 
-// NewReconciler returns a Reconciler of a control plane's packages.
-func NewReconciler(c client.Client, opts ...ReconcilerOption) *Reconciler {
+// NewReconciler returns a Reconciler of a control plane's packages that plans
+// again each supplied poll interval when nothing changes, to retry held back
+// changes and resolve tags again.
+func NewReconciler(c client.Client, poll time.Duration, opts ...ReconcilerOption) *Reconciler {
 	r := &Reconciler{
 		client:  c,
+		poll:    poll,
 		planner: PlannerFn(func(_ context.Context, in plan.Input) plan.Plan { return plan.Plan{Packages: in.Installed} }),
 		holds:   NopHoldTracker{},
 		refresh: RefresherFn(func(plan.Key) bool { return false }),
-		poll:    time.Minute,
 		log:     logging.NewNopLogger(),
 		record:  event.NewNopRecorder(),
 	}

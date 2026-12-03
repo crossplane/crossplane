@@ -66,11 +66,10 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 	pl := plan.NewPlanner(reg, o.Versioner, manager.NewValidator(mgr.GetClient(), apply.New(mgr.GetClient(), o.Namespace), o.Namespace))
 	ml := o.Logger.WithValues("controller", "lockrevision/manager")
 	mr := event.NewAPIRecorder(mgr.GetEventRecorderFor("lockrevision/manager"), o.EventFilterFunctions...)
-	m := manager.NewReconciler(mgr.GetClient(),
+	m := manager.NewReconciler(mgr.GetClient(), o.PollInterval,
 		manager.WithPlanner(pl),
 		manager.WithHoldTracker(manager.NewBackoffTracker(5*time.Second, 5*time.Minute)),
 		manager.WithRefresher(manager.NewIntervalRefresher(o.PollInterval)),
-		manager.WithPollInterval(o.PollInterval),
 		manager.WithLogger(ml),
 		manager.WithRecorder(mr))
 	ad := adoption.NewAdopter(mgr.GetClient(), reg, adoption.WithLogger(ml), adoption.WithRecorder(mr))
