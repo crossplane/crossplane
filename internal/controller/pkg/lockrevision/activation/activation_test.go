@@ -33,11 +33,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
-	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/history"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
 
@@ -762,7 +762,7 @@ func TestActivation(t *testing.T) {
 					_ = reconcileAll(t, r, c)
 				}
 				rt.step(t, server, clk.now)
-				handingOver = max(handingOver, inHandOff(t, server))
+				handingOver = max(handingOver, rt.handingOver(t, server, clk.now))
 			}
 
 			if diff := cmp.Diff(tc.want.world, observe(t, server, rt), cmpopts.EquateEmpty()); diff != "" {
@@ -798,23 +798,50 @@ func compositionObject(u *unstructured.Unstructured) *unstructured.Unstructured 
 	return u
 }
 
-// inHandOff returns how many runtimes the activating LockRevision is handing
-// over.
-func inHandOff(t *testing.T, c client.Client) int {
+// handingOver returns how many packages are handing their runtimes over while
+// a LockRevision activates or rolls forward, as the runtimes stand-in sees
+// them. A package is handing over unless it runs exactly one runtime, of the
+// revision it should run, and while activating that runtime is ready. Aborting
+// restores every runtime at once, so we don't count while a LockRevision
+// aborts.
+func (rt *runtimes) handingOver(t *testing.T, c client.Client, now time.Time) int {
 	t.Helper()
 	l := &v1alpha1.LockRevisionList{}
 	if err := c.List(context.Background(), l); err != nil {
 		t.Fatalf("cannot list LockRevisions: %v", err)
 	}
-	n := 0
+	var reason xpv2.ConditionReason
 	for _, lr := range l.Items {
-		if !history.IsActivating(&lr) {
+		if r := lr.GetCondition(v1alpha1.TypeActive).Reason; r == v1alpha1.ReasonActivating || r == v1alpha1.ReasonRollingForward {
+			reason = r
+		}
+	}
+	if reason == "" {
+		return 0
+	}
+
+	pkgs := map[string]bool{}
+	running := map[string][]string{}
+	active := map[string][]v1.PackageRevision{}
+	for _, rev := range revisions(t, c) {
+		if _, ok := rev.(v1.PackageRevisionWithRuntime); !ok {
 			continue
 		}
-		for _, ho := range lr.Status.HandOffs {
-			if ho.StartTime != nil && ho.FinishTime == nil {
-				n++
-			}
+		p := rev.GetLabels()[v1.LabelParentPackage]
+		pkgs[p] = true
+		if rt.running[rev.GetName()] {
+			running[p] = append(running[p], rev.GetName())
+		}
+		if rev.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
+			active[p] = append(active[p], rev)
+		}
+	}
+	n := 0
+	for p := range pkgs {
+		settled := len(active[p]) == 1 && len(running[p]) == 1 && running[p][0] == active[p][0].GetName() &&
+			(reason == v1alpha1.ReasonRollingForward || Ready(active[p][0], now, readyFor, rt.external))
+		if !settled {
+			n++
 		}
 	}
 	return n
