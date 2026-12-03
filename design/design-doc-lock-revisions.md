@@ -488,9 +488,11 @@ runs only if its package reference pins a digest. A provider's Service and TLS
 Secrets belong to the Provider rather than a revision, and the controller points
 the Services the Provider controls at the revision that serves. Its webhook
 configurations and conversion webhooks call the Service the Provider controls,
-which the provider's runtime configuration may name. Each revision that runs
-with a ServiceAccount a DeploymentRuntimeConfig names becomes one of its owners,
-without controlling it. A revision activation hasn't activated yet has
+which the provider's runtime configuration may name. An external controller
+that runs runtimes must serve them at the Service named after the provider,
+with the certificate in the Secret `<provider>-tls-server`. Each revision that
+runs with a ServiceAccount a DeploymentRuntimeConfig names becomes one of its
+owners, without controlling it. A revision activation hasn't activated yet has
 `spec.desiredState: Inactive`.
 
 A provider that declares the new `SafeHandoff` capability uses leader election
@@ -567,20 +569,23 @@ someone deletes it, finishes activating without waiting for runtimes to become
 ready or packages to report `Healthy`. It still stops each old runtime before
 it starts the new one. It records anything else it can't finish within the
 deadline in `status.failures`, and skips it. When handing over stalls for the
-deadline, it hands every runtime left over at once, leaving any runtime it
-can't start with its old one. It becomes active with the reason `Degraded`,
-and later changes build on it. A `Degraded` LockRevision doesn't contract its
-schemas, because its runtimes may not convert what's stored. Planning and
-activating the next LockRevision that changes those packages stage their
-schemas from the live ones, so it contracts what the `Degraded` one kept.
+deadline, it hands every runtime left over at once, whatever the concurrency
+limit, and committing finishes any handoff an error interrupted. A runtime it
+can't start keeps its old one, as does a package whose new revision someone
+deletes. It becomes active with the reason `Degraded`, and later changes build
+on it. A `Degraded` LockRevision doesn't contract its schemas, because its
+runtimes may not convert what's stored. Planning and activating the next
+LockRevision that changes those packages stage their schemas from the live
+ones, so it contracts what the `Degraded` one kept.
 
 Stop-then-start has two exceptions. An external controller that runs package
 runtimes, under `--package-runtime=External`, doesn't say when an old runtime
 has stopped. The controller starts the new runtime without waiting, and takes
 the health it reports as given. And so that it finishes, a LockRevision that
 aborts starts the old runtimes if the new ones haven't stopped within the
-deadline, and one that rolls forward starts a new runtime once the deadline has
-passed since its handoff started.
+deadline. One that rolls forward starts a new runtime before its old one has
+stopped once the deadline has passed since its handoff started, or once it
+gives up on handing over.
 
 A LockRevision's `Active` condition says where it is:
 
@@ -592,7 +597,7 @@ A LockRevision's `Active` condition says where it is:
 | `Aborting` | `False` | It failed, and the controller is restoring the runtimes that ran before it. |
 | `RollingForward` | `False` | It failed, and only rolls forward, so the controller is finishing activating it. |
 | `Failed` | `False` | It aborted. `status.failures` says why. |
-| `Committed` | `True` | It's active. It contracts its schemas in phase `Contract`, if they need it. |
+| `Committed` | `True` | It's active. It contracts its schemas in phase `Contract`, if they need it, and the condition's message says if it gave up. |
 | `Degraded` | `True` | It's active, but a package it changed failed after it could only roll forward. |
 | `Superseded` | `False` | A newer LockRevision committed. |
 
@@ -720,10 +725,10 @@ A LockRevision has these fields. Every field of the spec except
 | `status.conditions` | `Active`, whose reason says where the LockRevision is, and `Synced`, which is `False` while a step of activation fails. |
 | `status.phase` | The furthest phase activation has reached. |
 | `status.onFailure` | `Abort` or `RollForward`: what activation does if the LockRevision fails before it commits. |
-| `status.progressTime` | When activation last finished a phase, or started or finished a runtime's handoff. Activation stops once it hasn't progressed for the deadline. |
+| `status.progressTime` | When activation last made progress, such as by finishing a phase or a runtime's handoff, or migrating a page of stored objects. Once it hasn't progressed for the deadline, activating stops, and aborting, rolling forward, or contracting gives up on what it waits for. |
 | `status.handOffs[]` | For each package the LockRevision changes, the revision it hands over `from`, and when its runtime's handoff started and finished. |
 | `status.migration` | Which API's stored objects activation is migrating while it contracts schemas, and where it got to. |
-| `status.failures[]` | The packages that failed to become ready, if the LockRevision failed or is degraded. |
+| `status.failures[]` | Each package that failed, if the LockRevision failed or became `Degraded`. A failure the controller can't pin on a package, such as a stalled phase or a deletion, names the LockRevision itself. |
 
 Activation adds the `pkg.crossplane.io/activation` finalizer to a LockRevision
 while it activates and while it's active.
