@@ -142,8 +142,12 @@ func runningRevision(cp *ControlPlane, p v1.Package) v1.PackageRevision {
 	if locked != nil && locked.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
 		return locked
 	}
+	// An adopted LockRevision's revisions already run.
 	starting := map[string]bool{}
 	for _, lr := range cp.LockRevisions {
+		if history.IsAdopted(&lr) {
+			continue
+		}
 		if l, ok := history.Packages(&lr)[KeyOf(p)]; ok && (history.IsActivating(&lr) || !history.IsStarted(&lr) && !meta.WasDeleted(&lr)) {
 			starting[l.Revision] = true
 		}

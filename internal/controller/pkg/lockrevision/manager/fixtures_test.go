@@ -313,6 +313,10 @@ func withConditions(c ...xpv2.Condition) lrMod {
 }
 
 // activating LockRevisions are partway through activation.
+func adopted() lrMod {
+	return func(lr *v1alpha1.LockRevision) { lr.Spec.Origin = v1alpha1.LockRevisionAdopted }
+}
+
 func activating() lrMod {
 	return func(lr *v1alpha1.LockRevision) {
 		lr.Status.Phase = v1alpha1.PhaseHandOff

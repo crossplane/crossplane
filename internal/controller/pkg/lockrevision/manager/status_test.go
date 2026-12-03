@@ -292,6 +292,27 @@ func TestSetStatus(t *testing.T) {
 			},
 			want: want{p: provider("provider-nop", nop+":v0.4.0", withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, rNop040))},
 		},
+		"AdoptingRunningRevision": {
+			reason: "While adoption's LockRevision activates, a package whose revision it locks reports that revision's health. The revision already runs, though the LockRevision that was active locks one that's stopped.",
+			args: args{
+				cp: &ControlPlane{
+					Revisions: []v1.PackageRevision{
+						providerRevision(nop030, rNop030, nop+":v0.3.0", 1, withDigest(dNop030), stoppedRev()),
+						providerRevision(nop040, "provider-nop-other", nop+":v0.4.0", 2, withDigest(dNop040), activeRev(), healthyRev()),
+					},
+					LockRevisions: []v1alpha1.LockRevision{
+						lockRevision(1, withPackages(lNop030), committed()),
+						lockRevision(2, withBase("lock-1"), withPackages(func() v1alpha1.LockedPackage {
+							l := lNop040
+							l.Revision = "provider-nop-other"
+							return l
+						}()), adopted(), activating()),
+					},
+				},
+				p: provider("provider-nop", nop+":v0.4.0"),
+			},
+			want: want{p: provider("provider-nop", nop+":v0.4.0", withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, "provider-nop-other"))},
+		},
 		"HandingOverFromStoppedRevision": {
 			reason: "While a LockRevision hands a package over from the revision the active one locks, the package reports that revision's health, even once it has stopped and before the new one runs.",
 			args: args{
