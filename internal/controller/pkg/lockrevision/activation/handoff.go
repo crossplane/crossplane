@@ -100,8 +100,14 @@ func HandOff(ctx context.Context, c client.Client, lr *v1alpha1.LockRevision, cs
 				waiting = append(waiting, fmt.Sprintf("%s waits its turn to hand over", ch.Key()))
 				continue
 			}
+			// We record that a hand-off started before we take a
+			// step, so we never start or stop a runtime whose
+			// hand-off we haven't recorded. Aborting only stops what
+			// we recorded.
 			ho.StartTime = &metav1.Time{Time: o.Now}
 			busy++
+			waiting = append(waiting, fmt.Sprintf("starting to hand %s over", ch.Key()))
+			continue
 		}
 		finished, msg, err := HandOver(ctx, c, ch, o)
 		if err != nil {
@@ -191,15 +197,16 @@ func HandOver(ctx context.Context, c client.Client, ch Change, o HandOffOptions)
 }
 
 // StopNew stops each changed package's new runtime, and returns the runtimes
-// that haven't stopped yet. A runtime whose hand-off hadn't started never ran,
-// so we don't wait for it.
+// that haven't stopped yet. A runtime that's inactive and whose hand-off hadn't
+// started never ran, so we don't wait for it.
 func StopNew(ctx context.Context, c client.Client, cs []Change, external map[string]bool) ([]string, error) {
 	var waiting []string
 	for _, ch := range cs {
-		if !ch.HasRuntime() || ch.HandOff.StartTime == nil {
+		active := ch.Revision.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive
+		if !ch.HasRuntime() || !active && ch.HandOff.StartTime == nil {
 			continue
 		}
-		if ch.Revision.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionActive {
+		if active {
 			if err := SetDesiredState(ctx, c, ch.Revision, v1.PackageRevisionInactive); err != nil {
 				return nil, err
 			}

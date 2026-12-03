@@ -346,7 +346,7 @@ func TestActivation(t *testing.T) {
 				},
 				packages: map[string]*content.Package{ref(providerA2): pkg(), ref(providerB2): pkg()},
 				rollouts: map[string]Rollout{"provider-a-2": {Crashloops: true}},
-				down:     [2]time.Duration{15 * time.Second, 90 * time.Second},
+				down:     [2]time.Duration{20 * time.Second, 90 * time.Second},
 				until:    3 * time.Minute,
 			},
 			want: want{
