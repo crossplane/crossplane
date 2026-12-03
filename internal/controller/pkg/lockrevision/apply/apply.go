@@ -108,23 +108,13 @@ func (a *Applier) Desired(ctx context.Context, o *unstructured.Unstructured, rev
 	owner := meta.AsOwner(meta.TypedReferenceTo(pkg, pkg.GetObjectKind().GroupVersionKind()))
 	out.SetOwnerReferences([]metav1.OwnerReference{ctrl, owner})
 
-	if out.GroupVersionKind().GroupKind() == content.MRD {
-		// The activation policy controller decides whether an MRD is
-		// active, so the package only ever activates one. An MRD can't
-		// become inactive once it's active, so we keep the state of one
-		// that is. We may have applied that state when we staged the
-		// live MRD, and would remove it if we stopped applying it.
-		if s, _, _ := unstructured.NestedString(out.Object, "spec", "state"); s != string(extv1alpha1.ManagedResourceDefinitionActive) {
-			unstructured.RemoveNestedField(out.Object, "spec", "state")
-			live := &extv1alpha1.ManagedResourceDefinition{}
-			err := a.client.Get(ctx, types.NamespacedName{Name: out.GetName()}, live)
-			if resource.IgnoreNotFound(err) != nil {
-				return nil, errors.Wrapf(err, "cannot get ManagedResourceDefinition %s", out.GetName())
-			}
-			if err == nil && live.Spec.State.IsActive() {
-				_ = unstructured.SetNestedField(out.Object, string(extv1alpha1.ManagedResourceDefinitionActive), "spec", "state")
-			}
+	if out.GroupVersionKind().GroupKind() == content.MRD && !IsActiveMRD(out) {
+		live := &extv1alpha1.ManagedResourceDefinition{}
+		err := a.client.Get(ctx, types.NamespacedName{Name: out.GetName()}, live)
+		if resource.IgnoreNotFound(err) != nil {
+			return nil, errors.Wrapf(err, "cannot get ManagedResourceDefinition %s", out.GetName())
 		}
+		SetMRDState(out, err == nil && live.Spec.State.IsActive())
 	}
 
 	if !NeedsCA(out) {
@@ -154,6 +144,28 @@ func (a *Applier) Desired(ctx context.Context, o *unstructured.Unstructured, rev
 		return nil, err
 	}
 	return out, nil
+}
+
+// IsActiveMRD returns true if an MRD's state is Active.
+func IsActiveMRD(o *unstructured.Unstructured) bool {
+	s, _, _ := unstructured.NestedString(o.Object, "spec", "state")
+	return s == string(extv1alpha1.ManagedResourceDefinitionActive)
+}
+
+// SetMRDState sets the state an MRD a package installs applies with. The
+// activation policy controller decides whether an MRD is active, so the
+// package only ever activates one. An MRD can't become inactive once it's
+// active, so we keep the state of one that's live and active. Staging the live
+// MRD may have applied that state, and applying the MRD without it would
+// remove it.
+func SetMRDState(o *unstructured.Unstructured, liveActive bool) {
+	if IsActiveMRD(o) {
+		return
+	}
+	unstructured.RemoveNestedField(o.Object, "spec", "state")
+	if liveActive {
+		_ = unstructured.SetNestedField(o.Object, string(extv1alpha1.ManagedResourceDefinitionActive), "spec", "state")
+	}
 }
 
 // ProviderServices returns the Services in the supplied namespace that the

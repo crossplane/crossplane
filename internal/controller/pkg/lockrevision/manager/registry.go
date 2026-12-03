@@ -139,8 +139,12 @@ func (v *Validator) Validate(ctx context.Context, k plan.Key, from, to *plan.Con
 			return nil, err
 		}
 
-		// Dry-run each stage the change applies.
+		// Dry-run each stage the change applies, with the MRD state
+		// activation applies.
 		for _, stage := range []*unstructured.Unstructured{schema.Expand(live, o), schema.Promote(live, o)} {
+			if stage.GroupVersionKind().GroupKind() == content.MRD {
+				apply.SetMRDState(stage, live != nil && apply.IsActiveMRD(live))
+			}
 			if err := v.dryRun.DryRun(ctx, stage); err != nil {
 				return nil, errors.Wrapf(err, "%s would install an invalid %s %s", k, o.GetKind(), o.GetName())
 			}

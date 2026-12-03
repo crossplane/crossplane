@@ -35,6 +35,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/apply"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/content"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
 )
@@ -101,6 +102,20 @@ func byKind(fns map[string]test.MockGetFn) test.MockGetFn {
 	}
 }
 
+// mrd returns an MRD whose spec has the supplied properties.
+func mrd(name string, props map[string]any) *unstructured.Unstructured {
+	u := crd(name, props)
+	u.SetAPIVersion("apiextensions.crossplane.io/v1alpha1")
+	u.SetKind("ManagedResourceDefinition")
+	return u
+}
+
+// withState returns an MRD with the supplied state.
+func withState(u *unstructured.Unstructured, state string) *unstructured.Unstructured {
+	_ = unstructured.SetNestedField(u.Object, state, "spec", "state")
+	return u
+}
+
 // withKept returns a copy of a CRD that also serves v1alpha0, a version an
 // earlier LockRevision didn't contract.
 func withKept(u *unstructured.Unstructured) *unstructured.Unstructured {
@@ -124,16 +139,17 @@ func serves(u *unstructured.Unstructured, version string) bool {
 
 // A dryRunner records what it dry-runs. It fails to dry-run objects of the
 // supplied kind, and, like the API server, schemas that don't serve the
-// version objects are stored at.
+// version objects are stored at, and MRDs that would become inactive.
 type dryRunner struct {
 	fail   string
 	stored string
+	active bool
 	runs   []string
 }
 
 func (d *dryRunner) DryRun(_ context.Context, o *unstructured.Unstructured) error {
 	d.runs = append(d.runs, o.GetKind()+"/"+o.GetName())
-	if o.GetKind() == d.fail || d.stored != "" && !serves(o, d.stored) {
+	if o.GetKind() == d.fail || d.stored != "" && !serves(o, d.stored) || d.active && o.GetKind() == "ManagedResourceDefinition" && !apply.IsActiveMRD(o) {
 		return errBoom
 	}
 	return nil
@@ -193,6 +209,7 @@ func TestValidatorValidate(t *testing.T) {
 		client *test.MockClient
 		fail   string
 		stored string
+		active bool
 	}
 	type args struct {
 		k        plan.Key
@@ -221,6 +238,10 @@ func TestValidatorValidate(t *testing.T) {
 	// getLive gets the supplied installed CRD.
 	getLive := func(u *unstructured.Unstructured) test.MockGetFn {
 		return test.NewMockGetFn(nil, func(o client.Object) error {
+			if uo, ok := o.(*unstructured.Unstructured); ok {
+				uo.Object = u.DeepCopy().Object
+				return nil
+			}
 			return runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, o)
 		})
 	}
@@ -312,6 +333,22 @@ func TestValidatorValidate(t *testing.T) {
 				runs: []string{"CustomResourceDefinition/" + crdName, "CustomResourceDefinition/" + crdName},
 			},
 		},
+		"KeepsActiveMRDState": {
+			reason: "Each stage keeps an MRD the activation policy controller activated active, as activation applies it, so the API server doesn't reject it for becoming inactive.",
+			params: params{
+				client: &test.MockClient{MockGet: byKind(map[string]test.MockGetFn{"ManagedResourceDefinition": getLive(withState(mrd(crdName, map[string]any{"a": str}), "Active"))})},
+				active: true,
+			},
+			args: args{
+				k:    nopKey,
+				from: contents(mrd(crdName, map[string]any{"a": str})),
+				to:   contents(mrd(crdName, map[string]any{"a": str, "b": str})),
+			},
+			want: want{
+				sc:   []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaFieldAdded, API: crdName, Version: "v1alpha1", Field: "spec.b"}},
+				runs: []string{"ManagedResourceDefinition/" + crdName, "ManagedResourceDefinition/" + crdName, "CustomResourceDefinition/" + crdName},
+			},
+		},
 		"SchemaRejected": {
 			reason: "We should return an error if the API server would reject a schema.",
 			params: params{fail: "CustomResourceDefinition"},
@@ -384,7 +421,7 @@ func TestValidatorValidate(t *testing.T) {
 				c = &test.MockClient{MockGet: notFound}
 			}
 			c.MockScheme = func() *runtime.Scheme { return s }
-			d := &dryRunner{fail: tc.params.fail, stored: tc.params.stored}
+			d := &dryRunner{fail: tc.params.fail, stored: tc.params.stored, active: tc.params.active}
 			got, err := NewValidator(c, d, namespace).Validate(t.Context(), tc.args.k, tc.args.from, tc.args.to)
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nValidate(...): -want error, +got error:\n%s", tc.reason, diff)
