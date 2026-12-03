@@ -493,12 +493,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		case !expired():
 			return reconcile.Result{}, fail(reasonActivate, err)
 		case mode == v1alpha1.ReasonActivating:
-			return reconcile.Result{}, stop([]v1alpha1.PackageFailure{{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: err.Error()}})
+			return reconcile.Result{}, stop([]v1alpha1.PackageFailure{LockRevisionFailure(lr, err.Error())})
 		case mode == v1alpha1.ReasonAborting:
 			r.record.Event(lr, event.Warning(reasonAbort, errors.Wrap(err, "Gave up restoring old runtimes after the activation deadline")))
 			return reconcile.Result{}, aborted()
 		}
-		f := v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: "gave up rolling forward after the activation deadline: " + err.Error()}
+		f := LockRevisionFailure(lr, "gave up rolling forward after the activation deadline: "+err.Error())
 		lr.Status.Failures = append(lr.Status.Failures, f)
 		r.record.Event(lr, event.Warning(reasonRollForward, errors.New(f.Message)))
 		return reconcile.Result{}, commit(v1alpha1.Degraded().WithMessage(Describe(lr.Status.Failures)), false)
@@ -690,7 +690,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			// We're rolling forward, and gave up on the phase. We
 			// record what we gave up on, and carry on.
-			f := v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: fmt.Sprintf("gave up on phase %s after the activation deadline: %s", lr.Status.Phase, why)}
+			f := LockRevisionFailure(lr, fmt.Sprintf("gave up on phase %s after the activation deadline: %s", lr.Status.Phase, why))
 			lr.Status.Failures = append(lr.Status.Failures, f)
 			r.record.Event(lr, event.Warning(reasonRollForward, errors.New(f.Message)))
 		}

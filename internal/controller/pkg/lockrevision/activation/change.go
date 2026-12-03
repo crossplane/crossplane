@@ -297,7 +297,7 @@ func LoadChanges(ctx context.Context, c, confirm client.Reader, lr *v1alpha1.Loc
 // those failures.
 func Failures(lr *v1alpha1.LockRevision, cs []Change, now time.Time, o Options) []v1alpha1.PackageFailure {
 	if meta.WasDeleted(lr) {
-		return []v1alpha1.PackageFailure{{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: "the LockRevision was deleted"}}
+		return []v1alpha1.PackageFailure{LockRevisionFailure(lr, "the LockRevision was deleted")}
 	}
 	for _, c := range cs {
 		switch {
@@ -346,7 +346,13 @@ func Stalled(lr *v1alpha1.LockRevision, cs []Change, deadline time.Duration, why
 		return out
 	}
 	msg := fmt.Sprintf("phase %s made no progress within %s: %s", lr.Status.Phase, deadline, why)
-	return []v1alpha1.PackageFailure{{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: msg}}
+	return []v1alpha1.PackageFailure{LockRevisionFailure(lr, msg)}
+}
+
+// LockRevisionFailure returns a failure of a LockRevision that isn't any one
+// package's, like a deadline passing.
+func LockRevisionFailure(lr *v1alpha1.LockRevision, msg string) v1alpha1.PackageFailure {
+	return v1alpha1.PackageFailure{Kind: v1alpha1.LockRevisionKind, Name: lr.GetName(), Message: msg}
 }
 
 // Unhealthy returns why each package a LockRevision changes whose new revision
