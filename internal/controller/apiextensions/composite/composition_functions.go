@@ -31,6 +31,7 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -399,6 +400,20 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 
 			s := &corev1.Secret{}
 			if err := c.client.Get(ctx, client.ObjectKey{Namespace: cs.SecretRef.Namespace, Name: cs.SecretRef.Name}, s); err != nil {
+				// If the secret is not found and the credential is optional,
+				// skip it and continue with the pipeline. Record an event to
+				// inform users the optional credential was not found.
+				if kerrors.IsNotFound(err) && ptr.Deref(cs.ResolvePolicy, v1.CredentialResolvePolicyRequired) == v1.CredentialResolvePolicyOptional {
+					events = append(events, TargetedEvent{
+						Event: event.Normal(reasonCompose, fmt.Sprintf("Optional credential %q not found (secret %s/%s does not exist), continuing without it",
+							cs.Name, cs.SecretRef.Namespace, cs.SecretRef.Name)),
+						Detail: fmt.Sprintf("Pipeline step %q", fn.Step),
+						Target: CompositionTargetComposite,
+					})
+					continue
+				}
+				// For required credentials or non-NotFound errors (e.g., permission errors),
+				// always return the error.
 				return CompositionResult{}, errors.Wrapf(err, errFmtGetCredentialsFromSecret, fn.Step, cs.Name)
 			}
 
@@ -586,13 +601,9 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		}
 
 		// If the XR is namespaced then the composed resource must be too.
-		// NOTE(lsviben): We only check resources which do not have a namespace
-		// set, although the namespace for all resources composed by a
-		// namespaced XR is set in the RenderComposedResourceMetadata
-		// step. But as in the previous step we set the namespace of observed
-		// resources, we are effectively checking only once per resource,
-		// before we create it.
-		if xr.GetNamespace() != "" && cd.GetNamespace() == "" {
+		// Check every resource, even if it has a namespace set, because
+		// functions can set one on cluster scoped resources.
+		if xr.GetNamespace() != "" {
 			isNs, err := c.client.IsObjectNamespaced(cd)
 			if err != nil {
 				return CompositionResult{}, errors.Wrapf(err, errFmtGetResourceMapping, name, cd.GetKind(), cd.GetName())
