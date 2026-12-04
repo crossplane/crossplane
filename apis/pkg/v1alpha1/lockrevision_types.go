@@ -204,6 +204,42 @@ type LockedDependency struct {
 	ConstraintCheck ConstraintCheck `json:"constraintCheck,omitempty"`
 }
 
+// Limits on what a LockRevision records that packages and their metadata
+// decide. Each matches the validation markers of the fields it limits.
+const (
+	// MaxPackages a LockRevision locks.
+	MaxPackages = 1024
+
+	// MaxChanges a LockRevision makes.
+	MaxChanges = 1024
+
+	// MaxAPIs a locked package records.
+	MaxAPIs = 4096
+
+	// MaxDependencies a locked package records.
+	MaxDependencies = 256
+
+	// MaxSourceLength of a locked package's source, or a dependency's
+	// package.
+	MaxSourceLength = 512
+
+	// MaxDependencyAPIVersionLength of a dependency's apiVersion.
+	MaxDependencyAPIVersionLength = 128
+
+	// MaxDependencyKindLength of a dependency's kind.
+	MaxDependencyKindLength = 63
+
+	// MaxConstraintsLength of a dependency's constraints.
+	MaxConstraintsLength = 256
+
+	// MaxPullSecrets a locked package's settings name.
+	MaxPullSecrets = 64
+
+	// MaxCommonMetadata is the most common labels, or common annotations,
+	// a locked package's settings record.
+	MaxCommonMetadata = 256
+)
+
 // A LockedPackage is a package a LockRevision installs, pinned to a digest.
 type LockedPackage struct {
 	// APIVersion of the package.

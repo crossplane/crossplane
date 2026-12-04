@@ -33,6 +33,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 
@@ -364,8 +365,8 @@ type attempt struct {
 	sc   map[Key][]v1alpha1.SchemaChange
 }
 
-// try to accept the supplied changes, resolving then validating them relative
-// to the supplied base packages.
+// try to accept the supplied changes, relative to the supplied base packages.
+// It resolves them, checks a LockRevision can record them, then validates them.
 func (p *planner) try(ctx context.Context, keys []Key, base []v1alpha1.LockedPackage) (attempt, error) {
 	a := attempt{keys: keys}
 	accepted := map[Key]bool{}
@@ -374,6 +375,9 @@ func (p *planner) try(ctx context.Context, keys []Key, base []v1alpha1.LockedPac
 	}
 	var err error
 	if a.res, err = resolve(ctx, p, accepted); err != nil {
+		return a, err
+	}
+	if err := fits(base, a.res.packages, a.res.replaced); err != nil {
 		return a, err
 	}
 	a.sc, err = p.validate(ctx, base, a.res.packages, a.res.replaced)
@@ -671,6 +675,43 @@ func unapprovedBreaking(in Input, from, to attempt, candidates []Key) bool {
 		}
 	}
 	return false
+}
+
+// fits returns an error if a LockRevision can't record the supplied packages,
+// or the changes to them from the supplied base packages, because they exceed
+// a limit of the LockRevision API. The API server would refuse to create the
+// LockRevision, and with it every other change it makes.
+func fits(base, pkgs []v1alpha1.LockedPackage, replaced map[Key]Key) error {
+	if len(pkgs) > v1alpha1.MaxPackages {
+		return errors.Errorf("a LockRevision can lock at most %d packages, not %d", v1alpha1.MaxPackages, len(pkgs))
+	}
+	if n := len(changes(base, pkgs, replaced, nil)); n > v1alpha1.MaxChanges {
+		return errors.Errorf("a LockRevision can make at most %d changes, not %d", v1alpha1.MaxChanges, n)
+	}
+	for _, l := range pkgs {
+		k := KeyOf(l)
+		switch {
+		case len(l.Source) > v1alpha1.MaxSourceLength:
+			return errors.Errorf("%s's source is longer than the %d characters a LockRevision can record", k, v1alpha1.MaxSourceLength)
+		case len(l.APIs) > v1alpha1.MaxAPIs:
+			return errors.Errorf("%s defines %d APIs, more than the %d a LockRevision can record", k, len(l.APIs), v1alpha1.MaxAPIs)
+		case len(l.Dependencies) > v1alpha1.MaxDependencies:
+			return errors.Errorf("%s has %d dependencies, more than the %d a LockRevision can record", k, len(l.Dependencies), v1alpha1.MaxDependencies)
+		case len(l.Settings.PackagePullSecrets) > v1alpha1.MaxPullSecrets:
+			return errors.Errorf("%s has %d package pull secrets, more than the %d a LockRevision can record", k, len(l.Settings.PackagePullSecrets), v1alpha1.MaxPullSecrets)
+		case len(l.Settings.CommonLabels) > v1alpha1.MaxCommonMetadata || len(l.Settings.CommonAnnotations) > v1alpha1.MaxCommonMetadata:
+			return errors.Errorf("%s has more than the %d common labels or annotations a LockRevision can record", k, v1alpha1.MaxCommonMetadata)
+		}
+		for _, d := range l.Dependencies {
+			if len(d.Package) > v1alpha1.MaxSourceLength ||
+				len(d.Constraints) > v1alpha1.MaxConstraintsLength ||
+				len(ptr.Deref(d.APIVersion, "")) > v1alpha1.MaxDependencyAPIVersionLength ||
+				len(ptr.Deref(d.Kind, "")) > v1alpha1.MaxDependencyKindLength {
+				return errors.Errorf("%s's dependency on %s is longer than a LockRevision can record", k, d.Package)
+			}
+		}
+	}
+	return nil
 }
 
 // changes computes the changes to packages from one set to another.

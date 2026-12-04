@@ -45,6 +45,7 @@ const (
 	account      = "xpkg.crossplane.io/crossplane-contrib/provider-aws-account"
 	upAccount    = "xpkg.upbound.io/upbound/provider-aws-account"
 	halfFamily   = "xpkg.example.org/acme/provider-half-family"
+	huge         = "xpkg.example.org/acme/provider-huge"
 	dummy        = "xpkg.crossplane.io/crossplane-contrib/function-dummy"
 	fnUpgrade    = "xpkg.crossplane.io/crossplane/e2e-composition-function-upgrade"
 	dependsOnDig = "xpkg.upbound.io/crossplane/e2e-depends-on-digest"
@@ -78,6 +79,7 @@ const (
 	dAccount290   = "sha256:24daad64969e7a0663ecad46c4d04f280ec7c32d039dae7eaf3af47aaa4d8ef9"
 	dUpAccount290 = "sha256:3000000000000000000000000000000000000000000000000000000000000000"
 	dHalfFamily   = "sha256:4000000000000000000000000000000000000000000000000000000000000000"
+	dHuge         = "sha256:5000000000000000000000000000000000000000000000000000000000000000"
 	dDummy040     = "sha256:4f653679708df928c0b150700786339ec9ecb23bbb87210813b97ec7280e64ae"
 	dDummy041     = "sha256:b8a8590f61fb002115313d8f5f756675aa6b55ef6c31568ebcbcf65d1f17a727"
 	dFnUpgrade010 = "sha256:1f8db177abb49b42b57e6311066e415cb3cb0874c6a5130e59932ef1e234c406"
@@ -236,6 +238,12 @@ func registry() fakeRegistry {
 		{Provider: new(upFamilyAWS), Version: ">= 0.0.0"},
 	}})
 	add(halfFamily, "v1.0.0", Contents{Digest: dHalfFamily, Kind: KindProvider, APIs: familyAPIs[:2]})
+	// provider-huge defines more APIs than a LockRevision can record.
+	hugeAPIs := make([]string, v1alpha1.MaxAPIs+1)
+	for i := range hugeAPIs {
+		hugeAPIs[i] = fmt.Sprintf("things%d.example.org", i)
+	}
+	add(huge, "v1.0.0", Contents{Digest: dHuge, Kind: KindProvider, APIs: hugeAPIs})
 	add(dummy, "v0.4.0", Contents{Digest: dDummy040, Kind: KindFunction})
 	add(dummy, "v0.4.1", Contents{Digest: dDummy041, Kind: KindFunction})
 	add(fnUpgrade, "v0.1.0", Contents{Digest: dFnUpgrade010, Kind: KindConfiguration, Dependencies: []pkgmetav1.Dependency{
@@ -1140,6 +1148,52 @@ func TestPlan(t *testing.T) {
 						Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaBreaking, NeedsApproval: v1alpha1.ApprovalBreakingSchemaChange,
 						SchemaChanges: []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaAPIRemoved, API: "oldresources.nop.crossplane.io"}},
 					},
+				},
+			}},
+		},
+		"PackageTooBigToRecordIsHeldBack": {
+			reason: "A change a LockRevision can't record is held back, so the API server doesn't refuse the LockRevision and every other change in it.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindFunction, Name: "function-dummy", Ref: dummy + ":v0.4.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+					{Kind: KindProvider, Name: "provider-huge", Ref: huge + ":v1.0.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+				},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindFunction, Name: "function-dummy", To: dummy + ":v0.4.1", Schema: v1alpha1.SchemaUnchanged},
+				},
+				Held: map[Key]Hold{
+					{Kind: KindProvider, Name: "provider-huge"}: {Reason: HoldConflict, Message: "Provider provider-huge defines 4097 APIs, more than the 4096 a LockRevision can record"},
+				},
+			}},
+		},
+		"SettingsTooBigToRecordAreHeldBack": {
+			reason: "A package whose settings a LockRevision can't record is held back, so the API server doesn't refuse the LockRevision and every other change in it.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindFunction, Name: "function-dummy", Ref: dummy + ":v0.4.1", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: func() v1alpha1.PackageSettings {
+						s := runtimeDefaults
+						for i := range v1alpha1.MaxPullSecrets + 1 {
+							s.PackagePullSecrets = append(s.PackagePullSecrets, fmt.Sprintf("secret-%d", i))
+						}
+						return s
+					}()},
+				},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindFunction, Name: "function-dummy", InstalledBy: v1alpha1.InstalledByUser, Source: dummy, Version: "v0.4.1", Digest: dDummy041, Revision: rDummy041, Settings: runtimeDefaults},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindFunction, Name: "function-dummy", To: dummy + ":v0.4.1", Schema: v1alpha1.SchemaUnchanged},
+				},
+				Held: map[Key]Hold{
+					{Kind: KindProvider, Name: "provider-nop"}: {Reason: HoldConflict, Message: "Provider provider-nop has 65 package pull secrets, more than the 64 a LockRevision can record"},
 				},
 			}},
 		},

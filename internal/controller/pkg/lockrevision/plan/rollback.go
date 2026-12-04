@@ -115,6 +115,9 @@ func (p *planner) returnTo(ctx context.Context, base attempt, earlier []v1alpha1
 		}
 	}
 
+	if err := fits(p.in.Installed, to, replaced); err != nil {
+		return Plan{}, err
+	}
 	sc, err := p.validate(ctx, p.in.Installed, to, replaced)
 	if err != nil {
 		return Plan{}, err

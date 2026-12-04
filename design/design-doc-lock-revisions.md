@@ -257,8 +257,9 @@ plane it records, not the change: an upgrade of 330 providers that define
 5,000 APIs, as all of the AWS, Azure, and GCP Upjet families do, makes
 a LockRevision of about 560 KB, within the API server's 1.5 MiB limit. A
 LockRevision records at most 1,024 packages and 1,024 changes, and each
-package at most 4,096 APIs and 256 dependencies. A control plane too big to
-record can't create its LockRevision, and the Lock reports that it can't.
+package at most 4,096 APIs and 256 dependencies. Planning holds back a change
+that would exceed one of these limits, with reason `Conflict`, and the other
+changes proceed.
 
 The package manager writes the spec when it creates a LockRevision, and only
 `spec.desiredState` changes afterwards. Each LockRevision is named for its
@@ -966,9 +967,9 @@ The package manager this design describes doesn't yet handle these:
 * A package the package manager creates for a LockRevision that never
   activates, such as one awaiting approval that a newer plan replaces, stays
   until a dependency takes it over or a user deletes it.
-* Nothing checks the size limits before planning creates a LockRevision. One
-  package over a per-package limit stops every LockRevision being created,
-  and only the Lock says why.
+* Planning doesn't check a LockRevision's total size, and adoption checks no
+  limits. A LockRevision the API server refuses stops every LockRevision being
+  created, and only the Lock says why.
 
 ## Future Improvements
 
