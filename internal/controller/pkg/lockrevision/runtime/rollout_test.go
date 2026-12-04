@@ -46,6 +46,9 @@ func TestRecreateAPIServer(t *testing.T) {
 		t.Skip("set KUBEBUILDER_ASSETS to run against an API server")
 	}
 	env := &envtest.Environment{BinaryAssetsDirectory: assets}
+	// Without an advertise address the API server derives one from the
+	// default route, which the Nix build sandbox doesn't have.
+	env.ControlPlane.GetAPIServer().Configure().Set("advertise-address", "127.0.0.1")
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)
