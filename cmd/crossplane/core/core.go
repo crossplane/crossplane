@@ -148,7 +148,7 @@ type startCommand struct {
 	XfnCacheMaxTTL          time.Duration `default:"24h"                                env:"XFN_CACHE_MAX_TTL"         group:"Alpha Features:" help:"Maximum TTL for cached function responses. Set to 0 to disable. Requires --enable-function-response-cache."`
 	PipelineInspectorSocket string        `default:"/var/run/pipeline-inspector/socket" env:"PIPELINE_INSPECTOR_SOCKET" group:"Alpha Features:" help:"Unix socket path for pipeline inspector sidecar. Requires --enable-pipeline-inspector."`
 
-	PackageActivationDeadline time.Duration `default:"10m" group:"Alpha Features:" help:"How long a LockRevision's changed package runtimes may take to become ready before the package manager aborts it. Requires --enable-lock-revisions."`
+	PackageActivationDeadline time.Duration `default:"10m" group:"Alpha Features:" help:"How long activating a LockRevision may wait for a changed package runtime to become ready, from when its handoff starts, or for any other step to make progress, before it gives up. Requires --enable-lock-revisions."`
 
 	EnableUsages                            bool `default:"true" env:"ENABLE_USAGES"    group:"Beta Features:"                                                                                                                                                    help:"Enable support for deletion ordering and resource protection with Usages."`
 	EnableSSAClaims                         bool `default:"true" group:"Beta Features:" help:"Enable support for using Kubernetes server-side apply to sync claims with composite resources (XRs)."`

@@ -50,9 +50,9 @@ type Options struct {
 	// linked into the binary.
 	Versioner version.Operations
 
-	// ActivationDeadline is how long a LockRevision's changed package
-	// runtimes may take to become ready before the LockRevision package
-	// manager aborts it.
+	// ActivationDeadline is how long activating a LockRevision may wait for
+	// a changed package runtime to become ready, from when its handoff
+	// starts, or for any other step to make progress, before it gives up.
 	ActivationDeadline time.Duration
 
 	// ReadyFor is how long a package runtime must stay healthy before the
