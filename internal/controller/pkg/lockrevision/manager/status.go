@@ -75,10 +75,18 @@ func SetStatus(cp *ControlPlane, p v1.Package, holds map[plan.Key]plan.Hold) {
 
 	var lr *v1alpha1.LockRevision
 	for _, n := range Needed(cp.LockRevisions) {
-		if l, ok := history.Packages(&n)[pkg.Key()]; ok && plan.Installs(l, pkg) {
-			lr = &n
-			break
+		l, ok := history.Packages(&n)[pkg.Key()]
+		if !ok || !plan.Installs(l, pkg) {
+			continue
 		}
+		// A LockRevision that awaits approval locks every package,
+		// but a package it doesn't change waits for nothing. The
+		// LockRevision it builds on locks it the same way.
+		if n.Spec.DesiredState != v1alpha1.LockRevisionActive && !changed(&n, pkg.Key()) {
+			continue
+		}
+		lr = &n
+		break
 	}
 	h, held := holds[pkg.Key()]
 	if held && len(h.Digests) > 0 {
@@ -200,6 +208,13 @@ func specRevision(cp *ControlPlane, p v1.Package, pkg plan.Package) v1.PackageRe
 		}
 	}
 	return out
+}
+
+// changed returns true if a LockRevision changes a package.
+func changed(lr *v1alpha1.LockRevision, k plan.Key) bool {
+	return slices.ContainsFunc(lr.Spec.Changes, func(c v1alpha1.PackageChange) bool {
+		return c.Kind == k.Kind && c.Name == k.Name
+	})
 }
 
 // heldReason returns the reason a package whose change planning holds back

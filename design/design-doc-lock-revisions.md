@@ -960,10 +960,6 @@ The package manager this design describes doesn't yet handle these:
 * A package the package manager creates for a LockRevision that never
   activates, such as one awaiting approval that a newer plan replaces, stays
   until a dependency takes it over or a user deletes it.
-* While a LockRevision awaits approval, every package it locks reports
-  `Installed` `False` with reason `AwaitingApproval`, including packages it
-  doesn't change, because status reads the newest LockRevision that installs a
-  package's spec.
 * Planning doesn't notice an upgrade that drops a whole API. It records no
   schema change and needs no approval, and the API stays installed with
   nothing serving it.

@@ -136,7 +136,7 @@ func TestSetStatus(t *testing.T) {
 					},
 					LockRevisions: []v1alpha1.LockRevision{
 						lockRevision(1, withPackages(lNop030), committed()),
-						lockRevision(2, withBase("lock-1"), withPackages(lNop040), inactive()),
+						lockRevision(2, withBase("lock-1"), withPackages(lNop040), withChanges(v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-nop", From: nop + ":v0.3.0", To: nop + ":v0.4.0"}), inactive()),
 					},
 				},
 				p: provider("provider-nop", nop+":v0.4.0"),
@@ -145,6 +145,20 @@ func TestSetStatus(t *testing.T) {
 				notInstalledBecause(v1alpha1.ReasonPackageAwaitingApproval, "LockRevision lock-2 awaits approval. Set its spec.desiredState to Active to approve it."),
 				v1.Healthy(),
 			}, rNop040))},
+		},
+		"UnchangedWhileAnotherAwaitsApproval": {
+			reason: "A LockRevision that awaits approval locks every package, but one it doesn't change is installed by the LockRevision it builds on.",
+			args: args{
+				cp: &ControlPlane{
+					Revisions: []v1.PackageRevision{providerRevision(nop030, rNop030, nop+":v0.3.0", 1, withDigest(dNop030), activeRev(), healthyRev())},
+					LockRevisions: []v1alpha1.LockRevision{
+						lockRevision(1, withPackages(lNop030), committed()),
+						lockRevision(2, withBase("lock-1"), withPackages(lNop030, lDummy), withChanges(v1alpha1.PackageChange{Kind: plan.KindFunction, Name: "function-dummy", To: dummy + ":v0.4.0"}), inactive()),
+					},
+				},
+				p: provider("provider-nop", nop+":v0.3.0"),
+			},
+			want: want{p: provider("provider-nop", nop+":v0.3.0", withStatus([]xpv2.Condition{v1.Active(), v1.Healthy()}, rNop030))},
 		},
 		"HeldUnpacking": {
 			reason: "A package whose change planning held back because it can't fetch a package is still unpacking, and says what still runs.",
