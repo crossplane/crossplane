@@ -807,7 +807,7 @@ func TestReconcileCreateAlreadyExistsIsTreatedAsSuccess(t *testing.T) {
 		MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
 	}
 
-	r := NewReconciler(c, WithScheduler(SchedulerFn(func(_ string, _ time.Time) (time.Time, error) {
+	r := NewReconciler(c, WithScheduler(SchedulerFn(func(_, _ string, _ time.Time) (time.Time, error) {
 		calls++
 		if calls == 1 {
 			// First call determines "next" - due now.
@@ -874,7 +874,7 @@ func TestReconcileCreateAlreadyExistsButNotOurs(t *testing.T) {
 		MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
 	}
 
-	r := NewReconciler(c, WithScheduler(SchedulerFn(func(_ string, _ time.Time) (time.Time, error) {
+	r := NewReconciler(c, WithScheduler(SchedulerFn(func(_, _ string, _ time.Time) (time.Time, error) {
 		return due, nil
 	})))
 
