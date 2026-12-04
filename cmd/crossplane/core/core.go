@@ -28,6 +28,9 @@ import (
 
 	"github.com/alecthomas/kong"
 	"github.com/spf13/afero"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace/noop"
 	corev1 "k8s.io/api/core/v1"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kmeta "k8s.io/apimachinery/pkg/api/meta"
@@ -72,6 +75,7 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/initializer"
 	"github.com/crossplane/crossplane/v2/internal/metrics"
 	"github.com/crossplane/crossplane/v2/internal/protection/usage"
+	"github.com/crossplane/crossplane/v2/internal/tracing"
 	"github.com/crossplane/crossplane/v2/internal/transport"
 	usagehook "github.com/crossplane/crossplane/v2/internal/webhook/protection/usage"
 	"github.com/crossplane/crossplane/v2/internal/xfn"
@@ -142,10 +146,13 @@ type startCommand struct {
 	EnablePipelineOCIReferences       bool `group:"Alpha Features:" help:"Enable support for referencing functions by OCI reference in Composition and Operation pipelines."`
 	EnableCompositionRevisionGC       bool `group:"Alpha Features:" help:"Enable garbage collection of unused CompositionRevisions."`
 	EnableFunctionControlledDeletion  bool `group:"Alpha Features:" help:"Enable support for Composition deletion policies (Background, Foreground, Pipeline), which control how a Composition's XRs are deleted."`
+	EnableOTelTracing                 bool `env:"ENABLE_OTEL_TRACING" group:"Alpha Features:" help:"Enable support for OpenTelemetry distributed tracing." name:"enable-otel-tracing"`
 
-	XfnCacheDir             string        `default:"/cache/xfn"                         env:"XFN_CACHE_DIR"             group:"Alpha Features:" help:"Directory used for caching function responses. Requires --enable-function-response-cache."`
-	XfnCacheMaxTTL          time.Duration `default:"24h"                                env:"XFN_CACHE_MAX_TTL"         group:"Alpha Features:" help:"Maximum TTL for cached function responses. Set to 0 to disable. Requires --enable-function-response-cache."`
-	PipelineInspectorSocket string        `default:"/var/run/pipeline-inspector/socket" env:"PIPELINE_INSPECTOR_SOCKET" group:"Alpha Features:" help:"Unix socket path for pipeline inspector sidecar. Requires --enable-pipeline-inspector."`
+	XfnCacheDir             string        `default:"/cache/xfn"                         env:"XFN_CACHE_DIR"               group:"Alpha Features:" help:"Directory used for caching function responses. Requires --enable-function-response-cache."`
+	XfnCacheMaxTTL          time.Duration `default:"24h"                                env:"XFN_CACHE_MAX_TTL"           group:"Alpha Features:" help:"Maximum TTL for cached function responses. Set to 0 to disable. Requires --enable-function-response-cache."`
+	PipelineInspectorSocket string        `default:"/var/run/pipeline-inspector/socket" env:"PIPELINE_INSPECTOR_SOCKET"   group:"Alpha Features:" help:"Unix socket path for pipeline inspector sidecar. Requires --enable-pipeline-inspector."`
+	OTelEndpoint            string        `env:"OTEL_EXPORTER_OTLP_ENDPOINT"            group:"Alpha Features:"           help:"OTLP gRPC collector endpoint for OpenTelemetry traces. Requires --enable-otel-tracing."       name:"otel-endpoint"`
+	OTelSamplingRatio       float64       `default:"1.0"                                env:"OTEL_SAMPLING_RATIO"         group:"Alpha Features:" help:"Sampling ratio (0.0 to 1.0) for OpenTelemetry root spans. Requires --enable-otel-tracing."    name:"otel-sampling-ratio"`
 
 	EnableDeploymentRuntimeConfigs          bool `default:"true" group:"Beta Features:" help:"Enable support for Deployment Runtime Configs."`
 	EnableUsages                            bool `default:"true" env:"ENABLE_USAGES"    group:"Beta Features:"                                                                                                                                                    help:"Enable support for deletion ordering and resource protection with Usages."`
@@ -163,6 +170,21 @@ type startCommand struct {
 	EnableCompositionWebhookSchemaValidation bool   `hidden:""`
 	EnableExternalSecretStores               bool   `hidden:""`
 	Registry                                 string `hidden:""`
+
+	otelEndpointExplicit bool
+}
+
+// AfterApply records whether --otel-endpoint was passed explicitly on the CLI.
+func (c *startCommand) AfterApply(kctx *kong.Context) error { //nolint:unparam // AfterApply requires this signature.
+	c.otelEndpointExplicit = false
+	for _, p := range kctx.Path {
+		if p.Flag != nil && !p.Resolved && p.Flag.Name == "otel-endpoint" {
+			c.otelEndpointExplicit = true
+			break
+		}
+	}
+
+	return nil
 }
 
 // Run core Crossplane controllers.
@@ -187,6 +209,31 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 	cfg, err := ctrl.GetConfig()
 	if err != nil {
 		return errors.Wrap(err, "cannot get config")
+	}
+
+	if c.EnableOTelTracing {
+		shutdown, err := tracing.Setup(ctx, tracing.Config{
+			Endpoint:         c.OTelEndpoint,
+			EndpointExplicit: c.otelEndpointExplicit,
+			SamplingRatio:    c.OTelSamplingRatio,
+			Namespace:        c.Namespace,
+		})
+		if err != nil {
+			return errors.Wrap(err, "cannot setup OpenTelemetry tracing")
+		}
+
+		defer func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+
+			if err := shutdown(shutdownCtx); err != nil {
+				log.Info("Cannot shutdown OpenTelemetry tracer provider", "error", err)
+			}
+		}()
+
+		cfg.Wrap(tracing.NewKubernetesRoundTripper)
+	} else {
+		otel.SetTracerProvider(noop.NewTracerProvider())
 	}
 
 	cfg.WarningHandler = rest.NewWarningWriter(os.Stderr, rest.WarningWriterOptions{
@@ -291,12 +338,17 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 	pfrm := xfn.NewPrometheusMetrics()
 	metrics.Registry.MustRegister(pfrm)
 
-	// We want all XR controllers to share the same gRPC clients.
-	pfr := xfn.NewPackagedFunctionRunner(mgr.GetClient(),
+	pfrOpts := []xfn.PackagedFunctionRunnerOption{
 		xfn.WithLogger(log),
 		xfn.WithTLSConfig(clienttls),
 		xfn.WithInterceptorCreators(pfrm),
-	)
+	}
+	if c.EnableOTelTracing {
+		pfrOpts = append(pfrOpts, xfn.WithStatsHandlers(otelgrpc.NewClientHandler()))
+	}
+
+	// We want all XR controllers to share the same gRPC clients.
+	pfr := xfn.NewPackagedFunctionRunner(mgr.GetClient(), pfrOpts...)
 
 	// Periodically remove clients for Functions that no longer exist.
 	go pfr.GarbageCollectConnections(ctx, 10*time.Minute)
@@ -376,6 +428,11 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 	if c.EnableFunctionControlledDeletion {
 		o.Features.Enable(features.EnableAlphaFunctionControlledDeletion)
 		log.Info("Alpha feature enabled", "flag", features.EnableAlphaFunctionControlledDeletion)
+	}
+
+	if c.EnableOTelTracing {
+		o.Features.Enable(features.EnableAlphaOTelTracing)
+		log.Info("Alpha feature enabled", "flag", features.EnableAlphaOTelTracing)
 	}
 
 	cacheOptionsAPIExt := cache.Options{
@@ -469,6 +526,16 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 	cem := engine.NewPrometheusMetrics()
 	metrics.Registry.MustRegister(cem)
 
+	ceOpts := []engine.ControllerEngineOption{
+		engine.WithLogger(log),
+		engine.WithMetrics(cem),
+		engine.WithNamespace(c.Namespace),
+		engine.WithServiceAccount(c.ServiceAccount),
+	}
+	if c.EnableOTelTracing {
+		ceOpts = append(ceOpts, engine.WithTracing(true))
+	}
+
 	// It's important the engine's client is wrapped with unstructured.NewClient
 	// because controller-runtime always caches *unstructured.Unstructured, not
 	// our wrapper types like *composite.Unstructured. This client takes care of
@@ -477,10 +544,7 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 		engine.TrackInformers(ca, mgr.GetScheme()),
 		unstructured.NewClient(cached),
 		unstructured.NewClient(uncached),
-		engine.WithLogger(log),
-		engine.WithMetrics(cem),
-		engine.WithNamespace(c.Namespace),
-		engine.WithServiceAccount(c.ServiceAccount),
+		ceOpts...,
 	)
 
 	// TODO(negz): Garbage collect informers for CRs that are still defined

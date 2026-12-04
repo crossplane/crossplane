@@ -25,13 +25,18 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	kcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
@@ -943,6 +948,72 @@ func TestStopWatches(t *testing.T) {
 			if diff := cmp.Diff(nil, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\ne.Stop(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
+		})
+	}
+}
+
+func TestStartControllerWithTracing(t *testing.T) {
+	prevTP := otel.GetTracerProvider()
+	exp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prevTP)
+	})
+
+	mgr := &MockManager{
+		MockElected: func() <-chan struct{} {
+			e := make(chan struct{})
+			close(e)
+			return e
+		},
+	}
+
+	for _, enabled := range []bool{false, true} {
+		name := fmt.Sprintf("enabled=%v", enabled)
+		t.Run(name, func(t *testing.T) {
+			exp.Reset()
+
+			var captured reconcile.Reconciler
+			e := New(mgr, &MockTrackingInformers{}, nil, nil, WithTracing(enabled))
+			err := e.Start("composite/xclusters.example.org",
+				WithRuntimeOptions(kcontroller.Options{
+					Reconciler: reconcile.Func(func(_ context.Context, _ reconcile.Request) (reconcile.Result, error) {
+						return reconcile.Result{}, nil
+					}),
+				}),
+				WithNewControllerFn(func(_ string, ko kcontroller.Options) (kcontroller.Controller, error) {
+					captured = ko.Reconciler
+					return &MockController{
+						MockStart: func(ctx context.Context) error {
+							<-ctx.Done()
+							return nil
+						},
+					}, nil
+				}),
+			)
+			if err != nil {
+				t.Fatalf("e.Start(...): unexpected error: %v", err)
+			}
+
+			_, _ = captured.Reconcile(context.Background(), reconcile.Request{
+				NamespacedName: types.NamespacedName{Name: "my-xr"},
+			})
+
+			spans := exp.GetSpans()
+			wantSpans := 0
+			if enabled {
+				wantSpans = 1
+			}
+			if len(spans) != wantSpans {
+				t.Fatalf("len(spans): want %d, got %d", wantSpans, len(spans))
+			}
+			if enabled && spans[0].Name != "reconcile composite/xclusters.example.org" {
+				t.Errorf("span.Name: want %q, got %q", "reconcile composite/xclusters.example.org", spans[0].Name)
+			}
+
+			_ = e.Stop(context.Background(), "composite/xclusters.example.org")
 		})
 	}
 }

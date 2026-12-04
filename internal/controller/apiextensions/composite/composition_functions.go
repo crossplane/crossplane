@@ -25,6 +25,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 	corev1 "k8s.io/api/core/v1"
@@ -318,14 +322,18 @@ func NewFunctionComposer(cached, uncached client.Client, r FunctionRunner, o ...
 // Compose resources using the Functions pipeline.
 func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructured, req CompositionRequest) (CompositionResult, error) { //nolint:gocognit // We probably don't want any further abstraction for the sake of reduced complexity.
 	ctx = step.ForCompositions(ctx)
+	tracer := otel.Tracer("crossplane")
+
 	// Observe our existing composed resources. We need to do this before we
 	// render any P&T templates, so that we can make sure we use the same
 	// composed resource names (as in, metadata.name) every time. We know what
 	// composed resources exist because we read them from our XR's
 	// spec.resourceRefs, so it's crucial that we never create a composed
 	// resource without first persisting a reference to it.
-	observed, err := c.composite.ObserveComposedResources(ctx, xr)
+	observeCtx, observeSpan := tracer.Start(ctx, "composite.Observe")
+	observed, err := c.composite.ObserveComposedResources(observeCtx, xr)
 	if err != nil {
+		finishSpan(observeSpan, err)
 		return CompositionResult{}, errors.Wrap(err, errGetExistingCDs)
 	}
 
@@ -335,15 +343,18 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	// resource and their current connection details. The desired state includes
 	// only the XR and its connection details, which will initially be identical
 	// to the observed state.
-	xrConns, err := c.composite.FetchConnection(ctx, xr)
+	xrConns, err := c.composite.FetchConnection(observeCtx, xr)
 	if err != nil {
+		finishSpan(observeSpan, err)
 		return CompositionResult{}, errors.Wrap(err, errFetchXRConnectionDetails)
 	}
 
 	o, err := AsState(xr, xrConns, observed)
 	if err != nil {
+		finishSpan(observeSpan, err)
 		return CompositionResult{}, errors.Wrap(err, errBuildObserved)
 	}
+	observeSpan.End()
 
 	// Time-to-live for this composition pipeline run. Each function returns
 	// a TTL. The pipeline's TTL will be the shortest non-zero TTL returned
@@ -372,20 +383,34 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		compositionName = req.Revision.GetLabels()[v1.LabelCompositionName]
 	}
 
-	// Generate a trace ID for this pipeline execution. All steps in this
-	// reconciliation will share this trace ID for correlation.
-	traceID := uuid.NewString()
+	pipelineCtx, pipelineSpan := tracer.Start(ctx, "composite.RunFunctionPipeline")
+
+	// Share the active OpenTelemetry trace ID so steps correlate with traces.
+	var traceID string
+	if sc := trace.SpanContextFromContext(pipelineCtx); sc.HasTraceID() {
+		traceID = sc.TraceID().String()
+	} else {
+		traceID = uuid.NewString()
+	}
 
 	// Run any Composition Functions in the pipeline. Each Function may mutate
 	// the desired state returned by the last, and each Function may produce
 	// results that will be emitted as events.
 	for stepIndex, fn := range req.Revision.Spec.Pipeline {
+		stepSpanCtx, stepSpan := tracer.Start(pipelineCtx, "composite.PipelineStep")
+		if stepSpan.IsRecording() {
+			stepSpan.SetAttributes(attribute.String("step.name", fn.Step))
+		}
+
 		fnreq := &fnv1.RunFunctionRequest{Observed: o, Desired: d, Context: fctx}
 
 		if fn.Input != nil {
 			in := &structpb.Struct{}
 			if err := in.UnmarshalJSON(fn.Input.Raw); err != nil {
-				return CompositionResult{}, errors.Wrapf(err, errFmtUnmarshalPipelineStepInput, fn.Step)
+				wrappedErr := errors.Wrapf(err, errFmtUnmarshalPipelineStepInput, fn.Step)
+				finishSpan(stepSpan, wrappedErr)
+				finishSpan(pipelineSpan, wrappedErr)
+				return CompositionResult{}, wrappedErr
 			}
 
 			fnreq.Input = in
@@ -399,7 +424,7 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 			}
 
 			s := &corev1.Secret{}
-			if err := c.client.Get(ctx, client.ObjectKey{Namespace: cs.SecretRef.Namespace, Name: cs.SecretRef.Name}, s); err != nil {
+			if err := c.client.Get(stepSpanCtx, client.ObjectKey{Namespace: cs.SecretRef.Namespace, Name: cs.SecretRef.Name}, s); err != nil {
 				// If the secret is not found and the credential is optional,
 				// skip it and continue with the pipeline. Record an event to
 				// inform users the optional credential was not found.
@@ -414,7 +439,10 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 				}
 				// For required credentials or non-NotFound errors (e.g., permission errors),
 				// always return the error.
-				return CompositionResult{}, errors.Wrapf(err, errFmtGetCredentialsFromSecret, fn.Step, cs.Name)
+				wrappedErr := errors.Wrapf(err, errFmtGetCredentialsFromSecret, fn.Step, cs.Name)
+				finishSpan(stepSpan, wrappedErr)
+				finishSpan(pipelineSpan, wrappedErr)
+				return CompositionResult{}, wrappedErr
 			}
 
 			fnreq.Credentials[cs.Name] = &fnv1.Credentials{
@@ -438,9 +466,12 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		if fn.Requirements != nil {
 			for _, sel := range fn.Requirements.RequiredResources {
 				psel := xfn.ToProtobufResourceSelector(&sel)
-				resources, err := c.resources.Fetch(ctx, psel)
+				resources, err := c.resources.Fetch(stepSpanCtx, psel)
 				if err != nil {
-					return CompositionResult{}, errors.Wrapf(err, errFmtFetchBootstrapRequirements, sel.RequirementName)
+					wrappedErr := errors.Wrapf(err, errFmtFetchBootstrapRequirements, sel.RequirementName)
+					finishSpan(stepSpan, wrappedErr)
+					finishSpan(pipelineSpan, wrappedErr)
+					return CompositionResult{}, wrappedErr
 				}
 				fnreq.RequiredResources[sel.RequirementName] = resources
 
@@ -450,9 +481,12 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 			}
 
 			for _, sel := range fn.Requirements.RequiredSchemas {
-				schema, err := c.schemas.Fetch(ctx, xfn.ToProtobufSchemaSelector(&sel))
+				schema, err := c.schemas.Fetch(stepSpanCtx, xfn.ToProtobufSchemaSelector(&sel))
 				if err != nil {
-					return CompositionResult{}, errors.Wrapf(err, errFmtFetchBootstrapSchemas, sel.RequirementName)
+					wrappedErr := errors.Wrapf(err, errFmtFetchBootstrapSchemas, sel.RequirementName)
+					finishSpan(stepSpan, wrappedErr)
+					finishSpan(pipelineSpan, wrappedErr)
+					return CompositionResult{}, wrappedErr
 				}
 				fnreq.RequiredSchemas[sel.RequirementName] = schema
 			}
@@ -467,7 +501,7 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 			if _, exists := fnreq.GetRequiredResources()[r.Name]; exists {
 				continue
 			}
-			res, err := c.resources.Fetch(ctx, SelectorFromReference(r.Reference))
+			res, err := c.resources.Fetch(stepSpanCtx, SelectorFromReference(r.Reference))
 			if err != nil {
 				continue
 			}
@@ -483,21 +517,30 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		fnreq.Meta = &fnv1.RequestMeta{Tag: Tag(fnreq), Capabilities: xfn.SupportedCapabilities()}
 
 		// Add step metadata to context for use by downstream components like InspectedRunner.
-		stepCtx := step.ContextWithStepMetaForCompositions(ctx, traceID, fn.Step, int32(stepIndex), compositionName)
+		stepCtx := step.ContextWithStepMetaForCompositions(stepSpanCtx, traceID, fn.Step, int32(stepIndex), compositionName)
 
 		// Resolve the FunctionRevision to run for this step. A step that
 		// references a function by OCI reference runs the revision the
 		// CompositionRevision controller created for it. A step that
 		// references an installed Function by name runs that Function's
 		// active revision.
-		rev, err := FunctionRevisionForStep(ctx, c.client, fn)
+		rev, err := FunctionRevisionForStep(stepSpanCtx, c.client, fn)
 		if err != nil {
-			return CompositionResult{}, errors.Wrapf(err, errFmtRunPipelineStep, fn.Step)
+			wrappedErr := errors.Wrapf(err, errFmtRunPipelineStep, fn.Step)
+			finishSpan(stepSpan, wrappedErr)
+			finishSpan(pipelineSpan, wrappedErr)
+			return CompositionResult{}, wrappedErr
+		}
+		if stepSpan.IsRecording() {
+			stepSpan.SetAttributes(attribute.String("function.revision", rev))
 		}
 
 		rsp, err := c.pipeline.RunFunction(stepCtx, rev, fnreq)
 		if err != nil {
-			return CompositionResult{}, errors.Wrapf(err, errFmtRunPipelineStep, fn.Step)
+			wrappedErr := errors.Wrapf(err, errFmtRunPipelineStep, fn.Step)
+			finishSpan(stepSpan, wrappedErr)
+			finishSpan(pipelineSpan, wrappedErr)
+			return CompositionResult{}, wrappedErr
 		}
 
 		// Record what this step required so we can watch it, and seed it next
@@ -561,7 +604,10 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 
 			switch rs.GetSeverity() {
 			case fnv1.Severity_SEVERITY_FATAL:
-				return CompositionResult{Events: events, Conditions: conditions}, &PipelineFatalError{Step: fn.Step, Message: rs.GetMessage()}
+				fatalErr := &PipelineFatalError{Step: fn.Step, Message: rs.GetMessage()}
+				finishSpan(stepSpan, fatalErr)
+				finishSpan(pipelineSpan, fatalErr)
+				return CompositionResult{Events: events, Conditions: conditions}, fatalErr
 			case fnv1.Severity_SEVERITY_WARNING:
 				e.Event = event.Warning(reason, errors.New(rs.GetMessage()))
 				e.Detail = fmt.Sprintf("Pipeline step %q", fn.Step)
@@ -580,15 +626,21 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 
 			events = append(events, e)
 		}
-	}
 
-	// Load our desired composed resources from the Function pipeline.
+		stepSpan.End()
+	}
+	pipelineSpan.End()
+
+	// Load and apply our desired composed resources from the Function pipeline.
+	applyCtx, applySpan := tracer.Start(ctx, "composite.ApplyComposedResources")
 	desired := ComposedResourceStates{}
 
 	for name, dr := range d.GetResources() {
 		cd := composed.New()
 		if err := xfn.FromStruct(cd, dr.GetResource()); err != nil {
-			return CompositionResult{}, errors.Wrapf(err, errFmtUnmarshalDesiredCD, name)
+			wrappedErr := errors.Wrapf(err, errFmtUnmarshalDesiredCD, name)
+			finishSpan(applySpan, wrappedErr)
+			return CompositionResult{}, wrappedErr
 		}
 
 		// If this desired resource state pertains to an existing composed
@@ -606,11 +658,15 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		if xr.GetNamespace() != "" {
 			isNs, err := c.client.IsObjectNamespaced(cd)
 			if err != nil {
-				return CompositionResult{}, errors.Wrapf(err, errFmtGetResourceMapping, name, cd.GetKind(), cd.GetName())
+				wrappedErr := errors.Wrapf(err, errFmtGetResourceMapping, name, cd.GetKind(), cd.GetName())
+				finishSpan(applySpan, wrappedErr)
+				return CompositionResult{}, wrappedErr
 			}
 
 			if !isNs {
-				return CompositionResult{}, errors.Errorf(errFmtNamespacedXRClusterResource, name, cd.GetKind(), cd.GetName())
+				nsErr := errors.Errorf(errFmtNamespacedXRClusterResource, name, cd.GetKind(), cd.GetName())
+				finishSpan(applySpan, nsErr)
+				return CompositionResult{}, nsErr
 			}
 		}
 
@@ -626,7 +682,9 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 
 		// Set standard composed resource metadata that is derived from the XR.
 		if err := RenderComposedResourceMetadata(cd, xr, ResourceName(name)); err != nil {
-			return CompositionResult{}, errors.Wrapf(err, errFmtRenderMetadata, name)
+			wrappedErr := errors.Wrapf(err, errFmtRenderMetadata, name)
+			finishSpan(applySpan, wrappedErr)
+			return CompositionResult{}, wrappedErr
 		}
 
 		// Generate a name. We want to allocate this name before we actually
@@ -637,18 +695,22 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		// that it's taken before we create the object is low (there are 8
 		// million names).
 		if cd.GetName() == "" {
-			if err := c.composite.GenerateName(ctx, cd); err != nil {
-				return CompositionResult{}, ComposedResourceError{
+			if err := c.composite.GenerateName(applyCtx, cd); err != nil {
+				cdErr := ComposedResourceError{
 					Message:  fmt.Sprintf(errFmtGenerateName, name),
 					Composed: cd,
 					Err:      err,
 				}
+				finishSpan(applySpan, cdErr)
+				return CompositionResult{}, cdErr
 			}
 		}
 
 		// Validate name.
 		if ok, _ := names.ValidateName(cd.GetName(), cd.GetObjectKind().GroupVersionKind().GroupKind()); !ok {
-			return CompositionResult{}, errors.Errorf(errFmtInvalidName, name, cd.GetName())
+			nameErr := errors.Errorf(errFmtInvalidName, name, cd.GetName())
+			finishSpan(applySpan, nameErr)
+			return CompositionResult{}, nameErr
 		}
 
 		// TODO(negz): Should we try to automatically derive readiness if the
@@ -687,8 +749,10 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	// desired state. We must do this before we update the XR's resource
 	// references to ensure that we don't forget and leak them if a delete
 	// fails.
-	if err := c.composite.GarbageCollectComposedResources(ctx, xr, observed, desired); err != nil {
-		return CompositionResult{}, errors.Wrap(err, errGarbageCollectCDs)
+	if err := c.composite.GarbageCollectComposedResources(applyCtx, xr, observed, desired); err != nil {
+		wrappedErr := errors.Wrap(err, errGarbageCollectCDs)
+		finishSpan(applySpan, wrappedErr)
+		return CompositionResult{}, wrappedErr
 	}
 
 	// Record references to all desired composed resources. We need to do this
@@ -709,11 +773,13 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	// patch that immediately follows to load the latest version of uxr from the
 	// API server.
 	//nolint:staticcheck // TODO(adamwg) Stop using client.Apply after the v2.2 release.
-	if err := c.client.Patch(ctx, refs, client.Apply, client.ForceOwnership, client.FieldOwner(FieldOwnerXR)); err != nil {
+	if err := c.client.Patch(applyCtx, refs, client.Apply, client.ForceOwnership, client.FieldOwner(FieldOwnerXR)); err != nil {
 		// It's important we don't proceed if this fails, because we need to be
 		// sure we've persisted our resource references before we create any new
 		// composed resources below.
-		return CompositionResult{}, errors.Wrap(err, errApplyXRRefs)
+		wrappedErr := errors.Wrap(err, errApplyXRRefs)
+		finishSpan(applySpan, wrappedErr)
+		return CompositionResult{}, wrappedErr
 	}
 
 	// TODO: Remove this call to Upgrade once no supported version of Crossplane
@@ -725,8 +791,10 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	// up having shared ownership of fields and field removals won't sync
 	// properly.
 	for _, cd := range observed {
-		if err := c.composite.Upgrade(ctx, cd.Resource); err != nil {
-			return CompositionResult{}, errors.Wrap(err, "cannot upgrade composed resource's managed fields from client-side to server-side apply")
+		if err := c.composite.Upgrade(applyCtx, cd.Resource); err != nil {
+			wrappedErr := errors.Wrap(err, "cannot upgrade composed resource's managed fields from client-side to server-side apply")
+			finishSpan(applySpan, wrappedErr)
+			return CompositionResult{}, wrappedErr
 		}
 	}
 
@@ -747,7 +815,7 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 		// this prevents multiple XRs composing the same resource to be
 		// continuously alternated as controllers.
 		//nolint:staticcheck // TODO(adamwg) Stop using client.Apply after the v2.2 release.
-		if err := c.client.Patch(ctx, cd.Resource, client.Apply, client.ForceOwnership, client.FieldOwner(ComposedFieldOwnerName(xr))); err != nil {
+		if err := c.client.Patch(applyCtx, cd.Resource, client.Apply, client.ForceOwnership, client.FieldOwner(ComposedFieldOwnerName(xr))); err != nil {
 			if kerrors.IsInvalid(err) {
 				// We tried applying an invalid resource, we can't tell whether
 				// this means the resource will never be valid or it will if we
@@ -757,6 +825,8 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 				// We mark the resource as not synced, so that once we get to
 				// decide the XR's Synced condition, we can set it to false if
 				// any of the resources didn't sync successfully.
+				applySpan.RecordError(err)
+				applySpan.SetStatus(codes.Error, err.Error())
 				events = append(events, TargetedEvent{
 					Event:  event.Warning(reasonCompose, errors.Wrapf(err, errFmtApplyCD, name)),
 					Target: CompositionTargetComposite,
@@ -770,14 +840,17 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 				continue
 			}
 
-			return CompositionResult{}, ComposedResourceError{
+			cdErr := ComposedResourceError{
 				Message:  fmt.Sprintf(errFmtApplyCD, name),
 				Composed: cd.Resource,
 				Err:      err,
 			}
+			finishSpan(applySpan, cdErr)
+			return CompositionResult{}, cdErr
 		}
 		resources = append(resources, ComposedResource{ResourceName: name, Ready: cd.Ready, Synced: true})
 	}
+	applySpan.End()
 
 	// Our goal here is to patch our XR's status using server-side apply. We
 	// want the resulting, patched object loaded into uxr. We need to pass in
@@ -785,6 +858,7 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	// care about. FromStruct will replace uxr's backing map[string]any with the
 	// content of GetResource (i.e. the desired status). We then need to set its
 	// GVK and name so that our client knows what resource to patch.
+	statusCtx, statusSpan := tracer.Start(ctx, "composite.UpdateStatus")
 	v := xr.GetAPIVersion()
 	k := xr.GetKind()
 	ns := xr.GetNamespace()
@@ -794,7 +868,9 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	dp := xr.GetDeletionPolicy()
 
 	if err := xfn.FromStruct(xr, d.GetComposite().GetResource()); err != nil {
-		return CompositionResult{}, errors.Wrap(err, errUnmarshalDesiredXRStatus)
+		wrappedErr := errors.Wrap(err, errUnmarshalDesiredXRStatus)
+		finishSpan(statusSpan, wrappedErr)
+		return CompositionResult{}, wrappedErr
 	}
 
 	xr.SetAPIVersion(v)
@@ -818,12 +894,15 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	// NOTE(phisco): Here we are fine using a hardcoded field owner as there is
 	// no risk of conflict between different XRs.
 	//nolint:staticcheck // TODO(adamwg) Stop using client.Apply after the v2.2 release.
-	if err := c.client.Status().Patch(ctx, xr, client.Apply, client.ForceOwnership, client.FieldOwner(FieldOwnerXR)); err != nil {
+	if err := c.client.Status().Patch(statusCtx, xr, client.Apply, client.ForceOwnership, client.FieldOwner(FieldOwnerXR)); err != nil {
 		// Note(phisco): here we are fine with this error being terminal, as
 		// there is no other resource to apply that might eventually resolve
 		// this issue.
-		return CompositionResult{}, errors.Wrap(err, errApplyXRStatus)
+		wrappedErr := errors.Wrap(err, errApplyXRStatus)
+		finishSpan(statusSpan, wrappedErr)
+		return CompositionResult{}, wrappedErr
 	}
+	statusSpan.End()
 
 	var ready *bool
 
@@ -1224,4 +1303,13 @@ func convertTarget(t fnv1.Target) CompositionTarget {
 	}
 
 	return CompositionTargetComposite
+}
+
+func finishSpan(span trace.Span, err error) {
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+	}
+
+	span.End()
 }

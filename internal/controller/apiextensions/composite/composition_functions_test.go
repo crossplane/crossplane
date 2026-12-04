@@ -24,6 +24,11 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -52,6 +57,7 @@ import (
 	v1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/v2/internal/controller/apiextensions/composite/step"
 	"github.com/crossplane/crossplane/v2/internal/xfn"
 	fnv1 "github.com/crossplane/crossplane/v2/proto/fn/v1"
 )
@@ -3759,5 +3765,229 @@ func TestReferenced(t *testing.T) {
 				t.Errorf("\n%s\nreferenced(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
+	}
+}
+
+func TestFunctionComposeTracingSpans(t *testing.T) {
+	prevTP := otel.GetTracerProvider()
+	exp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prevTP)
+	})
+
+	mc := &test.MockClient{
+		MockGet:   mockGetFunction(nil),
+		MockList:  mockListFunctionRevisions(),
+		MockPatch: test.NewMockPatchFn(nil),
+		MockStatusPatch: func(_ context.Context, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+			return nil
+		},
+	}
+
+	var gotStepTraceID string
+	fc := NewFunctionComposer(mc, mc,
+		FunctionRunnerFn(func(ctx context.Context, _ string, _ *fnv1.RunFunctionRequest) (*fnv1.RunFunctionResponse, error) {
+			if v, ok := ctx.Value(step.ContextKeyTraceID).(string); ok {
+				gotStepTraceID = v
+			}
+			return &fnv1.RunFunctionResponse{}, nil
+		}),
+		WithComposedResourceObserver(ComposedResourceObserverFn(func(_ context.Context, _ resource.Composite) (ComposedResourceStates, error) {
+			return ComposedResourceStates{}, nil
+		})),
+		WithCompositeConnectionDetailsFetcher(ConnectionDetailsFetcherFn(func(_ context.Context, _ ConnectionSecretOwner) (managed.ConnectionDetails, error) {
+			return nil, nil
+		})),
+		WithComposedResourceGarbageCollector(ComposedResourceGarbageCollectorFn(func(_ context.Context, _ metav1.Object, _, _ ComposedResourceStates) error {
+			return nil
+		})),
+	)
+
+	xr := composite.New()
+	xr.SetAPIVersion("example.org/v1")
+	xr.SetKind("XCluster")
+	xr.SetName("my-xr")
+
+	rev := &v1.CompositionRevision{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "my-comp-1",
+			Labels: map[string]string{v1.LabelCompositionName: "my-comp"},
+		},
+		Spec: v1.CompositionRevisionSpec{
+			Pipeline: []v1.PipelineStep{
+				{
+					Step:        "run-cool-fn",
+					FunctionRef: &v1.FunctionReference{Name: "cool-function"},
+				},
+			},
+		},
+	}
+
+	rootCtx, rootSpan := otel.Tracer("crossplane").Start(context.Background(), "reconcile composite/xclusters.example.org")
+	wantTraceID := rootSpan.SpanContext().TraceID().String()
+
+	_, err := fc.Compose(rootCtx, xr, CompositionRequest{Revision: rev})
+	rootSpan.End()
+	if err != nil {
+		t.Fatalf("Compose(...): unexpected error: %v", err)
+	}
+
+	if diff := cmp.Diff(wantTraceID, gotStepTraceID); diff != "" {
+		t.Errorf("step ContextKeyTraceID should match active OTel TraceID: -want, +got:\n%s", diff)
+	}
+
+	spans := exp.GetSpans()
+	wantSpanNames := []string{
+		"composite.Observe",
+		"composite.PipelineStep",
+		"composite.RunFunctionPipeline",
+		"composite.ApplyComposedResources",
+		"composite.UpdateStatus",
+		"reconcile composite/xclusters.example.org",
+	}
+	gotSpanNames := make([]string, 0, len(spans))
+	var stepSpan tracetest.SpanStub
+	var pipelineSpan tracetest.SpanStub
+	for _, s := range spans {
+		gotSpanNames = append(gotSpanNames, s.Name)
+		switch s.Name {
+		case "composite.PipelineStep":
+			stepSpan = s
+		case "composite.RunFunctionPipeline":
+			pipelineSpan = s
+		}
+	}
+
+	if diff := cmp.Diff(wantSpanNames, gotSpanNames); diff != "" {
+		t.Fatalf("span names (in completion order): -want, +got:\n%s", diff)
+	}
+
+	if stepSpan.Parent.SpanID() != pipelineSpan.SpanContext.SpanID() {
+		t.Errorf("composite.PipelineStep parent should be composite.RunFunctionPipeline (%s), got %s",
+			pipelineSpan.SpanContext.SpanID(), stepSpan.Parent.SpanID())
+	}
+
+	wantStepAttrs := []attribute.KeyValue{
+		attribute.String("step.name", "run-cool-fn"),
+		attribute.String("function.revision", "cool-function-abc123"),
+	}
+	if diff := cmp.Diff(wantStepAttrs, stepSpan.Attributes, cmp.AllowUnexported(attribute.Value{})); diff != "" {
+		t.Errorf("composite.PipelineStep attributes: -want, +got:\n%s", diff)
+	}
+}
+
+func TestFunctionComposeTracingApplyInvalidRecordsSpanError(t *testing.T) {
+	prevTP := otel.GetTracerProvider()
+	exp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prevTP)
+	})
+
+	errInvalid := kerrors.NewInvalid(schema.GroupKind{Group: "example.org", Kind: "Bucket"}, "bad-bucket", nil)
+
+	mc := &test.MockClient{
+		MockGet:  mockGetFunction(test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{}, ""))),
+		MockList: mockListFunctionRevisions(),
+		MockPatch: func(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+			if obj.GetName() == "bad-bucket" {
+				return errInvalid
+			}
+			return nil
+		},
+		MockStatusPatch: func(_ context.Context, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+			return nil
+		},
+	}
+
+	fc := NewFunctionComposer(mc, mc,
+		FunctionRunnerFn(func(_ context.Context, _ string, _ *fnv1.RunFunctionRequest) (*fnv1.RunFunctionResponse, error) {
+			return &fnv1.RunFunctionResponse{
+				Desired: &fnv1.State{
+					Resources: map[string]*fnv1.Resource{
+						"bad-res": {
+							Resource: MustStruct(map[string]any{
+								"apiVersion": "example.org/v1",
+								"kind":       "Bucket",
+								"metadata": map[string]any{
+									"name": "bad-bucket",
+								},
+							}),
+						},
+					},
+				},
+			}, nil
+		}),
+		WithComposedResourceObserver(ComposedResourceObserverFn(func(_ context.Context, _ resource.Composite) (ComposedResourceStates, error) {
+			return ComposedResourceStates{}, nil
+		})),
+		WithCompositeConnectionDetailsFetcher(ConnectionDetailsFetcherFn(func(_ context.Context, _ ConnectionSecretOwner) (managed.ConnectionDetails, error) {
+			return nil, nil
+		})),
+		WithComposedResourceGarbageCollector(ComposedResourceGarbageCollectorFn(func(_ context.Context, _ metav1.Object, _, _ ComposedResourceStates) error {
+			return nil
+		})),
+	)
+
+	xr := composite.New()
+	xr.SetAPIVersion("example.org/v1")
+	xr.SetKind("XCluster")
+	xr.SetName("my-xr")
+	xr.SetLabels(map[string]string{xcrd.LabelKeyNamePrefixForComposed: "my-xr"})
+
+	rev := &v1.CompositionRevision{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "my-comp-1",
+			Labels: map[string]string{v1.LabelCompositionName: "my-comp"},
+		},
+		Spec: v1.CompositionRevisionSpec{
+			Pipeline: []v1.PipelineStep{
+				{
+					Step:        "run-cool-fn",
+					FunctionRef: &v1.FunctionReference{Name: "cool-function"},
+				},
+			},
+		},
+	}
+
+	res, err := fc.Compose(context.Background(), xr, CompositionRequest{Revision: rev})
+	if err != nil {
+		t.Fatalf("Compose(...): unexpected error: %v", err)
+	}
+	if len(res.Composed) != 1 || res.Composed[0].Synced {
+		t.Fatalf("expected 1 unsynced composed resource, got %+v", res.Composed)
+	}
+
+	spans := exp.GetSpans()
+	var applySpan *tracetest.SpanStub
+	var sawUpdateStatus bool
+	for i := range spans {
+		switch spans[i].Name {
+		case "composite.ApplyComposedResources":
+			applySpan = &spans[i]
+		case "composite.UpdateStatus":
+			sawUpdateStatus = true
+		}
+	}
+
+	if applySpan == nil {
+		t.Fatal("expected composite.ApplyComposedResources span to be recorded")
+	}
+	if !sawUpdateStatus {
+		t.Fatal("expected composite.UpdateStatus span to still run after non-fatal invalid apply")
+	}
+	if diff := cmp.Diff(codes.Error, applySpan.Status.Code); diff != "" {
+		t.Errorf("applySpan.Status.Code: -want, +got:\n%s", diff)
+	}
+	if diff := cmp.Diff(errInvalid.Error(), applySpan.Status.Description); diff != "" {
+		t.Errorf("applySpan.Status.Description: -want, +got:\n%s", diff)
+	}
+	if len(applySpan.Events) != 1 || applySpan.Events[0].Name != "exception" {
+		t.Errorf("expected 1 exception event on applySpan, got %+v", applySpan.Events)
 	}
 }
