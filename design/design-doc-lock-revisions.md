@@ -17,16 +17,17 @@ package in the cluster.
 
 I propose the package manager compute the complete set of packages a control
 plane should run, pinned to digests, and validate the whole set before changing
-anything. It records each set as an immutable LockRevision, then activates it
-in phases, updating schemas before the controllers that serve them. A provider
-that supports handoff starts its new controller before the old one stops. If a
-change adds no field to an existing schema and a new controller never becomes
-ready, the package manager restores the old controller and holds back the
-change that introduced it, while other changes proceed. If it adds one, the old
-controller would drop that field from objects it updates. The package manager
-then finishes the change, leaves the new controller running, and marks the
-LockRevision `Degraded`. It holds back no change. Most provider upgrades add
-fields, and most failed provider upgrades end this way.
+anything. It records each set as an immutable LockRevision, then activates
+it in phases, updating schemas before the controllers that serve them. A
+provider that supports handoff starts its new controller before the old one
+stops. If no change in a LockRevision adds a field to an existing schema and
+a new controller never becomes ready, the package manager restores the old
+controller and holds back the change that introduced it, while other changes
+proceed. If any change adds one, an old controller would drop that field from
+objects it updates. The package manager then finishes every change in the
+LockRevision, leaves the new controllers running, and marks the LockRevision
+`Degraded`. It holds back no change. Most provider upgrades add fields, and most
+failed provider upgrades end this way, along with any change planned with them.
 
 Users keep installing Providers, Configurations, and Functions the way they do
 today, and package metadata doesn't change. The package manager gains one type,
@@ -130,8 +131,8 @@ it takes the rule that CRDs only move forward.
 ## Goals
 
 * Change nothing until the whole change validates.
-* Keep running controllers in place until their replacements are ready, for
-  providers that support it.
+* Keep running controllers in place until their replacements have started,
+  for providers that support it.
 * Let users preview and approve a change.
 * Contain a broken package's failure to the change that introduced it, when
   restoring the old controller is safe.
@@ -433,7 +434,8 @@ time, in name order, and holds back each root that fails to plan alongside the
 roots it already accepted. It then tries the held back roots again, until it
 accepts no more. A held back root keeps its previous version, or doesn't
 install if it's new, and every other root proceeds. Planning retries held back
-roots with backoff, from five seconds up to five minutes. Planning waits while
+roots with backoff, from five seconds up to five minutes, checked at least once
+per poll interval. Planning waits while
 a LockRevision activates, so it always plans against the active one.
 
 A package's `Installed` condition turns `True` once a LockRevision that's
@@ -540,8 +542,8 @@ the Service the Provider controls, which the provider's runtime configuration
 may name. An external controller that runs runtimes must serve them at the
 Service named after the provider, with the certificate in the Secret
 `<provider>-tls-server`. Each revision that runs with a ServiceAccount a
-DeploymentRuntimeConfig names becomes one of its owners, without controlling
-it.
+DeploymentRuntimeConfig's ServiceAccount template names becomes one of its
+owners, without controlling it.
 
 A provider that declares the new `SafeHandoff` capability uses leader election
 by default, with a lease name that's the same across versions. It stops writing
@@ -613,7 +615,8 @@ because an old runtime may not handle the new schemas. Restoring the old
 runtimes could then do more harm than the failure. That leaves abort for a
 LockRevision that fails during Expand or Hand off without adding a field to a
 CRD, MRD, or XRD that already existed. Upjet providers add fields to existing
-APIs in most releases, and a failed upgrade of one usually rolls forward.
+APIs in most releases, and a failed upgrade of one usually rolls forward,
+along with every change planned with it.
 
 A LockRevision that aborts stops each new runtime it started, and waits for
 it to stop. It then starts each old runtime again, points its Services at
@@ -704,42 +707,44 @@ digest they approve. The annotation approves breaking changes caused by moving
 that root to that version.
 
 Users roll back by reverting the roots, usually by reverting a Git commit. When
-every changed root matches how a retained LockRevision that committed installed
-it, at the same digest with the same settings, and that LockRevision installed
-the other roots as they are now and no others, the package manager plans a new
-LockRevision with that LockRevision's packages, dependencies included, rather
-than resolving them again. It doesn't return to an earlier LockRevision if a
-changed root's pull policy is `Always`, because its tag may have moved since, or
-if the earlier LockRevision installed a package the package manager installed
-with settings a user has since edited. It validates the plan as it would any
-other, comparing each schema with the one installed now. The new LockRevision
-records schema changes and replacements. Rolling back an upgrade that added a
-field or a version removes it, which is a breaking change. The rollback needs
-approval unless the root's `approve-breaking-changes` annotation names the
-version it returns to. Activation keeps the newer fields and versions
-until the rollback commits, then contracts them, migrating stored objects to
-the older storage version first. An older provider drops fields it doesn't know
+every changed root matches how a retained LockRevision that committed
+installed it, at the same tag or pinned digest with the same settings, and
+that LockRevision installed the other roots as they are now and no others, the
+package manager plans a new LockRevision with that LockRevision's packages,
+dependencies included, rather than resolving them again. A dependency
+the reverted change added keeps running, but no LockRevision locks it. It
+doesn't return to an earlier LockRevision if a changed root's pull policy is
+`Always`, because its tag may have moved since, or if the earlier LockRevision
+installed a package the package manager installed with settings a user has
+since edited. It validates the plan as it would any other, comparing each
+schema with the one installed now. The new LockRevision records schema changes
+and replacements. Rolling back an upgrade that added a field or a version
+removes it, which is a breaking change. The rollback needs approval unless
+it returns one root, whose `approve-breaking-changes` annotation names the
+version it returns to. Activation keeps the newer fields and versions until
+the rollback commits, then contracts them, migrating stored objects to the
+older storage version first. An older provider drops fields it doesn't know
 from the managed resources it updates. If the package manager can't validate
 the plan, for example because the older package needs another Crossplane
 version or the registry can't serve it, it plans the changed roots as it
 would without the earlier LockRevision, which keeps dependencies at their
-newer versions.
-Deleting a root isn't a rollback.
+newer versions. Deleting a root isn't a rollback.
 
 ### Other Package Features
 
-A package with `skipDependencyResolution: true` is a root whose dependencies the
-package manager neither installs nor checks, and which the Lock leaves out, as
-it does today. A Function without `spec.package`
-isn't a root, and the revisions a Composition creates for it aren't part of any
-LockRevision. With `packagePullPolicy: Always` the package manager checks a
-root's tag for a new digest once per poll interval, plans with the digest it
-found until it checks again, and plans a new LockRevision when the tag moves.
-An edit to such a package's settings keeps its digest if the package manager
-can't resolve the tag. Planning ignores edits to a package with the
-`crossplane.io/paused` annotation, doesn't follow its tag, and doesn't hold it
-back. Its `Synced` condition says it's paused. The revision and runtime
-controllers leave a paused revision alone.
+A package with `skipDependencyResolution: true` is a root whose dependencies
+the package manager neither installs nor checks, and which the Lock leaves
+out, as it does today. A Function without `spec.package` isn't a root, and the
+revisions a Composition creates for it aren't part of any LockRevision. With
+`packagePullPolicy: Always` the package manager checks a root's tag for a new
+digest once per poll interval, plans with the digest it found until it checks
+again, and plans a new LockRevision when the tag moves. An edit to such a
+package's settings keeps its digest if the package manager can't resolve the
+tag. Planning ignores edits to a package with the `crossplane.io/paused`
+annotation, doesn't follow its tag, and doesn't hold it back, though a
+dependent's change can still move a paused dependency's version. Its `Synced`
+condition says it's paused. The revision and runtime controllers leave a
+paused revision alone.
 
 Deleting a root removes it from the next LockRevision. A finalizer delays
 deleting a provider or configuration until the APIs it defines are empty,
@@ -747,12 +752,12 @@ which keeps a provider running until it has deleted the external resources its
 managed resources represent. Kubernetes then garbage collects its revisions
 and objects as it does today. Dependencies remain installed after the roots
 that needed them go away, until a user deletes them. A user who deletes a
-dependency another package still needs gets it back, as today: the package
-manager creates it again as the active LockRevision locks it, and the active
-one installs it and starts its runtime once no other LockRevision activates,
-contracts, or is next. A package that depended on a root someone deleted
-keeps its record, and the package manager installs the dependency again only
-once that package changes.
+dependency another package still needs gets it back once its APIs are empty
+and it's gone: the package manager creates it again as the active LockRevision
+locks it, and the active one installs it and starts its runtime once no other
+LockRevision activates, contracts, or is next. A package that depended on
+a root someone deleted keeps its record, and the package manager installs
+the dependency again only once that package changes.
 
 A provider's ServiceAccount may use the APIs its own revision defines and
 those of the providers it depends on directly, and may read the APIs of the
@@ -912,8 +917,10 @@ while the flag was off. It doesn't plan until it has locked what the control
 plane runs. While it can't, for example because the registry is down, the
 Lock's `Synced` condition says why. The exceptions are a package whose running
 version the registry no longer serves, which no retry would fetch, and a
-package or dependency that isn't valid. Its revision keeps running, unlocked.
-If it's a root, planning installs it as if it were new.
+package whose reference or dependencies aren't valid. Its revision keeps
+running, unlocked. If it's a root, planning installs it as if it were new. Any
+other error, including package contents it can't read, blocks planning until
+it clears.
 
 Turning the flag off returns control to the existing controllers, which find
 the Lock they expect. Their revision names differ, so they replace each revision
@@ -923,10 +930,11 @@ stays recreated when it rolls out. Crossplane removes the deletion finalizer
 from every package, and the activation finalizer from every LockRevision,
 when it starts with the flag off. It also deletes each LockRevision that's
 activating or hasn't started, marks those that were activating failed in
-case another finalizer keeps them, and stops contracting schemas, because the
-existing controllers will change the packages those LockRevisions were planned
-against. Turning the flag on again adopts what they ran. A user who approved a
-LockRevision that hadn't started approves its replacement again.
+case another finalizer keeps them, and stops contracting schemas, because
+the existing controllers will change the packages those LockRevisions were
+planned against. Turning the flag on again adopts what they ran, unless no
+LockRevision ever became active. A user who approved a LockRevision that
+hadn't started approves its replacement again.
 
 ### Known Limitations
 
@@ -952,6 +960,16 @@ The package manager this design describes doesn't yet handle these:
 * A package the package manager creates for a LockRevision that never
   activates, such as one awaiting approval that a newer plan replaces, stays
   until a dependency takes it over or a user deletes it.
+* While a LockRevision awaits approval, every package it locks reports
+  `Installed` `False` with reason `AwaitingApproval`, including packages it
+  doesn't change, because status reads the newest LockRevision that installs a
+  package's spec.
+* Planning doesn't notice an upgrade that drops a whole API. It records no
+  schema change and needs no approval, and the API stays installed with
+  nothing serving it.
+* Nothing checks the size limits before planning creates a LockRevision. One
+  package over a per-package limit stops every LockRevision being created,
+  and only the Lock says why.
 
 ## Future Improvements
 
