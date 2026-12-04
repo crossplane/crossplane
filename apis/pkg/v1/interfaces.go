@@ -84,7 +84,11 @@ func RefNames(refs []corev1.LocalObjectReference) []string {
 type PackageWithRuntime interface {
 	Package
 
+	GetPackageRuntimeSpec() *PackageRuntimeSpec
+
+	// Deprecated: Use GetPackageRuntimeSpec().RuntimeConfigReference instead.
 	GetRuntimeConfigRef() *RuntimeConfigReference
+	// Deprecated: Use GetPackageRuntimeSpec().RuntimeConfigReference instead.
 	SetRuntimeConfigRef(r *RuntimeConfigReference)
 }
 
@@ -142,44 +146,74 @@ type Package interface { //nolint:interfacebloat // TODO(negz): Could we break t
 	GetCondition(ct xpv2.ConditionType) xpv2.Condition
 	CleanConditions()
 
+	GetPackageSpec() *PackageSpec
+	GetPackageStatus() *PackageStatus
+
+	// Deprecated: Use GetPackageSpec().Package instead.
 	GetSource() string
+	// Deprecated: Use GetPackageSpec().Package instead.
 	SetSource(s string)
 
+	// Deprecated: Use GetPackageSpec().RevisionActivationPolicy instead.
 	GetActivationPolicy() *RevisionActivationPolicy
+	// Deprecated: Use GetPackageSpec().RevisionActivationPolicy instead.
 	SetActivationPolicy(a *RevisionActivationPolicy)
 
+	// Deprecated: Use GetPackageSpec().PackagePullSecrets instead.
 	GetPackagePullSecrets() []corev1.LocalObjectReference
+	// Deprecated: Use GetPackageSpec().PackagePullSecrets instead.
 	SetPackagePullSecrets(s []corev1.LocalObjectReference)
 
+	// Deprecated: Use GetPackageSpec().PackagePullPolicy instead.
 	GetPackagePullPolicy() *corev1.PullPolicy
+	// Deprecated: Use GetPackageSpec().PackagePullPolicy instead.
 	SetPackagePullPolicy(i *corev1.PullPolicy)
 
+	// Deprecated: Use GetPackageSpec().RevisionHistoryLimit instead.
 	GetRevisionHistoryLimit() *int64
+	// Deprecated: Use GetPackageSpec().RevisionHistoryLimit instead.
 	SetRevisionHistoryLimit(l *int64)
 
+	// Deprecated: Use GetPackageSpec().IgnoreCrossplaneConstraints instead.
 	GetIgnoreCrossplaneConstraints() *bool
+	// Deprecated: Use GetPackageSpec().IgnoreCrossplaneConstraints instead.
 	SetIgnoreCrossplaneConstraints(b *bool)
 
+	// Deprecated: Use GetPackageStatus().CurrentRevision instead.
 	GetCurrentRevision() string
+	// Deprecated: Use GetPackageStatus().CurrentRevision instead.
 	SetCurrentRevision(r string)
 
+	// Deprecated: Use GetPackageStatus().CurrentIdentifier instead.
 	GetCurrentIdentifier() string
+	// Deprecated: Use GetPackageStatus().CurrentIdentifier instead.
 	SetCurrentIdentifier(r string)
 
+	// Deprecated: Use GetPackageSpec().SkipDependencyResolution instead.
 	GetSkipDependencyResolution() *bool
+	// Deprecated: Use GetPackageSpec().SkipDependencyResolution instead.
 	SetSkipDependencyResolution(skip *bool)
 
+	// Deprecated: Use GetPackageSpec().CommonLabels instead.
 	GetCommonLabels() map[string]string
+	// Deprecated: Use GetPackageSpec().CommonLabels instead.
 	SetCommonLabels(l map[string]string)
 
+	// Deprecated: Use GetPackageSpec().CommonAnnotations instead.
 	GetCommonAnnotations() map[string]string
+	// Deprecated: Use GetPackageSpec().CommonAnnotations instead.
 	SetCommonAnnotations(a map[string]string)
 
+	// Deprecated: Use GetPackageStatus().AppliedImageConfigRefs instead.
 	GetAppliedImageConfigRefs() []ImageConfigRef
+	// Deprecated: Use GetPackageStatus().SetAppliedImageConfigRefs instead.
 	SetAppliedImageConfigRefs(refs ...ImageConfigRef)
+	// Deprecated: Use GetPackageStatus().ClearAppliedImageConfigRef instead.
 	ClearAppliedImageConfigRef(reason ImageConfigRefReason)
 
+	// Deprecated: Use GetPackageStatus().ResolvedPackage instead.
 	GetResolvedSource() string
+	// Deprecated: Use GetPackageStatus().ResolvedPackage instead.
 	SetResolvedSource(s string)
 }
 
@@ -198,149 +232,19 @@ func (p *Provider) CleanConditions() {
 	p.Status.Conditions = []xpv2.Condition{}
 }
 
-// GetSource of this Provider.
-func (p *Provider) GetSource() string {
-	return p.Spec.Package
+// GetPackageSpec of this Provider.
+func (p *Provider) GetPackageSpec() *PackageSpec {
+	return &p.Spec.PackageSpec
 }
 
-// SetSource of this Provider.
-func (p *Provider) SetSource(s string) {
-	p.Spec.Package = s
+// GetPackageRuntimeSpec of this Provider.
+func (p *Provider) GetPackageRuntimeSpec() *PackageRuntimeSpec {
+	return &p.Spec.PackageRuntimeSpec
 }
 
-// GetActivationPolicy of this Provider.
-func (p *Provider) GetActivationPolicy() *RevisionActivationPolicy {
-	return p.Spec.RevisionActivationPolicy
-}
-
-// SetActivationPolicy of this Provider.
-func (p *Provider) SetActivationPolicy(a *RevisionActivationPolicy) {
-	p.Spec.RevisionActivationPolicy = a
-}
-
-// GetPackagePullSecrets of this Provider.
-func (p *Provider) GetPackagePullSecrets() []corev1.LocalObjectReference {
-	return p.Spec.PackagePullSecrets
-}
-
-// SetPackagePullSecrets of this Provider.
-func (p *Provider) SetPackagePullSecrets(s []corev1.LocalObjectReference) {
-	p.Spec.PackagePullSecrets = s
-}
-
-// GetPackagePullPolicy of this Provider.
-func (p *Provider) GetPackagePullPolicy() *corev1.PullPolicy {
-	return p.Spec.PackagePullPolicy
-}
-
-// SetPackagePullPolicy of this Provider.
-func (p *Provider) SetPackagePullPolicy(i *corev1.PullPolicy) {
-	p.Spec.PackagePullPolicy = i
-}
-
-// GetRevisionHistoryLimit of this Provider.
-func (p *Provider) GetRevisionHistoryLimit() *int64 {
-	return p.Spec.RevisionHistoryLimit
-}
-
-// SetRevisionHistoryLimit of this Provider.
-func (p *Provider) SetRevisionHistoryLimit(l *int64) {
-	p.Spec.RevisionHistoryLimit = l
-}
-
-// GetIgnoreCrossplaneConstraints of this Provider.
-func (p *Provider) GetIgnoreCrossplaneConstraints() *bool {
-	return p.Spec.IgnoreCrossplaneConstraints
-}
-
-// SetIgnoreCrossplaneConstraints of this Provider.
-func (p *Provider) SetIgnoreCrossplaneConstraints(b *bool) {
-	p.Spec.IgnoreCrossplaneConstraints = b
-}
-
-// GetRuntimeConfigRef of this Provider.
-func (p *Provider) GetRuntimeConfigRef() *RuntimeConfigReference {
-	return p.Spec.RuntimeConfigReference
-}
-
-// SetRuntimeConfigRef of this Provider.
-func (p *Provider) SetRuntimeConfigRef(r *RuntimeConfigReference) {
-	p.Spec.RuntimeConfigReference = r
-}
-
-// GetCurrentRevision of this Provider.
-func (p *Provider) GetCurrentRevision() string {
-	return p.Status.CurrentRevision
-}
-
-// SetCurrentRevision of this Provider.
-func (p *Provider) SetCurrentRevision(s string) {
-	p.Status.CurrentRevision = s
-}
-
-// GetSkipDependencyResolution of this Provider.
-func (p *Provider) GetSkipDependencyResolution() *bool {
-	return p.Spec.SkipDependencyResolution
-}
-
-// SetSkipDependencyResolution of this Provider.
-func (p *Provider) SetSkipDependencyResolution(b *bool) {
-	p.Spec.SkipDependencyResolution = b
-}
-
-// GetCurrentIdentifier of this Provider.
-func (p *Provider) GetCurrentIdentifier() string {
-	return p.Status.CurrentIdentifier
-}
-
-// SetCurrentIdentifier of this Provider.
-func (p *Provider) SetCurrentIdentifier(s string) {
-	p.Status.CurrentIdentifier = s
-}
-
-// GetCommonLabels of this Provider.
-func (p *Provider) GetCommonLabels() map[string]string {
-	return p.Spec.CommonLabels
-}
-
-// SetCommonLabels of this Provider.
-func (p *Provider) SetCommonLabels(l map[string]string) {
-	p.Spec.CommonLabels = l
-}
-
-// GetCommonAnnotations of this Provider.
-func (p *Provider) GetCommonAnnotations() map[string]string {
-	return p.Spec.CommonAnnotations
-}
-
-// SetCommonAnnotations of this Provider.
-func (p *Provider) SetCommonAnnotations(a map[string]string) {
-	p.Spec.CommonAnnotations = a
-}
-
-// GetAppliedImageConfigRefs of this Provider.
-func (p *Provider) GetAppliedImageConfigRefs() []ImageConfigRef {
-	return p.Status.AppliedImageConfigRefs
-}
-
-// SetAppliedImageConfigRefs of this Provider.
-func (p *Provider) SetAppliedImageConfigRefs(refs ...ImageConfigRef) {
-	p.Status.SetAppliedImageConfigRefs(refs...)
-}
-
-// ClearAppliedImageConfigRef of this Provider.
-func (p *Provider) ClearAppliedImageConfigRef(reason ImageConfigRefReason) {
-	p.Status.ClearAppliedImageConfigRef(reason)
-}
-
-// GetResolvedSource of this Provider.
-func (p *Provider) GetResolvedSource() string {
-	return p.Status.ResolvedPackage
-}
-
-// SetResolvedSource of this Provider.
-func (p *Provider) SetResolvedSource(s string) {
-	p.Status.ResolvedPackage = s
+// GetPackageStatus of this Provider.
+func (p *Provider) GetPackageStatus() *PackageStatus {
+	return &p.Status.PackageStatus
 }
 
 // GetCondition of this Configuration.
@@ -358,139 +262,14 @@ func (p *Configuration) CleanConditions() {
 	p.Status.Conditions = []xpv2.Condition{}
 }
 
-// GetSource of this Configuration.
-func (p *Configuration) GetSource() string {
-	return p.Spec.Package
+// GetPackageSpec of this Configuration.
+func (p *Configuration) GetPackageSpec() *PackageSpec {
+	return &p.Spec.PackageSpec
 }
 
-// SetSource of this Configuration.
-func (p *Configuration) SetSource(s string) {
-	p.Spec.Package = s
-}
-
-// GetActivationPolicy of this Configuration.
-func (p *Configuration) GetActivationPolicy() *RevisionActivationPolicy {
-	return p.Spec.RevisionActivationPolicy
-}
-
-// SetActivationPolicy of this Configuration.
-func (p *Configuration) SetActivationPolicy(a *RevisionActivationPolicy) {
-	p.Spec.RevisionActivationPolicy = a
-}
-
-// GetPackagePullSecrets of this Configuration.
-func (p *Configuration) GetPackagePullSecrets() []corev1.LocalObjectReference {
-	return p.Spec.PackagePullSecrets
-}
-
-// SetPackagePullSecrets of this Configuration.
-func (p *Configuration) SetPackagePullSecrets(s []corev1.LocalObjectReference) {
-	p.Spec.PackagePullSecrets = s
-}
-
-// GetPackagePullPolicy of this Configuration.
-func (p *Configuration) GetPackagePullPolicy() *corev1.PullPolicy {
-	return p.Spec.PackagePullPolicy
-}
-
-// SetPackagePullPolicy of this Configuration.
-func (p *Configuration) SetPackagePullPolicy(i *corev1.PullPolicy) {
-	p.Spec.PackagePullPolicy = i
-}
-
-// GetRevisionHistoryLimit of this Configuration.
-func (p *Configuration) GetRevisionHistoryLimit() *int64 {
-	return p.Spec.RevisionHistoryLimit
-}
-
-// SetRevisionHistoryLimit of this Configuration.
-func (p *Configuration) SetRevisionHistoryLimit(l *int64) {
-	p.Spec.RevisionHistoryLimit = l
-}
-
-// GetIgnoreCrossplaneConstraints of this Configuration.
-func (p *Configuration) GetIgnoreCrossplaneConstraints() *bool {
-	return p.Spec.IgnoreCrossplaneConstraints
-}
-
-// SetIgnoreCrossplaneConstraints of this Configuration.
-func (p *Configuration) SetIgnoreCrossplaneConstraints(b *bool) {
-	p.Spec.IgnoreCrossplaneConstraints = b
-}
-
-// GetCurrentRevision of this Configuration.
-func (p *Configuration) GetCurrentRevision() string {
-	return p.Status.CurrentRevision
-}
-
-// SetCurrentRevision of this Configuration.
-func (p *Configuration) SetCurrentRevision(s string) {
-	p.Status.CurrentRevision = s
-}
-
-// GetSkipDependencyResolution of this Configuration.
-func (p *Configuration) GetSkipDependencyResolution() *bool {
-	return p.Spec.SkipDependencyResolution
-}
-
-// SetSkipDependencyResolution of this Configuration.
-func (p *Configuration) SetSkipDependencyResolution(b *bool) {
-	p.Spec.SkipDependencyResolution = b
-}
-
-// GetCurrentIdentifier of this Configuration.
-func (p *Configuration) GetCurrentIdentifier() string {
-	return p.Status.CurrentIdentifier
-}
-
-// SetCurrentIdentifier of this Configuration.
-func (p *Configuration) SetCurrentIdentifier(s string) {
-	p.Status.CurrentIdentifier = s
-}
-
-// GetCommonLabels of this Configuration.
-func (p *Configuration) GetCommonLabels() map[string]string {
-	return p.Spec.CommonLabels
-}
-
-// SetCommonLabels of this Configuration.
-func (p *Configuration) SetCommonLabels(l map[string]string) {
-	p.Spec.CommonLabels = l
-}
-
-// GetCommonAnnotations of this Configuration.
-func (p *Configuration) GetCommonAnnotations() map[string]string {
-	return p.Spec.CommonAnnotations
-}
-
-// SetCommonAnnotations of this Configuration.
-func (p *Configuration) SetCommonAnnotations(a map[string]string) {
-	p.Spec.CommonAnnotations = a
-}
-
-// GetAppliedImageConfigRefs of this Configuration.
-func (p *Configuration) GetAppliedImageConfigRefs() []ImageConfigRef {
-	return p.Status.AppliedImageConfigRefs
-}
-
-// SetAppliedImageConfigRefs of this Configuration.
-func (p *Configuration) SetAppliedImageConfigRefs(refs ...ImageConfigRef) {
-	p.Status.SetAppliedImageConfigRefs(refs...)
-}
-
-// ClearAppliedImageConfigRef of this Configuration.
-func (p *Configuration) ClearAppliedImageConfigRef(reason ImageConfigRefReason) {
-	p.Status.ClearAppliedImageConfigRef(reason)
-}
-
-// GetResolvedSource of this Configuration.
-func (p *Configuration) GetResolvedSource() string {
-	return p.Status.ResolvedPackage
-}
-
-// SetResolvedSource of this Configuration.
-func (p *Configuration) SetResolvedSource(s string) {
-	p.Status.ResolvedPackage = s
+// GetPackageStatus of this Configuration.
+func (p *Configuration) GetPackageStatus() *PackageStatus {
+	return &p.Status.PackageStatus
 }
 
 // PackageRevisionWithRuntime is the interface satisfied by revision of packages
@@ -499,19 +278,32 @@ func (p *Configuration) SetResolvedSource(s string) {
 type PackageRevisionWithRuntime interface { //nolint:interfacebloat // TODO(negz): Could this be composed of smaller interfaces?
 	PackageRevision
 
+	GetPackageRevisionRuntimeSpec() *PackageRevisionRuntimeSpec
+	GetPackageRevisionRuntimeStatus() *PackageRevisionRuntimeStatus
+
+	// Deprecated: Use GetPackageRevisionRuntimeSpec().RuntimeConfigReference instead.
 	GetRuntimeConfigRef() *RuntimeConfigReference
+	// Deprecated: Use GetPackageRevisionRuntimeSpec().RuntimeConfigReference instead.
 	SetRuntimeConfigRef(r *RuntimeConfigReference)
 
+	// Deprecated: Use GetPackageRevisionRuntimeSpec().TLSServerSecretName instead.
 	GetTLSServerSecretName() *string
+	// Deprecated: Use GetPackageRevisionRuntimeSpec().TLSServerSecretName instead.
 	SetTLSServerSecretName(n *string)
 
+	// Deprecated: Use GetPackageRevisionRuntimeStatus().TLSServerSecretName instead.
 	GetObservedTLSServerSecretName() *string
+	// Deprecated: Use GetPackageRevisionRuntimeStatus().TLSServerSecretName instead.
 	SetObservedTLSServerSecretName(n *string)
 
+	// Deprecated: Use GetPackageRevisionRuntimeSpec().TLSClientSecretName instead.
 	GetTLSClientSecretName() *string
+	// Deprecated: Use GetPackageRevisionRuntimeSpec().TLSClientSecretName instead.
 	SetTLSClientSecretName(n *string)
 
+	// Deprecated: Use GetPackageRevisionRuntimeStatus().TLSClientSecretName instead.
 	GetObservedTLSClientSecretName() *string
+	// Deprecated: Use GetPackageRevisionRuntimeStatus().TLSClientSecretName instead.
 	SetObservedTLSClientSecretName(n *string)
 }
 
@@ -559,47 +351,79 @@ type PackageRevision interface { //nolint:interfacebloat // TODO(negz): Could we
 	GetCondition(ct xpv2.ConditionType) xpv2.Condition
 	CleanConditions()
 
+	GetPackageRevisionSpec() *PackageRevisionSpec
+	GetPackageRevisionStatus() *PackageRevisionStatus
+
+	// Deprecated: Use GetPackageRevisionStatus().ObjectRefs instead.
 	GetObjects() []xpv2.TypedReference
+	// Deprecated: Use GetPackageRevisionStatus().ObjectRefs instead.
 	SetObjects(c []xpv2.TypedReference)
 
+	// Deprecated: Use GetPackageRevisionSpec().Package instead.
 	GetSource() string
+	// Deprecated: Use GetPackageRevisionSpec().Package instead.
 	SetSource(s string)
 
+	// Deprecated: Use GetPackageRevisionSpec().PackagePullSecrets instead.
 	GetPackagePullSecrets() []corev1.LocalObjectReference
+	// Deprecated: Use GetPackageRevisionSpec().PackagePullSecrets instead.
 	SetPackagePullSecrets(s []corev1.LocalObjectReference)
 
+	// Deprecated: Use GetPackageRevisionSpec().PackagePullPolicy instead.
 	GetPackagePullPolicy() *corev1.PullPolicy
+	// Deprecated: Use GetPackageRevisionSpec().PackagePullPolicy instead.
 	SetPackagePullPolicy(i *corev1.PullPolicy)
 
+	// Deprecated: Use GetPackageRevisionSpec().DesiredState instead.
 	GetDesiredState() PackageRevisionDesiredState
+	// Deprecated: Use GetPackageRevisionSpec().DesiredState instead.
 	SetDesiredState(d PackageRevisionDesiredState)
 
+	// Deprecated: Use GetPackageRevisionSpec().IgnoreCrossplaneConstraints instead.
 	GetIgnoreCrossplaneConstraints() *bool
+	// Deprecated: Use GetPackageRevisionSpec().IgnoreCrossplaneConstraints instead.
 	SetIgnoreCrossplaneConstraints(b *bool)
 
+	// Deprecated: Use GetPackageRevisionSpec().Revision instead.
 	GetRevision() int64
+	// Deprecated: Use GetPackageRevisionSpec().Revision instead.
 	SetRevision(r int64)
 
+	// Deprecated: Use GetPackageRevisionSpec().SkipDependencyResolution instead.
 	GetSkipDependencyResolution() *bool
+	// Deprecated: Use GetPackageRevisionSpec().SkipDependencyResolution instead.
 	SetSkipDependencyResolution(skip *bool)
 
+	// Deprecated: Use GetPackageRevisionStatus().FoundDependencies, InstalledDependencies, and InvalidDependencies instead.
 	GetDependencyStatus() (found, installed, invalid int64)
+	// Deprecated: Use GetPackageRevisionStatus().FoundDependencies, InstalledDependencies, and InvalidDependencies instead.
 	SetDependencyStatus(found, installed, invalid int64)
 
+	// Deprecated: Use GetPackageRevisionSpec().CommonLabels instead.
 	GetCommonLabels() map[string]string
+	// Deprecated: Use GetPackageRevisionSpec().CommonLabels instead.
 	SetCommonLabels(l map[string]string)
 
+	// Deprecated: Use GetPackageRevisionSpec().CommonAnnotations instead.
 	GetCommonAnnotations() map[string]string
+	// Deprecated: Use GetPackageRevisionSpec().CommonAnnotations instead.
 	SetCommonAnnotations(a map[string]string)
 
+	// Deprecated: Use GetPackageRevisionStatus().AppliedImageConfigRefs instead.
 	GetAppliedImageConfigRefs() []ImageConfigRef
+	// Deprecated: Use GetPackageRevisionStatus().SetAppliedImageConfigRefs instead.
 	SetAppliedImageConfigRefs(refs ...ImageConfigRef)
+	// Deprecated: Use GetPackageRevisionStatus().ClearAppliedImageConfigRef instead.
 	ClearAppliedImageConfigRef(reason ImageConfigRefReason)
 
+	// Deprecated: Use GetPackageRevisionStatus().ResolvedPackage instead.
 	GetResolvedSource() string
+	// Deprecated: Use GetPackageRevisionStatus().ResolvedPackage instead.
 	SetResolvedSource(s string)
 
+	// Deprecated: Use GetPackageRevisionStatus().Capabilities instead.
 	GetCapabilities() []string
+	// Deprecated: Use GetPackageRevisionStatus().Capabilities instead.
 	SetCapabilities(caps []string)
 }
 
@@ -618,201 +442,24 @@ func (p *ProviderRevision) CleanConditions() {
 	p.Status.Conditions = []xpv2.Condition{}
 }
 
-// GetObjects of this ProviderRevision.
-func (p *ProviderRevision) GetObjects() []xpv2.TypedReference {
-	return p.Status.ObjectRefs
+// GetPackageRevisionSpec of this ProviderRevision.
+func (p *ProviderRevision) GetPackageRevisionSpec() *PackageRevisionSpec {
+	return &p.Spec.PackageRevisionSpec
 }
 
-// SetObjects of this ProviderRevision.
-func (p *ProviderRevision) SetObjects(c []xpv2.TypedReference) {
-	p.Status.ObjectRefs = c
+// GetPackageRevisionRuntimeSpec of this ProviderRevision.
+func (p *ProviderRevision) GetPackageRevisionRuntimeSpec() *PackageRevisionRuntimeSpec {
+	return &p.Spec.PackageRevisionRuntimeSpec
 }
 
-// GetSource of this ProviderRevision.
-func (p *ProviderRevision) GetSource() string {
-	return p.Spec.Package
+// GetPackageRevisionStatus of this ProviderRevision.
+func (p *ProviderRevision) GetPackageRevisionStatus() *PackageRevisionStatus {
+	return &p.Status.PackageRevisionStatus
 }
 
-// SetSource of this ProviderRevision.
-func (p *ProviderRevision) SetSource(s string) {
-	p.Spec.Package = s
-}
-
-// GetPackagePullSecrets of this ProviderRevision.
-func (p *ProviderRevision) GetPackagePullSecrets() []corev1.LocalObjectReference {
-	return p.Spec.PackagePullSecrets
-}
-
-// SetPackagePullSecrets of this ProviderRevision.
-func (p *ProviderRevision) SetPackagePullSecrets(s []corev1.LocalObjectReference) {
-	p.Spec.PackagePullSecrets = s
-}
-
-// GetPackagePullPolicy of this ProviderRevision.
-func (p *ProviderRevision) GetPackagePullPolicy() *corev1.PullPolicy {
-	return p.Spec.PackagePullPolicy
-}
-
-// SetPackagePullPolicy of this ProviderRevision.
-func (p *ProviderRevision) SetPackagePullPolicy(i *corev1.PullPolicy) {
-	p.Spec.PackagePullPolicy = i
-}
-
-// GetDesiredState of this ProviderRevision.
-func (p *ProviderRevision) GetDesiredState() PackageRevisionDesiredState {
-	return p.Spec.DesiredState
-}
-
-// SetDesiredState of this ProviderRevision.
-func (p *ProviderRevision) SetDesiredState(s PackageRevisionDesiredState) {
-	p.Spec.DesiredState = s
-}
-
-// GetRevision of this ProviderRevision.
-func (p *ProviderRevision) GetRevision() int64 {
-	return p.Spec.Revision
-}
-
-// SetRevision of this ProviderRevision.
-func (p *ProviderRevision) SetRevision(r int64) {
-	p.Spec.Revision = r
-}
-
-// GetDependencyStatus of this ProviderRevision.
-func (p *ProviderRevision) GetDependencyStatus() (found, installed, invalid int64) {
-	return p.Status.FoundDependencies, p.Status.InstalledDependencies, p.Status.InvalidDependencies
-}
-
-// SetDependencyStatus of this ProviderRevision.
-func (p *ProviderRevision) SetDependencyStatus(found, installed, invalid int64) {
-	p.Status.FoundDependencies = found
-	p.Status.InstalledDependencies = installed
-	p.Status.InvalidDependencies = invalid
-}
-
-// GetIgnoreCrossplaneConstraints of this ProviderRevision.
-func (p *ProviderRevision) GetIgnoreCrossplaneConstraints() *bool {
-	return p.Spec.IgnoreCrossplaneConstraints
-}
-
-// SetIgnoreCrossplaneConstraints of this ProviderRevision.
-func (p *ProviderRevision) SetIgnoreCrossplaneConstraints(b *bool) {
-	p.Spec.IgnoreCrossplaneConstraints = b
-}
-
-// GetRuntimeConfigRef of this ProviderRevision.
-func (p *ProviderRevision) GetRuntimeConfigRef() *RuntimeConfigReference {
-	return p.Spec.RuntimeConfigReference
-}
-
-// SetRuntimeConfigRef of this ProviderRevision.
-func (p *ProviderRevision) SetRuntimeConfigRef(r *RuntimeConfigReference) {
-	p.Spec.RuntimeConfigReference = r
-}
-
-// GetSkipDependencyResolution of this ProviderRevision.
-func (p *ProviderRevision) GetSkipDependencyResolution() *bool {
-	return p.Spec.SkipDependencyResolution
-}
-
-// SetSkipDependencyResolution of this ProviderRevision.
-func (p *ProviderRevision) SetSkipDependencyResolution(b *bool) {
-	p.Spec.SkipDependencyResolution = b
-}
-
-// GetTLSServerSecretName of this ProviderRevision.
-func (p *ProviderRevision) GetTLSServerSecretName() *string {
-	return p.Spec.TLSServerSecretName
-}
-
-// SetTLSServerSecretName of this ProviderRevision.
-func (p *ProviderRevision) SetTLSServerSecretName(s *string) {
-	p.Spec.TLSServerSecretName = s
-}
-
-// GetObservedTLSServerSecretName of this ProviderRevision.
-func (p *ProviderRevision) GetObservedTLSServerSecretName() *string {
-	return p.Status.TLSServerSecretName
-}
-
-// SetObservedTLSServerSecretName of this ProviderRevision.
-func (p *ProviderRevision) SetObservedTLSServerSecretName(s *string) {
-	p.Status.TLSServerSecretName = s
-}
-
-// GetTLSClientSecretName of this ProviderRevision.
-func (p *ProviderRevision) GetTLSClientSecretName() *string {
-	return p.Spec.TLSClientSecretName
-}
-
-// SetTLSClientSecretName of this ProviderRevision.
-func (p *ProviderRevision) SetTLSClientSecretName(s *string) {
-	p.Spec.TLSClientSecretName = s
-}
-
-// GetObservedTLSClientSecretName of this ProviderRevision.
-func (p *ProviderRevision) GetObservedTLSClientSecretName() *string {
-	return p.Status.TLSClientSecretName
-}
-
-// SetObservedTLSClientSecretName of this ProviderRevision.
-func (p *ProviderRevision) SetObservedTLSClientSecretName(s *string) {
-	p.Status.TLSClientSecretName = s
-}
-
-// GetCommonLabels of this ProviderRevision.
-func (p *ProviderRevision) GetCommonLabels() map[string]string {
-	return p.Spec.CommonLabels
-}
-
-// SetCommonLabels of this ProviderRevision.
-func (p *ProviderRevision) SetCommonLabels(l map[string]string) {
-	p.Spec.CommonLabels = l
-}
-
-// GetCommonAnnotations of this ProviderRevision.
-func (p *ProviderRevision) GetCommonAnnotations() map[string]string {
-	return p.Spec.CommonAnnotations
-}
-
-// SetCommonAnnotations of this ProviderRevision.
-func (p *ProviderRevision) SetCommonAnnotations(a map[string]string) {
-	p.Spec.CommonAnnotations = a
-}
-
-// GetAppliedImageConfigRefs of this ProviderRevision.
-func (p *ProviderRevision) GetAppliedImageConfigRefs() []ImageConfigRef {
-	return p.Status.AppliedImageConfigRefs
-}
-
-// SetAppliedImageConfigRefs of this ProviderRevision.
-func (p *ProviderRevision) SetAppliedImageConfigRefs(refs ...ImageConfigRef) {
-	p.Status.SetAppliedImageConfigRefs(refs...)
-}
-
-// ClearAppliedImageConfigRef of this ProviderRevision.
-func (p *ProviderRevision) ClearAppliedImageConfigRef(reason ImageConfigRefReason) {
-	p.Status.ClearAppliedImageConfigRef(reason)
-}
-
-// GetResolvedSource of this ProviderRevision.
-func (p *ProviderRevision) GetResolvedSource() string {
-	return p.Status.ResolvedPackage
-}
-
-// SetResolvedSource of this ProviderRevision.
-func (p *ProviderRevision) SetResolvedSource(s string) {
-	p.Status.ResolvedPackage = s
-}
-
-// GetCapabilities of this ProviderRevision.
-func (p *ProviderRevision) GetCapabilities() []string {
-	return p.Status.Capabilities
-}
-
-// SetCapabilities of this ProviderRevision.
-func (p *ProviderRevision) SetCapabilities(caps []string) {
-	p.Status.Capabilities = caps
+// GetPackageRevisionRuntimeStatus of this ProviderRevision.
+func (p *ProviderRevision) GetPackageRevisionRuntimeStatus() *PackageRevisionRuntimeStatus {
+	return &p.Status.PackageRevisionRuntimeStatus
 }
 
 // GetCondition of this ConfigurationRevision.
@@ -830,151 +477,14 @@ func (p *ConfigurationRevision) CleanConditions() {
 	p.Status.Conditions = []xpv2.Condition{}
 }
 
-// GetObjects of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetObjects() []xpv2.TypedReference {
-	return p.Status.ObjectRefs
+// GetPackageRevisionSpec of this ConfigurationRevision.
+func (p *ConfigurationRevision) GetPackageRevisionSpec() *PackageRevisionSpec {
+	return &p.Spec
 }
 
-// SetObjects of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetObjects(c []xpv2.TypedReference) {
-	p.Status.ObjectRefs = c
-}
-
-// GetSource of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetSource() string {
-	return p.Spec.Package
-}
-
-// SetSource of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetSource(s string) {
-	p.Spec.Package = s
-}
-
-// GetPackagePullSecrets of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetPackagePullSecrets() []corev1.LocalObjectReference {
-	return p.Spec.PackagePullSecrets
-}
-
-// SetPackagePullSecrets of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetPackagePullSecrets(s []corev1.LocalObjectReference) {
-	p.Spec.PackagePullSecrets = s
-}
-
-// GetPackagePullPolicy of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetPackagePullPolicy() *corev1.PullPolicy {
-	return p.Spec.PackagePullPolicy
-}
-
-// SetPackagePullPolicy of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetPackagePullPolicy(i *corev1.PullPolicy) {
-	p.Spec.PackagePullPolicy = i
-}
-
-// GetDesiredState of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetDesiredState() PackageRevisionDesiredState {
-	return p.Spec.DesiredState
-}
-
-// SetDesiredState of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetDesiredState(s PackageRevisionDesiredState) {
-	p.Spec.DesiredState = s
-}
-
-// GetRevision of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetRevision() int64 {
-	return p.Spec.Revision
-}
-
-// SetRevision of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetRevision(r int64) {
-	p.Spec.Revision = r
-}
-
-// GetDependencyStatus of this v.
-func (p *ConfigurationRevision) GetDependencyStatus() (found, installed, invalid int64) {
-	return p.Status.FoundDependencies, p.Status.InstalledDependencies, p.Status.InvalidDependencies
-}
-
-// SetDependencyStatus of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetDependencyStatus(found, installed, invalid int64) {
-	p.Status.FoundDependencies = found
-	p.Status.InstalledDependencies = installed
-	p.Status.InvalidDependencies = invalid
-}
-
-// GetIgnoreCrossplaneConstraints of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetIgnoreCrossplaneConstraints() *bool {
-	return p.Spec.IgnoreCrossplaneConstraints
-}
-
-// SetIgnoreCrossplaneConstraints of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetIgnoreCrossplaneConstraints(b *bool) {
-	p.Spec.IgnoreCrossplaneConstraints = b
-}
-
-// GetSkipDependencyResolution of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetSkipDependencyResolution() *bool {
-	return p.Spec.SkipDependencyResolution
-}
-
-// SetSkipDependencyResolution of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetSkipDependencyResolution(b *bool) {
-	p.Spec.SkipDependencyResolution = b
-}
-
-// GetCommonLabels of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetCommonLabels() map[string]string {
-	return p.Spec.CommonLabels
-}
-
-// SetCommonLabels of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetCommonLabels(l map[string]string) {
-	p.Spec.CommonLabels = l
-}
-
-// GetCommonAnnotations of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetCommonAnnotations() map[string]string {
-	return p.Spec.CommonAnnotations
-}
-
-// SetCommonAnnotations of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetCommonAnnotations(a map[string]string) {
-	p.Spec.CommonAnnotations = a
-}
-
-// GetAppliedImageConfigRefs of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetAppliedImageConfigRefs() []ImageConfigRef {
-	return p.Status.AppliedImageConfigRefs
-}
-
-// SetAppliedImageConfigRefs of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetAppliedImageConfigRefs(refs ...ImageConfigRef) {
-	p.Status.SetAppliedImageConfigRefs(refs...)
-}
-
-// ClearAppliedImageConfigRef of this ConfigurationRevision.
-func (p *ConfigurationRevision) ClearAppliedImageConfigRef(reason ImageConfigRefReason) {
-	p.Status.ClearAppliedImageConfigRef(reason)
-}
-
-// GetResolvedSource of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetResolvedSource() string {
-	return p.Status.ResolvedPackage
-}
-
-// SetResolvedSource of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetResolvedSource(s string) {
-	p.Status.ResolvedPackage = s
-}
-
-// GetCapabilities of this ConfigurationRevision.
-func (p *ConfigurationRevision) GetCapabilities() []string {
-	return p.Status.Capabilities
-}
-
-// SetCapabilities of this ConfigurationRevision.
-func (p *ConfigurationRevision) SetCapabilities(caps []string) {
-	p.Status.Capabilities = caps
+// GetPackageRevisionStatus of this ConfigurationRevision.
+func (p *ConfigurationRevision) GetPackageRevisionStatus() *PackageRevisionStatus {
+	return &p.Status
 }
 
 // PackageList is the interface satisfied by package list types.
@@ -1061,124 +571,19 @@ func (f *Function) CleanConditions() {
 	f.Status.Conditions = []xpv2.Condition{}
 }
 
-// GetSource of this Function.
-func (f *Function) GetSource() string {
-	return f.Spec.Package
+// GetPackageSpec of this Function.
+func (f *Function) GetPackageSpec() *PackageSpec {
+	return &f.Spec.PackageSpec
 }
 
-// SetSource of this Function.
-func (f *Function) SetSource(s string) {
-	f.Spec.Package = s
+// GetPackageRuntimeSpec of this Function.
+func (f *Function) GetPackageRuntimeSpec() *PackageRuntimeSpec {
+	return &f.Spec.PackageRuntimeSpec
 }
 
-// GetActivationPolicy of this Function.
-func (f *Function) GetActivationPolicy() *RevisionActivationPolicy {
-	return f.Spec.RevisionActivationPolicy
-}
-
-// SetActivationPolicy of this Function.
-func (f *Function) SetActivationPolicy(a *RevisionActivationPolicy) {
-	f.Spec.RevisionActivationPolicy = a
-}
-
-// GetPackagePullSecrets of this Function.
-func (f *Function) GetPackagePullSecrets() []corev1.LocalObjectReference {
-	return f.Spec.PackagePullSecrets
-}
-
-// SetPackagePullSecrets of this Function.
-func (f *Function) SetPackagePullSecrets(s []corev1.LocalObjectReference) {
-	f.Spec.PackagePullSecrets = s
-}
-
-// GetPackagePullPolicy of this Function.
-func (f *Function) GetPackagePullPolicy() *corev1.PullPolicy {
-	return f.Spec.PackagePullPolicy
-}
-
-// SetPackagePullPolicy of this Function.
-func (f *Function) SetPackagePullPolicy(i *corev1.PullPolicy) {
-	f.Spec.PackagePullPolicy = i
-}
-
-// GetRevisionHistoryLimit of this Function.
-func (f *Function) GetRevisionHistoryLimit() *int64 {
-	return f.Spec.RevisionHistoryLimit
-}
-
-// SetRevisionHistoryLimit of this Function.
-func (f *Function) SetRevisionHistoryLimit(l *int64) {
-	f.Spec.RevisionHistoryLimit = l
-}
-
-// GetIgnoreCrossplaneConstraints of this Function.
-func (f *Function) GetIgnoreCrossplaneConstraints() *bool {
-	return f.Spec.IgnoreCrossplaneConstraints
-}
-
-// SetIgnoreCrossplaneConstraints of this Function.
-func (f *Function) SetIgnoreCrossplaneConstraints(b *bool) {
-	f.Spec.IgnoreCrossplaneConstraints = b
-}
-
-// GetRuntimeConfigRef of this Function.
-func (f *Function) GetRuntimeConfigRef() *RuntimeConfigReference {
-	return f.Spec.RuntimeConfigReference
-}
-
-// SetRuntimeConfigRef of this Function.
-func (f *Function) SetRuntimeConfigRef(r *RuntimeConfigReference) {
-	f.Spec.RuntimeConfigReference = r
-}
-
-// GetCurrentRevision of this Function.
-func (f *Function) GetCurrentRevision() string {
-	return f.Status.CurrentRevision
-}
-
-// SetCurrentRevision of this Function.
-func (f *Function) SetCurrentRevision(s string) {
-	f.Status.CurrentRevision = s
-}
-
-// GetSkipDependencyResolution of this Function.
-func (f *Function) GetSkipDependencyResolution() *bool {
-	return f.Spec.SkipDependencyResolution
-}
-
-// SetSkipDependencyResolution of this Function.
-func (f *Function) SetSkipDependencyResolution(b *bool) {
-	f.Spec.SkipDependencyResolution = b
-}
-
-// GetCurrentIdentifier of this Function.
-func (f *Function) GetCurrentIdentifier() string {
-	return f.Status.CurrentIdentifier
-}
-
-// SetCurrentIdentifier of this Function.
-func (f *Function) SetCurrentIdentifier(s string) {
-	f.Status.CurrentIdentifier = s
-}
-
-// GetCommonLabels of this Function.
-func (f *Function) GetCommonLabels() map[string]string {
-	return f.Spec.CommonLabels
-}
-
-// SetCommonLabels of this Function.
-func (f *Function) SetCommonLabels(l map[string]string) {
-	f.Spec.CommonLabels = l
-}
-
-// GetCommonAnnotations of this Function.
-func (f *Function) GetCommonAnnotations() map[string]string {
-	return f.Spec.CommonAnnotations
-}
-
-// SetCommonAnnotations of this Function.
-func (f *Function) SetCommonAnnotations(a map[string]string) {
-	f.Spec.CommonAnnotations = a
+// GetPackageStatus of this Function.
+func (f *Function) GetPackageStatus() *PackageStatus {
+	return &f.Status.PackageStatus
 }
 
 // GetExternalRevisionRefs of this Function.
@@ -1189,31 +594,6 @@ func (f *Function) GetExternalRevisionRefs() []corev1.LocalObjectReference {
 // SetExternalRevisionRefs of this Function.
 func (f *Function) SetExternalRevisionRefs(refs []corev1.LocalObjectReference) {
 	f.Status.ExternalRevisionRefs = refs
-}
-
-// GetAppliedImageConfigRefs of this Function.
-func (f *Function) GetAppliedImageConfigRefs() []ImageConfigRef {
-	return f.Status.AppliedImageConfigRefs
-}
-
-// SetAppliedImageConfigRefs of this Function.
-func (f *Function) SetAppliedImageConfigRefs(refs ...ImageConfigRef) {
-	f.Status.SetAppliedImageConfigRefs(refs...)
-}
-
-// ClearAppliedImageConfigRef of this Function.
-func (f *Function) ClearAppliedImageConfigRef(reason ImageConfigRefReason) {
-	f.Status.ClearAppliedImageConfigRef(reason)
-}
-
-// GetResolvedSource of this Function.
-func (f *Function) GetResolvedSource() string {
-	return f.Status.ResolvedPackage
-}
-
-// SetResolvedSource of this Function.
-func (f *Function) SetResolvedSource(s string) {
-	f.Status.ResolvedPackage = s
 }
 
 // GetCondition of this FunctionRevision.
@@ -1231,201 +611,24 @@ func (r *FunctionRevision) CleanConditions() {
 	r.Status.Conditions = []xpv2.Condition{}
 }
 
-// GetObjects of this FunctionRevision.
-func (r *FunctionRevision) GetObjects() []xpv2.TypedReference {
-	return r.Status.ObjectRefs
+// GetPackageRevisionSpec of this FunctionRevision.
+func (r *FunctionRevision) GetPackageRevisionSpec() *PackageRevisionSpec {
+	return &r.Spec.PackageRevisionSpec
 }
 
-// SetObjects of this FunctionRevision.
-func (r *FunctionRevision) SetObjects(c []xpv2.TypedReference) {
-	r.Status.ObjectRefs = c
+// GetPackageRevisionRuntimeSpec of this FunctionRevision.
+func (r *FunctionRevision) GetPackageRevisionRuntimeSpec() *PackageRevisionRuntimeSpec {
+	return &r.Spec.PackageRevisionRuntimeSpec
 }
 
-// GetSource of this FunctionRevision.
-func (r *FunctionRevision) GetSource() string {
-	return r.Spec.Package
+// GetPackageRevisionStatus of this FunctionRevision.
+func (r *FunctionRevision) GetPackageRevisionStatus() *PackageRevisionStatus {
+	return &r.Status.PackageRevisionStatus
 }
 
-// SetSource of this FunctionRevision.
-func (r *FunctionRevision) SetSource(s string) {
-	r.Spec.Package = s
-}
-
-// GetPackagePullSecrets of this FunctionRevision.
-func (r *FunctionRevision) GetPackagePullSecrets() []corev1.LocalObjectReference {
-	return r.Spec.PackagePullSecrets
-}
-
-// SetPackagePullSecrets of this FunctionRevision.
-func (r *FunctionRevision) SetPackagePullSecrets(s []corev1.LocalObjectReference) {
-	r.Spec.PackagePullSecrets = s
-}
-
-// GetPackagePullPolicy of this FunctionRevision.
-func (r *FunctionRevision) GetPackagePullPolicy() *corev1.PullPolicy {
-	return r.Spec.PackagePullPolicy
-}
-
-// SetPackagePullPolicy of this FunctionRevision.
-func (r *FunctionRevision) SetPackagePullPolicy(i *corev1.PullPolicy) {
-	r.Spec.PackagePullPolicy = i
-}
-
-// GetDesiredState of this FunctionRevision.
-func (r *FunctionRevision) GetDesiredState() PackageRevisionDesiredState {
-	return r.Spec.DesiredState
-}
-
-// SetDesiredState of this FunctionRevision.
-func (r *FunctionRevision) SetDesiredState(s PackageRevisionDesiredState) {
-	r.Spec.DesiredState = s
-}
-
-// GetRevision of this FunctionRevision.
-func (r *FunctionRevision) GetRevision() int64 {
-	return r.Spec.Revision
-}
-
-// SetRevision of this FunctionRevision.
-func (r *FunctionRevision) SetRevision(rev int64) {
-	r.Spec.Revision = rev
-}
-
-// GetDependencyStatus of this v.
-func (r *FunctionRevision) GetDependencyStatus() (found, installed, invalid int64) {
-	return r.Status.FoundDependencies, r.Status.InstalledDependencies, r.Status.InvalidDependencies
-}
-
-// SetDependencyStatus of this FunctionRevision.
-func (r *FunctionRevision) SetDependencyStatus(found, installed, invalid int64) {
-	r.Status.FoundDependencies = found
-	r.Status.InstalledDependencies = installed
-	r.Status.InvalidDependencies = invalid
-}
-
-// GetIgnoreCrossplaneConstraints of this FunctionRevision.
-func (r *FunctionRevision) GetIgnoreCrossplaneConstraints() *bool {
-	return r.Spec.IgnoreCrossplaneConstraints
-}
-
-// SetIgnoreCrossplaneConstraints of this FunctionRevision.
-func (r *FunctionRevision) SetIgnoreCrossplaneConstraints(b *bool) {
-	r.Spec.IgnoreCrossplaneConstraints = b
-}
-
-// GetRuntimeConfigRef of this FunctionRevision.
-func (r *FunctionRevision) GetRuntimeConfigRef() *RuntimeConfigReference {
-	return r.Spec.RuntimeConfigReference
-}
-
-// SetRuntimeConfigRef of this FunctionRevision.
-func (r *FunctionRevision) SetRuntimeConfigRef(ref *RuntimeConfigReference) {
-	r.Spec.RuntimeConfigReference = ref
-}
-
-// GetSkipDependencyResolution of this FunctionRevision.
-func (r *FunctionRevision) GetSkipDependencyResolution() *bool {
-	return r.Spec.SkipDependencyResolution
-}
-
-// SetSkipDependencyResolution of this FunctionRevision.
-func (r *FunctionRevision) SetSkipDependencyResolution(b *bool) {
-	r.Spec.SkipDependencyResolution = b
-}
-
-// GetTLSServerSecretName of this FunctionRevision.
-func (r *FunctionRevision) GetTLSServerSecretName() *string {
-	return r.Spec.TLSServerSecretName
-}
-
-// SetTLSServerSecretName of this FunctionRevision.
-func (r *FunctionRevision) SetTLSServerSecretName(s *string) {
-	r.Spec.TLSServerSecretName = s
-}
-
-// GetObservedTLSServerSecretName of this FunctionRevision.
-func (r *FunctionRevision) GetObservedTLSServerSecretName() *string {
-	return r.Status.TLSServerSecretName
-}
-
-// SetObservedTLSServerSecretName of this FunctionRevision.
-func (r *FunctionRevision) SetObservedTLSServerSecretName(s *string) {
-	r.Status.TLSServerSecretName = s
-}
-
-// GetTLSClientSecretName of this FunctionRevision.
-func (r *FunctionRevision) GetTLSClientSecretName() *string {
-	return r.Spec.TLSClientSecretName
-}
-
-// SetObservedTLSClientSecretName of this FunctionRevision.
-func (r *FunctionRevision) SetObservedTLSClientSecretName(s *string) {
-	r.Status.TLSClientSecretName = s
-}
-
-// GetObservedTLSClientSecretName of this FunctionRevision.
-func (r *FunctionRevision) GetObservedTLSClientSecretName() *string {
-	return r.Status.TLSClientSecretName
-}
-
-// SetTLSClientSecretName of this FunctionRevision.
-func (r *FunctionRevision) SetTLSClientSecretName(s *string) {
-	r.Spec.TLSClientSecretName = s
-}
-
-// GetCommonLabels of this FunctionRevision.
-func (r *FunctionRevision) GetCommonLabels() map[string]string {
-	return r.Spec.CommonLabels
-}
-
-// SetCommonLabels of this FunctionRevision.
-func (r *FunctionRevision) SetCommonLabels(l map[string]string) {
-	r.Spec.CommonLabels = l
-}
-
-// GetCommonAnnotations of this FunctionRevision.
-func (r *FunctionRevision) GetCommonAnnotations() map[string]string {
-	return r.Spec.CommonAnnotations
-}
-
-// SetCommonAnnotations of this FunctionRevision.
-func (r *FunctionRevision) SetCommonAnnotations(a map[string]string) {
-	r.Spec.CommonAnnotations = a
-}
-
-// GetAppliedImageConfigRefs of this FunctionRevision.
-func (r *FunctionRevision) GetAppliedImageConfigRefs() []ImageConfigRef {
-	return r.Status.AppliedImageConfigRefs
-}
-
-// SetAppliedImageConfigRefs of this FunctionRevision.
-func (r *FunctionRevision) SetAppliedImageConfigRefs(refs ...ImageConfigRef) {
-	r.Status.SetAppliedImageConfigRefs(refs...)
-}
-
-// ClearAppliedImageConfigRef of this FunctionRevision.
-func (r *FunctionRevision) ClearAppliedImageConfigRef(reason ImageConfigRefReason) {
-	r.Status.ClearAppliedImageConfigRef(reason)
-}
-
-// GetResolvedSource of this FunctionRevision.
-func (r *FunctionRevision) GetResolvedSource() string {
-	return r.Status.ResolvedPackage
-}
-
-// SetResolvedSource of this FunctionRevision.
-func (r *FunctionRevision) SetResolvedSource(s string) {
-	r.Status.ResolvedPackage = s
-}
-
-// GetCapabilities of this FunctionRevision.
-func (r *FunctionRevision) GetCapabilities() []string {
-	return r.Status.Capabilities
-}
-
-// SetCapabilities of this FunctionRevision.
-func (r *FunctionRevision) SetCapabilities(caps []string) {
-	r.Status.Capabilities = caps
+// GetPackageRevisionRuntimeStatus of this FunctionRevision.
+func (r *FunctionRevision) GetPackageRevisionRuntimeStatus() *PackageRevisionRuntimeStatus {
+	return &r.Status.PackageRevisionRuntimeStatus
 }
 
 // GetRevisions of this ConfigurationRevisionList.

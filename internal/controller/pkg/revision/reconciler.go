@@ -257,6 +257,7 @@ func SetupProviderRevision(mgr ctrl.Manager, o controller.Options) error {
 		WithNamespace(o.Namespace),
 		WithServiceAccount(o.ServiceAccount),
 		WithFeatureFlags(o.Features),
+		WithVersioner(o.Versioner),
 	)
 
 	return cb.WithOptions(o.ForControllerRuntime()).
@@ -292,6 +293,7 @@ func SetupConfigurationRevision(mgr ctrl.Manager, o controller.Options) error {
 		WithNamespace(o.Namespace),
 		WithServiceAccount(o.ServiceAccount),
 		WithFeatureFlags(o.Features),
+		WithVersioner(o.Versioner),
 	)
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -336,6 +338,7 @@ func SetupFunctionRevision(mgr ctrl.Manager, o controller.Options) error {
 		WithNamespace(o.Namespace),
 		WithServiceAccount(o.ServiceAccount),
 		WithFeatureFlags(o.Features),
+		WithVersioner(o.Versioner),
 	)
 
 	return cb.WithOptions(o.ForControllerRuntime()).
@@ -380,6 +383,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	status := r.conditions.For(pr)
+	spec := pr.GetPackageRevisionSpec()
 
 	log = log.WithValues(
 		"uid", pr.GetUID(),
@@ -450,7 +454,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// Deactivate revision if it is inactive.
-	if pr.GetDesiredState() == v1.PackageRevisionInactive {
+	if spec.DesiredState == v1.PackageRevisionInactive {
 		if err := r.deactivateRevision(ctx, pr); err != nil {
 			if kerrors.IsConflict(err) {
 				return reconcile.Result{Requeue: true}, nil
@@ -462,7 +466,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, err
 		}
 
-		if len(pr.GetObjects()) > 0 {
+		if len(pr.GetPackageRevisionStatus().ObjectRefs) > 0 {
 			// Note(turkenh): If the revision is inactive we don't need to
 			// fetch/parse the package again, so we can report success and return
 			// here. The only exception is that revision NOT having references
@@ -504,9 +508,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// 3. There's little else we could do about it apart from log.
 
 	// Fetch and parse the package.
-	pkg, err := r.pkg.Get(ctx, pr.GetSource(),
-		xpkg.WithPullSecrets(v1.RefNames(pr.GetPackagePullSecrets())...),
-		xpkg.WithPullPolicy(ptr.Deref(pr.GetPackagePullPolicy(), corev1.PullIfNotPresent)),
+	pkg, err := r.pkg.Get(ctx, spec.Package,
+		xpkg.WithPullSecrets(v1.RefNames(spec.PackagePullSecrets)...),
+		xpkg.WithPullPolicy(ptr.Deref(spec.PackagePullPolicy, corev1.PullIfNotPresent)),
 	)
 	if err != nil {
 		err = errors.Wrap(err, errGetPackage)
@@ -523,13 +527,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// NOTE: We set these early so error paths below can report them. We'll set
 	// them again after r.kube.Update() because Update() overwrites pr with the
 	// server's response, which would wipe these in-memory status changes.
-	pr.SetResolvedSource(pkg.ResolvedRef())
+	pr.GetPackageRevisionStatus().ResolvedPackage = pkg.ResolvedRef()
 
 	for _, reason := range xpkg.SupportedImageConfigs() {
-		pr.ClearAppliedImageConfigRef(v1.ImageConfigRefReason(reason))
+		pr.GetPackageRevisionStatus().ClearAppliedImageConfigRef(v1.ImageConfigRefReason(reason))
 	}
 	for _, cfg := range pkg.AppliedImageConfigs {
-		pr.SetAppliedImageConfigRefs(v1.ImageConfigRef{
+		pr.GetPackageRevisionStatus().SetAppliedImageConfigRefs(v1.ImageConfigRef{
 			Name:   cfg.Name,
 			Reason: v1.ImageConfigRefReason(cfg.Reason),
 		})
@@ -598,23 +602,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// If Update ran above it wiped status changes because its server response
 	// doesn't include status, so re-apply them here.
-	pr.SetResolvedSource(pkg.ResolvedRef())
+	pr.GetPackageRevisionStatus().ResolvedPackage = pkg.ResolvedRef()
 
 	for _, reason := range xpkg.SupportedImageConfigs() {
-		pr.ClearAppliedImageConfigRef(v1.ImageConfigRefReason(reason))
+		pr.GetPackageRevisionStatus().ClearAppliedImageConfigRef(v1.ImageConfigRefReason(reason))
 	}
 	for _, cfg := range pkg.AppliedImageConfigs {
-		pr.SetAppliedImageConfigRefs(v1.ImageConfigRef{
+		pr.GetPackageRevisionStatus().SetAppliedImageConfigRefs(v1.ImageConfigRef{
 			Name:   cfg.Name,
 			Reason: v1.ImageConfigRefReason(cfg.Reason),
 		})
 	}
 
 	// Copy the capabilities from the metadata to the revision.
-	pr.SetCapabilities(pkgMeta.GetCapabilities())
+	pr.GetPackageRevisionStatus().Capabilities = pkgMeta.GetCapabilities()
 
 	// Check Crossplane constraints if they exist.
-	if pr.GetIgnoreCrossplaneConstraints() == nil || !*pr.GetIgnoreCrossplaneConstraints() {
+	if spec.IgnoreCrossplaneConstraints == nil || !*spec.IgnoreCrossplaneConstraints {
 		if err := xpkg.PackageCrossplaneCompatible(r.versioner)(pkgMeta); err != nil {
 			err = errors.Wrap(err, errIncompatible)
 			status.MarkConditions(v1.RevisionUnhealthy().WithMessage(err.Error()))
@@ -631,9 +635,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// Check status of package dependencies unless package specifies to skip
 	// resolution.
-	if pr.GetSkipDependencyResolution() != nil && !*pr.GetSkipDependencyResolution() {
+	if spec.SkipDependencyResolution != nil && !*spec.SkipDependencyResolution {
 		found, installed, invalid, err := r.lock.Resolve(ctx, pkgMeta, pr)
-		pr.SetDependencyStatus(int64(found), int64(installed), int64(invalid))
+		prStatus := pr.GetPackageRevisionStatus()
+		prStatus.FoundDependencies = int64(found)
+		prStatus.InstalledDependencies = int64(installed)
+		prStatus.InvalidDependencies = int64(invalid)
 
 		if err != nil {
 			if kerrors.IsConflict(err) {
@@ -658,7 +665,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if _, ok := pkgMeta.(*pkgmetav1.Provider); ok && r.features.Enabled(features.EnableBetaCustomToManagedResourceConversion) {
 		// Convert managed resource CRDs to MRDs, leaving other CRDs unchanged
 		// If SafeStart is not in capabilities, we default mrd state to Active.
-		activationState := !pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetCapabilities(), pkgmetav1.ProviderCapabilitySafeStart)
+		activationState := !pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetPackageRevisionStatus().Capabilities, pkgmetav1.ProviderCapabilitySafeStart)
 		if converted, err := converter.CustomToManagedResourceDefinitions(activationState, objects...); err != nil {
 			log.Debug("failed to convert CRDs to MRDs for provider, skipping conversion", "error", err)
 			r.record.Event(pr, event.Warning(reasonConvertCRD, err))
@@ -668,7 +675,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// Establish control or ownership of objects.
-	refs, err := r.objects.Establish(ctx, objects, pr, pr.GetDesiredState() == v1.PackageRevisionActive)
+	refs, err := r.objects.Establish(ctx, objects, pr, spec.DesiredState == v1.PackageRevisionActive)
 	if err != nil {
 		if kerrors.IsConflict(err) {
 			return reconcile.Result{Requeue: true}, nil
@@ -699,7 +706,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	sort.Slice(refs, func(i, j int) bool {
 		return uniqueResourceIdentifier(refs[i]) > uniqueResourceIdentifier(refs[j])
 	})
-	pr.SetObjects(refs)
+	pr.GetPackageRevisionStatus().ObjectRefs = refs
 
 	if pr.GetCondition(v1.TypeRevisionHealthy).Status != corev1.ConditionTrue {
 		// NOTE(phisco): We don't want to spam the user with events if the

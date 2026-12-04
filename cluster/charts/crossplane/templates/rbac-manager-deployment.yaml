@@ -91,6 +91,9 @@ spec:
         args:
         - rbac
         - start
+        {{- if .Values.lockRevisions.enabled }}
+        - --enable-lock-revisions
+        {{- end }}
         {{- range $arg := .Values.rbacManager.args }}
         - {{ $arg }}
         {{- end }}
@@ -103,7 +106,6 @@ spec:
         - {{ printf "--namespace=%s" . | quote }}
         {{- end }}
         {{- end }}
-        - --provider-clusterrole={{ template "crossplane.name" . }}:allowed-provider-permissions
         imagePullPolicy: {{ .Values.image.pullPolicy }}
         resources:
           {{- toYaml .Values.resourcesRBACManager | nindent 12 }}

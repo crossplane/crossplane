@@ -35,7 +35,6 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/conditions"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
@@ -46,7 +45,6 @@ import (
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/controller"
 	"github.com/crossplane/crossplane/v2/internal/controller/pkg/revision"
-	"github.com/crossplane/crossplane/v2/internal/features"
 )
 
 const (
@@ -108,13 +106,6 @@ func WithRuntimeHooks(h Hooks) ReconcilerOption {
 	}
 }
 
-// WithFeatureFlags specifies the feature flags to inject into the Reconciler.
-func WithFeatureFlags(f *feature.Flags) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.features = f
-	}
-}
-
 // WithConfigStore specifies how the Reconciler should access image config store.
 func WithConfigStore(c xpkg.ConfigStore) ReconcilerOption {
 	return func(r *Reconciler) {
@@ -129,7 +120,6 @@ type Reconciler struct {
 	runtimeHook Hooks
 	record      event.Recorder
 	conditions  conditions.Manager
-	features    *feature.Flags
 	pkgConfig   xpkg.ConfigStore
 
 	newPackageRevisionWithRuntime func() v1.PackageRevisionWithRuntime
@@ -148,11 +138,8 @@ func SetupProviderRevision(mgr ctrl.Manager, o controller.Options) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.ServiceAccount{}).
-		Watches(&v1beta1.ImageConfig{}, revision.EnqueuePackageRevisionsForImageConfig(mgr.GetClient(), &v1.ProviderRevisionList{}, log))
-
-	if o.Features.Enabled(features.EnableBetaDeploymentRuntimeConfigs) {
-		cb = cb.Watches(&v1beta1.DeploymentRuntimeConfig{}, EnqueuePackageRevisionsForRuntimeConfig(mgr.GetClient(), &v1.ProviderRevisionList{}, log))
-	}
+		Watches(&v1beta1.ImageConfig{}, revision.EnqueuePackageRevisionsForImageConfig(mgr.GetClient(), &v1.ProviderRevisionList{}, log)).
+		Watches(&v1beta1.DeploymentRuntimeConfig{}, EnqueuePackageRevisionsForRuntimeConfig(mgr.GetClient(), &v1.ProviderRevisionList{}, log))
 
 	// Watch MRDs so we can scale up a safe-start provider's runtime the moment
 	// its first MRD becomes active, without waiting for the next scheduled sync.
@@ -163,7 +150,6 @@ func SetupProviderRevision(mgr ctrl.Manager, o controller.Options) error {
 		WithLogger(log),
 		WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)),
 		WithRuntimeHooks(NewProviderHooks(mgr.GetClient(), o.Namespace, o.ServiceAccount, NewDeletingDeploymentSelectorMigrator(mgr.GetClient(), log))),
-		WithFeatureFlags(o.Features),
 		WithConfigStore(xpkg.NewImageConfigStore(mgr.GetClient(), o.Namespace)),
 	)
 
@@ -184,18 +170,14 @@ func SetupFunctionRevision(mgr ctrl.Manager, o controller.Options) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.ServiceAccount{}).
-		Watches(&v1beta1.ImageConfig{}, revision.EnqueuePackageRevisionsForImageConfig(mgr.GetClient(), &v1.FunctionRevisionList{}, log))
-
-	if o.Features.Enabled(features.EnableBetaDeploymentRuntimeConfigs) {
-		cb = cb.Watches(&v1beta1.DeploymentRuntimeConfig{}, EnqueuePackageRevisionsForRuntimeConfig(mgr.GetClient(), &v1.FunctionRevisionList{}, log))
-	}
+		Watches(&v1beta1.ImageConfig{}, revision.EnqueuePackageRevisionsForImageConfig(mgr.GetClient(), &v1.FunctionRevisionList{}, log)).
+		Watches(&v1beta1.DeploymentRuntimeConfig{}, EnqueuePackageRevisionsForRuntimeConfig(mgr.GetClient(), &v1.FunctionRevisionList{}, log))
 
 	r := NewReconciler(mgr,
 		WithNewPackageRevisionWithRuntimeFn(nr),
 		WithLogger(log),
 		WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)),
 		WithRuntimeHooks(NewFunctionHooks(mgr.GetClient(), o.Namespace, o.ServiceAccount)),
-		WithFeatureFlags(o.Features),
 		WithConfigStore(xpkg.NewImageConfigStore(mgr.GetClient(), o.Namespace)),
 	)
 
@@ -271,7 +253,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// Deactivate revision if it is inactive.
-	if pr.GetDesiredState() == v1.PackageRevisionInactive {
+	if pr.GetPackageRevisionSpec().DesiredState == v1.PackageRevisionInactive {
 		if err := r.runtimeHook.Deactivate(ctx, pr, drc); err != nil {
 			if kerrors.IsConflict(err) {
 				return reconcile.Result{Requeue: true}, nil
@@ -347,21 +329,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 // runtimeConfig returns the DeploymentRuntimeConfig for the supplied revision.
-// It returns nil if deployment runtime configs are disabled.
 func (r *Reconciler) runtimeConfig(ctx context.Context, pwr v1.PackageRevisionWithRuntime) (*v1beta1.DeploymentRuntimeConfig, error) {
-	if !r.features.Enabled(features.EnableBetaDeploymentRuntimeConfigs) {
-		return nil, nil
-	}
-
-	drcRef := pwr.GetRuntimeConfigRef()
+	drcRef := pwr.GetPackageRevisionRuntimeSpec().RuntimeConfigReference
 	if drcRef == nil {
 		return nil, errors.New(errNoRuntimeConfig)
 	}
 
 	// Find any ImageConfigs that override the runtime config.
-	configName, runtimeConfig, err := r.pkgConfig.RuntimeConfigFor(ctx, pwr.GetResolvedSource())
+	configName, runtimeConfig, err := r.pkgConfig.RuntimeConfigFor(ctx, pwr.GetPackageRevisionStatus().ResolvedPackage)
 	if err != nil {
-		err = errors.Wrapf(err, "failed to look up runtime ImageConfig for %s", pwr.GetResolvedSource())
+		err = errors.Wrapf(err, "failed to look up runtime ImageConfig for %s", pwr.GetPackageRevisionStatus().ResolvedPackage)
 		r.conditions.For(pwr).MarkConditions(v1.RuntimeUnhealthy().WithMessage(err.Error()))
 		r.record.Event(pwr, event.Warning(reasonImageConfig, err))
 
@@ -375,12 +352,12 @@ func (r *Reconciler) runtimeConfig(ctx context.Context, pwr v1.PackageRevisionWi
 			Name:       runtimeConfig.ConfigReference.Name,
 		}
 
-		pwr.SetAppliedImageConfigRefs(v1.ImageConfigRef{
+		pwr.GetPackageRevisionStatus().SetAppliedImageConfigRefs(v1.ImageConfigRef{
 			Name:   configName,
 			Reason: v1.ImageConfigReasonRuntime,
 		})
 	} else {
-		pwr.ClearAppliedImageConfigRef(v1.ImageConfigReasonRuntime)
+		pwr.GetPackageRevisionStatus().ClearAppliedImageConfigRef(v1.ImageConfigReasonRuntime)
 	}
 
 	if drcRef.Kind != nil && drcRef.APIVersion != nil &&

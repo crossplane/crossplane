@@ -1,0 +1,25 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: adoptfns.example.org
+spec:
+  scope: Namespaced
+  group: example.org
+  names:
+    kind: AdoptFn
+    plural: adoptfns
+  versions:
+  - name: v1alpha1
+    served: true
+    referenceable: true
+    schema:
+     openAPIV3Schema:
+       type: object
+       properties:
+        spec:
+          type: object
+          properties:
+            coolField:
+              type: string
+          required:
+          - coolField

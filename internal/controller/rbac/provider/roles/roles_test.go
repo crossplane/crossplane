@@ -181,6 +181,77 @@ func TestRenderClusterRoles(t *testing.T) {
 				},
 			},
 		},
+		"ReadOnly": {
+			reason: "Only the system role should grant read-only resources, with view verbs. A resource that's also writable should be granted once, as writable.",
+			args: args{
+				pr: &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: prName, UID: prUID}},
+				resources: []Resource{
+					{Group: groupA, Plural: pluralA},
+					{Group: groupA, Plural: pluralA, ReadOnly: true},
+					{Group: groupC, Plural: pluralC, ReadOnly: true},
+				},
+			},
+			want: []rbacv1.ClusterRole{
+				{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:            nameEdit,
+						OwnerReferences: []metav1.OwnerReference{crCtrlr},
+						Labels: map[string]string{
+							keyAggregateToCrossplane: valTrue,
+							keyAggregateToAdmin:      valTrue,
+							keyAggregateToEdit:       valTrue,
+						},
+					},
+					Rules: []rbacv1.PolicyRule{
+						{
+							APIGroups: []string{groupA},
+							Resources: []string{pluralA, pluralA + suffixStatus},
+							Verbs:     verbsEdit,
+						},
+					},
+				},
+				{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:            nameView,
+						OwnerReferences: []metav1.OwnerReference{crCtrlr},
+						Labels: map[string]string{
+							keyAggregateToView: valTrue,
+						},
+					},
+					Rules: []rbacv1.PolicyRule{
+						{
+							APIGroups: []string{groupA},
+							Resources: []string{pluralA, pluralA + suffixStatus},
+							Verbs:     verbsView,
+						},
+					},
+				},
+				{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:            nameSystem,
+						Labels:          map[string]string{keyProviderName: prName},
+						OwnerReferences: []metav1.OwnerReference{crCtrlr},
+					},
+					Rules: append([]rbacv1.PolicyRule{
+						{
+							APIGroups: []string{groupA},
+							Resources: []string{pluralA, pluralA + suffixStatus},
+							Verbs:     verbsSystem,
+						},
+						{
+							APIGroups: []string{groupA},
+							Resources: []string{pluralA + suffixFinalizers},
+							Verbs:     verbsUpdate,
+						},
+						{
+							APIGroups: []string{groupC},
+							Resources: []string{pluralC},
+							Verbs:     verbsView,
+						},
+					}, rulesSystemExtra...),
+				},
+			},
+		},
 		"SafeStart": {
 			reason: "A ProviderRevision with safe-start capability should add CRD view permissions to system role.",
 			args: args{

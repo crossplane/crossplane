@@ -1,0 +1,8 @@
+# provider-nop stands in for a family provider. Its name isn't the one the
+# package manager derives for it, crossplane-contrib-provider-nop.
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: nop-family
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0

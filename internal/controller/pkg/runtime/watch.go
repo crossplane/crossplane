@@ -42,7 +42,7 @@ func EnqueuePackageRevisionsForRuntimeConfig(kube client.Client, l v1.PackageRev
 				continue
 			}
 
-			ref := rt.GetRuntimeConfigRef()
+			ref := rt.GetPackageRevisionRuntimeSpec().RuntimeConfigReference
 			if ref != nil && ref.Name == rc.GetName() {
 				matches = append(matches, reconcile.Request{NamespacedName: types.NamespacedName{Name: rev.GetName()}})
 			}

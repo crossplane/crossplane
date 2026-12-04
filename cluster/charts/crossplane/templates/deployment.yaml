@@ -151,6 +151,14 @@ spec:
         args:
         - core
         - start
+        {{- range $arg := concat .Values.args .Values.rbacManager.args }}
+        {{- if hasPrefix "--enable-lock-revisions" (toString $arg) }}
+        {{- fail "Set lockRevisions.enabled rather than passing --enable-lock-revisions in args or rbacManager.args. The value turns on LockRevisions for both Crossplane and the RBAC Manager, and grants the permissions they need." }}
+        {{- end }}
+        {{- end }}
+        {{- if .Values.lockRevisions.enabled }}
+        - --enable-lock-revisions
+        {{- end }}
         {{- range $arg := .Values.args }}
         - {{ $arg }}
         {{- end }}

@@ -1,0 +1,8 @@
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: e2e-lock-revisions-approval
+spec:
+  # v0.3.0 removes a field from this version's schema. Don't let renovate
+  # update either version.
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1

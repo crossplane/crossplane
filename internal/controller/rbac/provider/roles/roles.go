@@ -93,6 +93,10 @@ type Resource struct {
 
 	// Plural is the plural name of this resource.
 	Plural string
+
+	// ReadOnly resources may be read, but not written. A provider may
+	// read the resources of providers that share a dependency with it.
+	ReadOnly bool
 }
 
 // RenderClusterRoles returns ClusterRoles for the supplied ProviderRevision.
@@ -103,13 +107,39 @@ func RenderClusterRoles(pr *v1.ProviderRevision, rs []Resource) []rbacv1.Cluster
 		return rs[i].Plural+rs[i].Group < rs[j].Plural+rs[j].Group
 	})
 
+	// A provider that may write a resource needs no separate grant to read
+	// it.
+	writable := make(map[Resource]bool)
+	for _, r := range rs {
+		if !r.ReadOnly {
+			writable[r] = true
+		}
+	}
+
 	groups := make([]string, 0) // Allows deterministic iteration over groups.
 
 	resources := make(map[string][]string) // Resources by group.
 	finalizers := make(map[string][]string)
+
+	readGroups := make([]string, 0)
+	readResources := make(map[string][]string)
+
 	for _, r := range rs {
 		// Keep built-in APIs and wildcard selectors out of generated grants.
 		if !grant.Permitted(r.Group, r.Plural) {
+			continue
+		}
+
+		if r.ReadOnly {
+			if writable[Resource{Group: r.Group, Plural: r.Plural}] {
+				continue
+			}
+			if _, ok := readResources[r.Group]; !ok {
+				readGroups = append(readGroups, r.Group)
+			}
+			if !slices.Contains(readResources[r.Group], r.Plural) {
+				readResources[r.Group] = append(readResources[r.Group], r.Plural)
+			}
 			continue
 		}
 
@@ -145,6 +175,13 @@ func RenderClusterRoles(pr *v1.ProviderRevision, rs []Resource) []rbacv1.Cluster
 		})
 	}
 
+	rulesRead := make([]rbacv1.PolicyRule, 0, len(readGroups))
+	for _, g := range readGroups {
+		rulesRead = append(rulesRead, rbacv1.PolicyRule{
+			APIGroups: []string{g}, Resources: readResources[g], Verbs: verbsView,
+		})
+	}
+
 	edit := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: namePrefix + pr.GetName() + nameSuffixEdit,
@@ -175,7 +212,9 @@ func RenderClusterRoles(pr *v1.ProviderRevision, rs []Resource) []rbacv1.Cluster
 	}
 
 	// The 'system' RBAC role does not aggregate; it is intended to be bound
-	// directly to the service account the provider runs as.
+	// directly to the service account the provider runs as. Only it grants
+	// read-only resources. Users and Crossplane get them from the roles of
+	// the provider that defines them.
 	system := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: SystemClusterRoleName(pr.GetName()),
@@ -183,10 +222,10 @@ func RenderClusterRoles(pr *v1.ProviderRevision, rs []Resource) []rbacv1.Cluster
 				keyProviderName: pr.GetName(),
 			},
 		},
-		Rules: append(append(withVerbs(rules, verbsSystem), rulesFinalizers...), rulesSystemExtra...),
+		Rules: slices.Concat(withVerbs(rules, verbsSystem), rulesFinalizers, rulesRead, rulesSystemExtra),
 	}
 
-	if pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetCapabilities(), pkgmetav1.ProviderCapabilitySafeStart) {
+	if pkgmetav1.CapabilitiesContainFuzzyMatch(pr.Status.Capabilities, pkgmetav1.ProviderCapabilitySafeStart) {
 		// For SafeStart to work, the system role needs to be able to View CRDs.
 		system.Rules = append(system.Rules, withVerbs([]rbacv1.PolicyRule{{
 			APIGroups: []string{"apiextensions.k8s.io"},

@@ -83,7 +83,7 @@ func (m *DeletingDeploymentSelectorMigrator) MigrateDeploymentSelector(ctx conte
 	}
 
 	// Only perform migration for active revisions
-	if pr.GetDesiredState() != v1.PackageRevisionActive {
+	if pr.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
 		return nil
 	}
 

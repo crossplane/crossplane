@@ -53,24 +53,33 @@ type startCommand struct {
 
 	Namespace string `default:"crossplane-system" env:"POD_NAMESPACE" help:"Namespace in which packages are unpacked and run. Must match core Crossplane's --namespace." short:"n"`
 
-	ProviderClusterRole string `help:"A ClusterRole enumerating the permissions provider packages may request." name:"provider-clusterrole"`
-	LeaderElection      bool   `env:"LEADER_ELECTION"                                                           help:"Use leader election for the controller manager." name:"leader-election" short:"l"`
+	LeaderElection bool `env:"LEADER_ELECTION" help:"Use leader election for the controller manager." name:"leader-election" short:"l"`
 
 	SyncInterval            time.Duration `default:"1h"                 help:"How often all resources will be double-checked for drift from the desired state." short:"s"`
 	PollInterval            time.Duration `default:"1m"                 help:"How often individual resources will be checked for drift from the desired state."`
 	MaxConcurrentReconciles int           `aliases:"max-reconcile-rate" default:"10"                                                                            help:"The maximum number of concurrent reconcile operations (worker pool size)."`
+
+	EnableLockRevisions bool `group:"Alpha Features:" help:"Grant each provider access to the APIs of the providers it depends on, rather than its provider family. Use when core Crossplane runs with --enable-lock-revisions."`
 
 	// These are features that we've removed support for. Crossplane returns an
 	// error when you enable them. This ensures you'll see an explicit and
 	// informative error on startup, instead of a potentially surprising one
 	// later.
 	Registry string `hidden:""`
+
+	// This flag has no effect. Earlier Helm charts always pass it, so we keep
+	// it, hidden, to avoid breaking an RBAC manager they deploy.
+	ProviderClusterRole string `hidden:"" name:"provider-clusterrole"`
 }
 
 // Run the RBAC manager.
 func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error {
 	if c.Registry != "" {
 		return errors.New("the --registry flag is no longer supported since support for a default registry value has been removed. Please ensure that all packages have fully qualified names that explicitly state their registry. This also applies to all of a packages dependencies")
+	}
+
+	if c.ProviderClusterRole != "" {
+		log.Info("The --provider-clusterrole flag has no effect, and will be removed in a future release.")
 	}
 
 	cfg, err := ctrl.GetConfig()
@@ -104,8 +113,8 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error {
 			MaxConcurrentReconciles: c.MaxConcurrentReconciles,
 			PollInterval:            c.PollInterval,
 		},
-		AllowClusterRole: c.ProviderClusterRole,
-		Namespace:        c.Namespace,
+		Namespace:     c.Namespace,
+		LockRevisions: c.EnableLockRevisions,
 	}
 
 	if err := rbac.Setup(mgr, o); err != nil {

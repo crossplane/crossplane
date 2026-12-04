@@ -18,6 +18,9 @@ package e2e
 
 import (
 	"context"
+	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,12 +32,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/e2e-framework/klient/k8s"
 	"sigs.k8s.io/e2e-framework/klient/k8s/resources"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
 	"sigs.k8s.io/e2e-framework/third_party/helm"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	xpmeta "github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 
 	apiextensionsv1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
@@ -127,9 +132,9 @@ func TestConfigurationWithDependency(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-dependency.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-dependency.yaml"),
 			)).
-			WithTeardown("DeleteProviderRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-revision-dependency.yaml"),
-			)).Feature(),
+			WithTeardown("DeleteProviderRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
+			).Feature(),
 	)
 }
 
@@ -236,6 +241,11 @@ func TestProviderUpgradeInactiveRevisionHoldsControl(t *testing.T) {
 			WithLabel(LabelArea, LabelAreaPkg).
 			WithLabel(LabelSize, LabelSizeSmall).
 			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Deliberate change: the LockRevision package manager moves
+			// controller references itself, rather than each revision
+			// establishing control of its objects. Pausing the outgoing
+			// revision isn't a lever there.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
 			WithSetup("ApplyInitialProvider", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "provider-initial.yaml"),
 				funcs.ResourcesCreatedWithin(1*time.Minute, manifests, "provider-initial.yaml"),
@@ -508,8 +518,9 @@ func TestDeploymentRuntimeConfig(t *testing.T) {
 	)
 }
 
-// Helper used in 4 tests : TestPackageRevisionLifeCycle, TestImageConfigVerificationKeyless.
-// TestImageConfigAttestationVerificationPrivateKeylessCosignV2, TestImageConfigAttestationVerificationPrivateKeylessCosignV3.
+// CurrentPackageRevisionHasConditionWithin fails a test if the supplied
+// package's current revision doesn't have the supplied conditions within the
+// supplied duration.
 func CurrentPackageRevisionHasConditionWithin(
 	d time.Duration,
 	pkg pkgv1.Package,
@@ -524,12 +535,12 @@ func CurrentPackageRevisionHasConditionWithin(
 			return ctx
 		}
 
-		if pkg.GetCurrentRevision() == "" {
+		if pkg.GetPackageStatus().CurrentRevision == "" {
 			t.Errorf("package %q has an empty status.currentRevision", pkg.GetName())
 			return ctx
 		}
 
-		revision.SetName(pkg.GetCurrentRevision())
+		revision.SetName(pkg.GetPackageStatus().CurrentRevision)
 
 		return funcs.ResourceHasConditionWithin(
 			d,
@@ -786,15 +797,15 @@ func TestConfigurationWithDigest(t *testing.T) {
 				// We wait until the configuration revision is gone, otherwise
 				// the provider we will be deleting next might come back as a
 				// result of the configuration revision being reconciled again.
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-revision.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "configuration-digest"),
 			)).
 			WithTeardown("DeleteRequiredProvider", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-dependency.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-dependency.yaml"),
 			)).
-			WithTeardown("DeleteProviderRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-revision-dependency.yaml"),
-			)).Feature(),
+			WithTeardown("DeleteProviderRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
+			).Feature(),
 	)
 }
 
@@ -836,9 +847,9 @@ func TestUpgradeDependencyVersion(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
 			)).
-			WithTeardown("DeleteProviderRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-revision.yaml"),
-			)).Feature(),
+			WithTeardown("DeleteProviderRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
+			).Feature(),
 	)
 }
 
@@ -846,6 +857,13 @@ func TestUpgradeDependencyVersion(t *testing.T) {
 // upgraded correctly when multiple packages share a transitive dependency,
 // which temporarily has conflicting constraints while the parent packages are
 // upgraded in sequence.
+//
+// NOTE(negz): Unclassified. The DependencyResolutionConflict assessment
+// expects the Lock to report ResolutionFailed while configuration A's upgrade
+// conflicts with configuration B. The LockRevision package manager holds A's
+// change back instead, and the Lock mirrors the active LockRevision. Should
+// that mirror report ResolutionFailed while planning holds a root back? Until
+// someone decides, this test isn't tagged for either package manager.
 func TestUpgradeDependencyVersionSharedTransitive(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/dependency-upgrade/transitive"
 
@@ -904,6 +922,9 @@ func TestUpgradeDependencyVersionSharedTransitive(t *testing.T) {
 // upgraded in sequence, and the new version of the transitive dependency is
 // identical to the old version (i.e., they have the same digest but different
 // semvers).
+//
+// NOTE(negz): Unclassified, for the same reason as
+// TestUpgradeDependencyVersionSharedTransitive.
 func TestUpgradeDependencyVersionSharedTransitiveNoop(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/dependency-upgrade/transitive-noop"
 
@@ -962,7 +983,6 @@ func TestUpgradeDependencyVersionSharedTransitiveNoop(t *testing.T) {
 // test/e2e/manifests/pkg/dependency-upgrade/digest/package folder.
 func TestUpgradeDependencyDigest(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/dependency-upgrade/digest"
-	var providerRevisionName string
 
 	environment.Test(t,
 		features.NewWithDescription(t.Name(), "Tests that a Configuration with a dependency on provider with digest upgrades when dependency changes to another digest.").
@@ -990,36 +1010,13 @@ func TestUpgradeDependencyDigest(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration-updated.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-updated.yaml"),
 			)).
-			WithTeardown("DeleteRequiredProvider",
-				func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
-					t.Helper()
-
-					p := &pkgv1.Provider{}
-					if err := c.Client().Resources().Get(ctx, "crossplane-contrib-provider-nop", "", p); err == nil {
-						providerRevisionName = p.Status.CurrentRevision
-						t.Logf("Recorded ProviderRevision %q", providerRevisionName)
-					}
-
-					return funcs.AllOf(
-						funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
-						funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
-					)(ctx, t, c)
-				}).
+			WithTeardown("DeleteRequiredProvider", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
+			)).
 			WithTeardown("DeleteProviderRevision",
-				func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
-					t.Helper()
-
-					if providerRevisionName == "" {
-						t.Log("ProviderRevision name was not recorded; skipping ProviderRevision deletion wait")
-						return ctx
-					}
-
-					return funcs.ResourceDeletedWithin(1*time.Minute, &pkgv1.ProviderRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: providerRevisionName,
-						},
-					})(ctx, t, c)
-				}).Feature(),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
+			).Feature(),
 	)
 }
 
@@ -1035,6 +1032,11 @@ func TestUpgradeAlreadyExistsDependency(t *testing.T) {
 			WithLabel(LabelArea, LabelAreaPkg).
 			WithLabel(LabelSize, LabelSizeSmall).
 			WithLabel(config.LabelTestSuite, SuitePackageDependencyUpdates).
+			// Deliberate change: cool-provider is user-installed. The
+			// LockRevision package manager never changes the version of a
+			// user-installed package. A dependent that needs another version
+			// is a conflict.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
 			WithSetup("ApplyDependency", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "provider.yaml"),
 				funcs.ResourcesCreatedWithin(1*time.Minute, manifests, "provider.yaml"),
@@ -1063,15 +1065,16 @@ func TestUpgradeAlreadyExistsDependency(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration-nop.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-nop.yaml"),
 			)).
-			WithTeardown("DeleteConfigurationRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-nop-revision.yaml"),
-			)).
+			WithTeardown("DeleteConfigurationRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "crossplane-e2e-depends-on-provider-nop"),
+			).
 			WithTeardown("DeleteRequiredProvider", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
 			)).
 			WithTeardown("DeleteProviderRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-revision.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "cool-provider"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
 			)).Feature(),
 	)
 }
@@ -1088,6 +1091,11 @@ func TestNoValidVersion(t *testing.T) {
 			WithLabel(LabelArea, LabelAreaPkg).
 			WithLabel(LabelSize, LabelSizeSmall).
 			WithLabel(config.LabelTestSuite, SuitePackageDependencyUpdates).
+			// Deliberate change: the LockRevision package manager changes
+			// nothing until the whole change validates. It holds back a root
+			// whose dependencies can't be satisfied, so it never installs the
+			// dependencies this test expects to find.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
 			WithSetup("ApplyConfiguration", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "configuration.yaml"),
 				funcs.ResourcesCreatedWithin(1*time.Minute, manifests, "configuration.yaml"),
@@ -1104,16 +1112,16 @@ func TestNoValidVersion(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration-nop.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-nop.yaml"),
 			)).
-			WithTeardown("DeleteConfigurationRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-nop-revision.yaml"),
-			)).
+			WithTeardown("DeleteConfigurationRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "crossplane-e2e-depends-on-provider-nop"),
+			).
 			WithTeardown("DeleteRequiredProvider", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
 			)).
-			WithTeardown("DeleteProviderRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-revision.yaml"),
-			)).Feature(),
+			WithTeardown("DeleteProviderRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
+			).Feature(),
 	)
 }
 
@@ -1129,6 +1137,9 @@ func TestDowngrade(t *testing.T) {
 			WithLabel(LabelArea, LabelAreaPkg).
 			WithLabel(LabelSize, LabelSizeSmall).
 			WithLabel(config.LabelTestSuite, SuitePackageDependencyUpdates).
+			// Deliberate change: the LockRevision package manager never
+			// downgrades a dependency except during a rollback.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
 			WithSetup("ApplyConfiguration", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "configuration.yaml"),
 				funcs.ResourcesCreatedWithin(1*time.Minute, manifests, "configuration.yaml"),
@@ -1148,16 +1159,16 @@ func TestDowngrade(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration-nop.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-nop.yaml"),
 			)).
-			WithTeardown("DeleteConfigurationRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-nop-revision.yaml"),
-			)).
+			WithTeardown("DeleteConfigurationRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "crossplane-e2e-depends-on-provider-nop"),
+			).
 			WithTeardown("DeleteRequiredProvider", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
 			)).
-			WithTeardown("DeleteProviderRevision", funcs.AllOf(
-				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-revision.yaml"),
-			)).Feature(),
+			WithTeardown("DeleteProviderRevision",
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "crossplane-contrib-provider-nop"),
+			).Feature(),
 	)
 }
 
@@ -1192,7 +1203,7 @@ func TestImageConfigAuth(t *testing.T) {
 				// We wait until the configuration revision is gone, otherwise
 				// the provider we will be deleting next might come back as a
 				// result of the configuration revision being reconciled again.
-				funcs.ResourceDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevision{ObjectMeta: metav1.ObjectMeta{Name: "e2e-configuration-with-private-dependency-e5b6aa4500c3"}}),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "e2e-configuration-with-private-dependency"),
 			)).
 			// Dependencies are not automatically deleted.
 			WithTeardown("DeleteProvider", funcs.AllOf(
@@ -1209,6 +1220,14 @@ func TestImageConfigAuth(t *testing.T) {
 // TestImageConfigVerificationWithKey tests that we can verify signature on a configuration when signed with a key.
 // The providers used in this test are built and pushed manually with the necessary signatures and attestations, they
 // are just a copy of the provider-nop package.
+//
+// NOTE(negz): Unclassified. The SignatureVerificationFailed assessment expects
+// Installed to be False with reason UnpackingPackage. The LockRevision package
+// manager verifies signatures while planning, and holds back a root that
+// fails. Should a held back root keep today's reasons, such as
+// UnpackingPackage, or report new ones? Until someone decides, this test and
+// the other signature verification tests that assert a failure aren't tagged
+// for either package manager.
 func TestImageConfigVerificationWithKey(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/image-config/signature-verification/with-key"
 
@@ -1247,6 +1266,9 @@ func TestImageConfigVerificationWithKey(t *testing.T) {
 // TestImageConfigVerificationKeyless tests that we can verify signature on a provider when signed keyless.
 // The providers used in this test are built and pushed manually with the necessary signatures and attestations, they
 // are just a copy of the provider-nop package.
+//
+// NOTE(negz): Unclassified, for the same reason as
+// TestImageConfigVerificationWithKey.
 func TestImageConfigVerificationKeyless(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/image-config/signature-verification/keyless"
 
@@ -1290,6 +1312,9 @@ func TestImageConfigVerificationKeyless(t *testing.T) {
 // provider when signed keyless using cosign v2.
 // The providers used in this test are built and pushed manually with the necessary signatures and attestations, they
 // are just a copy of the provider-nop package.
+//
+// NOTE(negz): Unclassified, for the same reason as
+// TestImageConfigVerificationWithKey.
 func TestImageConfigAttestationVerificationPrivateKeylessCosignV2(t *testing.T) {
 	manifests := "test/e2e/manifests/pkg/image-config/signature-verification/keyless-private-with-attestation"
 
@@ -1402,7 +1427,7 @@ func TestImageConfigRewrite(t *testing.T) {
 				// We wait until the configuration revision is gone, otherwise
 				// the provider we will be deleting next might come back as a
 				// result of the configuration revision being reconciled again.
-				funcs.ResourceDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevision{ObjectMeta: metav1.ObjectMeta{Name: "e2e-rewrite-8c444e8bcd1e"}}),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "e2e-rewrite"),
 			)).
 			// Dependencies are not automatically deleted.
 			WithTeardown("DeleteProvider", funcs.AllOf(
@@ -1516,6 +1541,11 @@ func TestActivationPolicyAutomatic(t *testing.T) {
 			WithLabel(LabelArea, LabelAreaPkg).
 			WithLabel(LabelSize, LabelSizeSmall).
 			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Deliberate change: this test asserts revision names, which the
+			// current package manager derives from the package's digest and
+			// generation. The LockRevision package manager derives them from
+			// the digest and the package spec.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
 			Assess("InstallConfiguration", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "configuration-1.yaml"),
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "configuration-1.yaml", pkgv1.Healthy(), pkgv1.Active()),
@@ -1637,8 +1667,158 @@ func TestActivationPolicyAutomatic(t *testing.T) {
 	)
 }
 
-// TODO(adamwg): Add an equivalent test for the manual revision activation
-// policy.
+// TestActivationPolicyManual tests that a package with the manual revision
+// activation policy only runs a revision once a user activates it, both when
+// it's installed and when it's upgraded.
+func TestActivationPolicyManual(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/activation/manual"
+
+	const providerName = "e2e-activation-manual-provider-nop"
+
+	provider := &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}}
+
+	// Recorded by the assessments below.
+	var firstRevision string
+
+	// activateCurrentRevision does what a user does to activate a revision.
+	activateCurrentRevision := func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+		t.Helper()
+
+		name, err := currentRevision(ctx, c, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}})
+		if err != nil {
+			t.Error(err)
+			return ctx
+		}
+
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			pr := &pkgv1.ProviderRevision{}
+			if err := c.Client().Resources().Get(ctx, name, "", pr); err != nil {
+				return err
+			}
+
+			pr.Spec.DesiredState = pkgv1.PackageRevisionActive
+
+			return c.Client().Resources().Update(ctx, pr)
+		}); err != nil {
+			t.Errorf("cannot activate revision %s: %v", name, err)
+			return ctx
+		}
+
+		t.Logf("Activated revision %s", name)
+
+		return ctx
+	}
+
+	// noRuntime holds while no revision of the provider owns a Deployment.
+	noRuntime := func(ctx context.Context, c *envconf.Config) error {
+		objs, err := funcs.PackageRevisionObjects(ctx, c, &pkgv1.ProviderRevisionList{}, providerName, namespace)
+		if err != nil {
+			return err
+		}
+
+		for _, o := range objs {
+			if _, ok := o.(*appsv1.Deployment); ok {
+				return errors.Errorf("revision of provider %s has deployment %s", providerName, o.GetName())
+			}
+		}
+
+		return nil
+	}
+
+	// currentRevisionNotActive holds while the provider's current revision
+	// isn't activated. The package manager leaves a revision it hasn't
+	// activated with no desired state at all, rather than Inactive.
+	currentRevisionNotActive := func(ctx context.Context, c *envconf.Config) error {
+		name, err := currentRevision(ctx, c, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}})
+		if err != nil {
+			return err
+		}
+
+		pr := &pkgv1.ProviderRevision{}
+		if err := c.Client().Resources().Get(ctx, name, "", pr); err != nil {
+			return err
+		}
+
+		if pr.Spec.DesiredState == pkgv1.PackageRevisionActive {
+			return errors.Errorf("revision %s is active", name)
+		}
+
+		return nil
+	}
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that the manual revision activation policy only runs a revision once a user activates it.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeLarge).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Deliberate change: users of the LockRevision package manager
+			// approve a LockRevision rather than activating a package
+			// revision. Only the package manager sets a revision's
+			// spec.desiredState.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
+			Assess("InstallProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-1.yaml"),
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, provider, "status.currentRevision", funcs.Any),
+				funcs.ResourceHasConditionWithin(2*time.Minute, provider, pkgv1.Inactive()),
+				func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+					t.Helper()
+
+					name, err := currentRevision(ctx, c, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}})
+					if err != nil {
+						t.Error(err)
+						return ctx
+					}
+
+					firstRevision = name
+
+					return ctx
+				},
+			)).
+			Assess("RevisionStaysInactive", funcs.HoldsWhile(noRuntime, funcs.HoldsWhile(currentRevisionNotActive, funcs.SleepFor(15*time.Second)))).
+			Assess("ActivateRevision", funcs.AllOf(
+				activateCurrentRevision,
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				CurrentProviderRevisionHasFieldValueWithin(1*time.Minute, providerName, "status.resolvedImage", "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.3.1"),
+			)).
+			// The current package manager deactivates the old revision as
+			// soon as it creates the new one, so this test doesn't assert
+			// anything about the old revision until the new one is active.
+			Assess("UpgradeProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-2.yaml"),
+				funcs.ResourceValidatedWithin(2*time.Minute, provider, func(o k8s.Object) bool {
+					p := o.(*pkgv1.Provider)
+					return p.Status.CurrentRevision != "" && p.Status.CurrentRevision != firstRevision
+				}),
+				funcs.ResourceHasConditionWithin(2*time.Minute, provider, pkgv1.Inactive()),
+			)).
+			Assess("UpgradedRevisionStaysInactive", funcs.HoldsWhile(currentRevisionNotActive, funcs.SleepFor(15*time.Second))).
+			Assess("ActivateUpgradedRevision", funcs.AllOf(
+				activateCurrentRevision,
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				CurrentProviderRevisionHasFieldValueWithin(1*time.Minute, providerName, "status.resolvedImage", "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0"),
+			)).
+			WithTeardown("DeleteProvider", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-2.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "provider-2.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, providerName),
+			)).
+			Feature(),
+	)
+}
+
+// currentRevision returns the name of the supplied package's current
+// revision.
+func currentRevision(ctx context.Context, c *envconf.Config, pkg pkgv1.Package) (string, error) {
+	if err := c.Client().Resources().Get(ctx, pkg.GetName(), "", pkg); err != nil {
+		return "", errors.Wrapf(err, "cannot get package %s", pkg.GetName())
+	}
+
+	if pkg.GetPackageStatus().CurrentRevision == "" {
+		return "", errors.Errorf("package %s has no current revision", pkg.GetName())
+	}
+
+	return pkg.GetPackageStatus().CurrentRevision, nil
+}
 
 // TestCompositionFunctionUpgradeFromDependency tests the upgrade path where a
 // function is first installed as a normal dependency of a Configuration (whose
@@ -1707,6 +1887,729 @@ func TestCompositionFunctionUpgradeFromDependency(t *testing.T) {
 			WithTeardown("DeleteFunction", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "function.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "function.yaml"),
+			)).
+			Feature(),
+	)
+}
+
+// TestRevisionHistoryLimit tests that the package manager garbage collects a
+// package's oldest revisions once it has more than its revision history limit
+// of inactive revisions.
+func TestRevisionHistoryLimit(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/revision-history-limit"
+
+	const providerName = "e2e-revision-history-limit"
+
+	provider := &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}}
+	revisionsOfProvider := resources.WithLabelSelector(pkgv1.LabelParentPackage + "=" + providerName)
+
+	// Recorded by the assessments below.
+	var firstRevision string
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that the package manager garbage collects revisions beyond a package's revision history limit.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Deliberate change: the LockRevision package manager never
+			// garbage collects a revision that a retained LockRevision
+			// references, so revisionHistoryLimit doesn't remove the
+			// revisions this test expects it to.
+			WithLabel(config.LabelPackageManager, config.PackageManagerCurrent).
+			Assess("InstallProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-1.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+					t.Helper()
+
+					name, err := currentRevision(ctx, c, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}})
+					if err != nil {
+						t.Error(err)
+						return ctx
+					}
+
+					firstRevision = name
+
+					return ctx
+				},
+			)).
+			Assess("UpgradeProviderTwice", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-2.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				funcs.ApplyResources(FieldManager, manifests, "provider-3.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				CurrentProviderRevisionHasFieldValueWithin(1*time.Minute, providerName, "status.resolvedImage", "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1"),
+			)).
+			Assess("OldestRevisionIsGarbageCollected", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+				t.Helper()
+				return funcs.ResourceDeletedWithin(1*time.Minute, &pkgv1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: firstRevision}})(ctx, t, c)
+			}).
+			// The active revision plus revisionHistoryLimit inactive ones.
+			Assess("LimitPlusOneRevisionsRemain",
+				funcs.HoldsWhile(funcs.ListedResourcesCount(&pkgv1.ProviderRevisionList{}, 2, revisionsOfProvider), funcs.SleepFor(10*time.Second))).
+			WithTeardown("DeleteProvider", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-3.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "provider-3.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, providerName),
+			)).
+			Feature(),
+	)
+}
+
+// TestPausedPackage tests that the package manager doesn't act on a paused
+// package, and resumes when it's unpaused.
+func TestPausedPackage(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/paused-package"
+
+	const providerName = "e2e-paused-package"
+
+	provider := &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}}
+	revisionsOfProvider := resources.WithLabelSelector(pkgv1.LabelParentPackage + "=" + providerName)
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that changing a paused package's spec.package doesn't create a revision until the package is unpaused.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			WithSetup("InstallProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			Assess("PauseProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-paused.yaml"),
+				funcs.ResourceHasConditionWithin(1*time.Minute, provider, xpv2.ReconcilePaused()),
+			)).
+			// ResourceHasConditionWithin requires the condition's observed
+			// generation to match the package's, so the package manager must
+			// have seen the new spec.package and declined to act on it.
+			Assess("UpgradePausedProvider", funcs.HoldsWhile(
+				funcs.ListedResourcesCount(&pkgv1.ProviderRevisionList{}, 1, revisionsOfProvider),
+				funcs.AllOf(
+					funcs.ApplyResources(FieldManager, manifests, "provider-paused-upgrade.yaml"),
+					funcs.ResourceHasConditionWithin(1*time.Minute, provider, xpv2.ReconcilePaused()),
+					funcs.SleepFor(10*time.Second),
+				),
+			)).
+			Assess("UnpauseProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-upgrade.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				CurrentProviderRevisionHasFieldValueWithin(1*time.Minute, providerName, "status.resolvedImage", "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0"),
+			)).
+			WithTeardown("DeleteProvider", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-upgrade.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "provider-upgrade.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, providerName),
+			)).
+			Feature(),
+	)
+}
+
+// TestPackageConditionsDuringUpgrade tests that a package stays installed
+// while it upgrades, and reports the upgraded revision's health afterwards.
+func TestPackageConditionsDuringUpgrade(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/conditions-during-upgrade"
+
+	const providerName = "e2e-conditions-during-upgrade"
+
+	provider := &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}}
+
+	// Recorded by the setup below.
+	var initialRevision string
+
+	// The Healthy condition isn't checked during the upgrade, because what it
+	// should report while two revisions are running isn't decided yet.
+	installed := funcs.ListedResourcesHaveConditionsTrue(&pkgv1.ProviderList{}, 1,
+		[]xpv2.ConditionType{pkgv1.TypeInstalled},
+		resources.WithFieldSelector("metadata.name="+providerName),
+	)
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that a package's Installed condition stays True while it upgrades.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			WithSetup("InstallProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-initial.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+					t.Helper()
+
+					name, err := currentRevision(ctx, c, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: providerName}})
+					if err != nil {
+						t.Error(err)
+						return ctx
+					}
+
+					initialRevision = name
+
+					return ctx
+				},
+			)).
+			Assess("UpgradeProvider", funcs.HoldsWhile(installed, funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider-upgrade.yaml"),
+				funcs.ResourceValidatedWithin(2*time.Minute, provider, func(o k8s.Object) bool {
+					p := o.(*pkgv1.Provider)
+					return p.Status.CurrentRevision != "" && p.Status.CurrentRevision != initialRevision
+				}),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				CurrentProviderRevisionHasFieldValueWithin(1*time.Minute, providerName, "status.resolvedImage", "xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0"),
+			))).
+			WithTeardown("DeleteProvider", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-upgrade.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "provider-upgrade.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, providerName),
+			)).
+			Feature(),
+	)
+}
+
+// TestPackageDeletionRemovesObjects tests that deleting packages whose APIs
+// hold no objects removes their revisions, and everything those revisions
+// installed or ran.
+func TestPackageDeletionRemovesObjects(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/package-deletion"
+
+	const (
+		providerName      = "e2e-package-deletion-provider-nop"
+		configurationName = "e2e-package-deletion"
+	)
+
+	// Recorded by the assessments below.
+	var installed []k8s.Object
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that deleting a Provider and a Configuration removes their revisions and the objects they installed.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			WithSetup("InstallPackages", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "*.yaml"),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "*.yaml", pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			Assess("RecordInstalledObjects", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+				t.Helper()
+
+				p, err := funcs.PackageRevisionObjects(ctx, c, &pkgv1.ProviderRevisionList{}, providerName, namespace)
+				if err != nil {
+					t.Error(err)
+					return ctx
+				}
+
+				cfg, err := funcs.PackageRevisionObjects(ctx, c, &pkgv1.ConfigurationRevisionList{}, configurationName, namespace)
+				if err != nil {
+					t.Error(err)
+					return ctx
+				}
+
+				installed = append(installed, p...)
+				installed = append(installed, cfg...)
+
+				// Make sure each package installed what we expect, so the
+				// deletion assessment below can't pass vacuously.
+				found := map[string]bool{}
+				for _, o := range installed {
+					found[o.GetObjectKind().GroupVersionKind().Kind] = true
+					t.Logf("Recorded %s %s", o.GetObjectKind().GroupVersionKind().Kind, o.GetName())
+				}
+
+				for _, kind := range []string{
+					pkgv1.ProviderRevisionKind, "ManagedResourceDefinition", "Deployment", "Service",
+					pkgv1.ConfigurationRevisionKind, "CompositeResourceDefinition", "Composition",
+				} {
+					if !found[kind] {
+						t.Errorf("Found no %s installed by the packages", kind)
+					}
+				}
+
+				return ctx
+			}).
+			Assess("DeletePackages", funcs.DeleteResources(manifests, "*.yaml")).
+			Assess("InstalledObjectsAreDeleted", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+				t.Helper()
+
+				fns := make([]features.Func, 0, 4+len(installed))
+				fns = append(fns,
+					funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "*.yaml"),
+					// The CRDs generated from the provider's MRD and the
+					// configuration's XRD.
+					funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"}}),
+					funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "xnopresources.nop.example.org"}}),
+					funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.example.org"}}),
+				)
+				for _, o := range installed {
+					fns = append(fns, funcs.ResourceDeletedWithin(2*time.Minute, o))
+				}
+
+				return funcs.AllOf(fns...)(ctx, t, c)
+			}).
+			Feature(),
+	)
+}
+
+// TestPackageDeletionWaitsForObjects tests that deleting a package whose APIs
+// still hold objects waits until those objects are gone.
+func TestPackageDeletionWaitsForObjects(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/package-deletion-waits"
+
+	provider := &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "e2e-package-deletion-waits-provider-nop"}}
+	crd := &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"}}
+
+	// stillInstalled holds while the Provider is being deleted, but neither
+	// its CRD nor the managed resource stored in it is.
+	stillInstalled := func(ctx context.Context, c *envconf.Config) error {
+		mr := &unstructured.Unstructured{}
+		mr.SetAPIVersion("nop.crossplane.io/v1alpha1")
+		mr.SetKind("NopResource")
+		mr.SetName("e2e-package-deletion-waits")
+
+		checks := []struct {
+			o            k8s.Object
+			wantDeleting bool
+		}{
+			{o: &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: provider.GetName()}}, wantDeleting: true},
+			{o: &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: crd.GetName()}}},
+			{o: mr},
+		}
+
+		var problems []string
+
+		for _, chk := range checks {
+			kind := reflect.TypeOf(chk.o).Elem().Name()
+			if u, ok := chk.o.(*unstructured.Unstructured); ok {
+				kind = u.GetKind()
+			}
+
+			if err := c.Client().Resources().Get(ctx, chk.o.GetName(), "", chk.o); err != nil {
+				problems = append(problems, fmt.Sprintf("cannot get %s %s: %v", kind, chk.o.GetName(), err))
+				continue
+			}
+
+			if deleting := chk.o.GetDeletionTimestamp() != nil; deleting != chk.wantDeleting {
+				problems = append(problems, fmt.Sprintf("%s %s: want being deleted %t, got %t", kind, chk.o.GetName(), chk.wantDeleting, deleting))
+			}
+		}
+
+		if len(problems) > 0 {
+			return errors.New(strings.Join(problems, "; "))
+		}
+
+		return nil
+	}
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that deleting a Provider waits until its APIs hold no objects.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Current bug: the current package manager deletes the Provider
+			// straight away. Kubernetes then garbage collects its CRD, which
+			// deletes the managed resource stored in it.
+			WithLabel(config.LabelPackageManager, config.PackageManagerLockRevisions).
+			WithSetup("InstallProvider", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider.yaml"),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "provider.yaml", pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			WithSetup("CreateManagedResource", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "mr.yaml"),
+				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "mr.yaml", xpv2.Available()),
+			)).
+			Assess("DeleteProvider", funcs.DeleteResources(manifests, "provider.yaml")).
+			Assess("ProviderWaitsForManagedResource", funcs.HoldsWhile(stillInstalled, funcs.SleepFor(30*time.Second))).
+			Assess("DeleteManagedResource", funcs.AllOf(
+				funcs.DeleteResources(manifests, "mr.yaml"),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "mr.yaml"),
+				funcs.ResourceDeletedWithin(2*time.Minute, provider),
+				funcs.ResourceDeletedWithin(2*time.Minute, crd),
+			)).
+			// If the Provider was deleted before the managed resource, nothing
+			// is left to remove the managed resource's finalizer, and the CRD
+			// can't finish deleting. Remove the finalizer so later tests can
+			// install the CRD again.
+			WithTeardown("RemoveOrphanedManagedResource", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+				t.Helper()
+
+				mr := &unstructured.Unstructured{}
+				mr.SetAPIVersion("nop.crossplane.io/v1alpha1")
+				mr.SetKind("NopResource")
+
+				if err := c.Client().Resources().Get(ctx, "e2e-package-deletion-waits", "", mr); err != nil {
+					// The managed resource, or its CRD, is gone.
+					return ctx
+				}
+
+				mr.SetFinalizers(nil)
+
+				if err := c.Client().Resources().Update(ctx, mr); err != nil {
+					t.Errorf("cannot remove finalizers from orphaned managed resource: %v", err)
+					return ctx
+				}
+
+				return funcs.ResourceDeletedWithin(2*time.Minute, crd)(ctx, t, c)
+			}).
+			Feature(),
+	)
+}
+
+// TestSkipDependencyResolution tests that the package manager doesn't install
+// the dependencies of a package that skips dependency resolution, and that the
+// package becomes healthy without them.
+func TestSkipDependencyResolution(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/skip-dependency-resolution"
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that a Configuration that skips dependency resolution becomes healthy without its dependencies being installed.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// The Configuration's only dependency is provider-nop. The package
+			// manager would install it under its derived name.
+			Assess("InstallConfiguration", funcs.HoldsWhile(
+				funcs.ListedResourcesCount(&pkgv1.ProviderList{}, 0, resources.WithFieldSelector("metadata.name=crossplane-contrib-provider-nop")),
+				funcs.AllOf(
+					funcs.ApplyResources(FieldManager, manifests, "configuration.yaml"),
+					funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "configuration.yaml", pkgv1.Healthy(), pkgv1.Active()),
+					funcs.SleepFor(15*time.Second),
+				),
+			)).
+			WithTeardown("DeleteConfiguration", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "e2e-skip-dependency-resolution"),
+			)).
+			Feature(),
+	)
+}
+
+// TestLockContents tests that the Lock records each installed package and its
+// dependencies, before and after an upgrade.
+//
+// The Configuration's upgrade needs a newer version of its Provider
+// dependency, so this test runs with dependency version upgrades enabled.
+func TestLockContents(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/lock-contents"
+
+	configuration := &pkgv1.Configuration{ObjectMeta: metav1.ObjectMeta{Name: "e2e-lock-contents"}}
+	provider := &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-contrib-provider-nop"}}
+
+	// The package manager names Lock entries after the revisions they
+	// install, so the expected entries are named after each package's
+	// current revision.
+	initial := func(ctx context.Context, c *envconf.Config) ([]v1beta1.LockPackage, error) {
+		cfgRev, err := currentRevision(ctx, c, &pkgv1.Configuration{ObjectMeta: metav1.ObjectMeta{Name: configuration.GetName()}})
+		if err != nil {
+			return nil, err
+		}
+
+		provRev, err := currentRevision(ctx, c, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: provider.GetName()}})
+		if err != nil {
+			return nil, err
+		}
+
+		return []v1beta1.LockPackage{
+			{
+				Name:       cfgRev,
+				APIVersion: new("pkg.crossplane.io/v1"),
+				Kind:       new("Configuration"),
+				Source:     "xpkg.crossplane.io/crossplane/e2e-upgrade-dependency-version",
+				Version:    "v0.3.0",
+				Dependencies: []v1beta1.Dependency{
+					{
+						Package:     "xpkg.upbound.io/crossplane-contrib/provider-nop",
+						Type:        ptr.To(v1beta1.ProviderPackageType),
+						Constraints: "=v0.3.0",
+					},
+				},
+			},
+			{
+				Name:       provRev,
+				APIVersion: new("pkg.crossplane.io/v1"),
+				Kind:       new("Provider"),
+				Source:     "xpkg.upbound.io/crossplane-contrib/provider-nop",
+				Version:    "v0.3.0",
+			},
+		}, nil
+	}
+
+	updated := func(ctx context.Context, c *envconf.Config) ([]v1beta1.LockPackage, error) {
+		cfgRev, err := currentRevision(ctx, c, &pkgv1.Configuration{ObjectMeta: metav1.ObjectMeta{Name: configuration.GetName()}})
+		if err != nil {
+			return nil, err
+		}
+
+		provRev, err := currentRevision(ctx, c, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: provider.GetName()}})
+		if err != nil {
+			return nil, err
+		}
+
+		return []v1beta1.LockPackage{
+			{
+				Name:       cfgRev,
+				APIVersion: new("pkg.crossplane.io/v1"),
+				Kind:       new("Configuration"),
+				Source:     "xpkg.crossplane.io/crossplane/e2e-upgrade-dependency-version",
+				Version:    "v0.3.1",
+				Dependencies: []v1beta1.Dependency{
+					{
+						Package:     "xpkg.upbound.io/crossplane-contrib/provider-nop",
+						Type:        ptr.To(v1beta1.ProviderPackageType),
+						Constraints: "v0.3.1",
+					},
+				},
+			},
+			{
+				Name:       provRev,
+				APIVersion: new("pkg.crossplane.io/v1"),
+				Kind:       new("Provider"),
+				Source:     "xpkg.upbound.io/crossplane-contrib/provider-nop",
+				Version:    "v0.3.1",
+			},
+		}, nil
+	}
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that the Lock records each installed package and its dependencies.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, SuitePackageDependencyUpdates).
+			Assess("InstallConfiguration", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "configuration-initial.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, configuration, pkgv1.Healthy(), pkgv1.Active()),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				funcs.LockHasPackagesWithin(1*time.Minute, initial),
+			)).
+			Assess("UpgradeConfiguration", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "configuration-updated.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, configuration, pkgv1.Healthy(), pkgv1.Active()),
+				funcs.ResourceHasFieldValueWithin(3*time.Minute, provider, "spec.package", "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, provider, pkgv1.Healthy(), pkgv1.Active()),
+				funcs.LockHasPackagesWithin(1*time.Minute, updated),
+			)).
+			WithTeardown("DeleteConfiguration", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration-updated.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "configuration-updated.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, configuration.GetName()),
+			)).
+			// Dependencies are not automatically deleted.
+			WithTeardown("DeleteProvider", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, provider.GetName()),
+			)).
+			Feature(),
+	)
+}
+
+// TestExternalFunctionAdoptedByDependency tests that when a Configuration
+// depends on a function that a Composition already installed by OCI
+// reference, the package manager adopts the existing Function rather than
+// failing to create it.
+func TestExternalFunctionAdoptedByDependency(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/external-function-adoption"
+
+	// The name the package manager and the Composition both derive from
+	// function-dummy's repository.
+	const functionName = "crossplane-contrib-function-dummy"
+
+	fn := &pkgv1.Function{ObjectMeta: metav1.ObjectMeta{Name: functionName}}
+	revisionsOfFunction := resources.WithLabelSelector(pkgv1.LabelParentPackage + "=" + functionName)
+
+	revisionHealthy := func(o k8s.Object) bool {
+		fr, ok := o.(*pkgv1.FunctionRevision)
+		if !ok {
+			return false
+		}
+
+		return fr.Status.GetCondition(pkgv1.TypeRevisionHealthy).Status == corev1.ConditionTrue
+	}
+
+	externalRefsLen := func(n int) funcs.FieldValueChecker {
+		return func(got any) bool {
+			s, ok := got.([]any)
+			return ok && len(s) == n
+		}
+	}
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that a Configuration's function dependency adopts a Function created for a Composition's OCI reference.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, SuitePipelineOCIReferences).
+			WithSetup("CreateCompositionWithFunctionOCIRef", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "setup/*.yaml"),
+				funcs.ResourcesCreatedWithin(30*time.Second, manifests, "setup/*.yaml"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, fn, pkgv1.Healthy(), pkgv1.Active()),
+				funcs.ResourceHasFieldValueWithin(1*time.Minute, fn, "spec.package", funcs.NotFound),
+				funcs.ResourceHasFieldValueWithin(1*time.Minute, fn, "status.externalRevisionRefs", externalRefsLen(1)),
+			)).
+			Assess("InstallDependentConfiguration", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "configuration.yaml"),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "configuration.yaml", pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			Assess("FunctionIsAdopted", funcs.AllOf(
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, fn, "spec.package", "xpkg.crossplane.io/crossplane-contrib/function-dummy:v0.4.0"),
+				funcs.ResourceHasConditionWithin(3*time.Minute, fn, pkgv1.Healthy(), pkgv1.Active()),
+				// The Composition's external revision and the package
+				// manager's revision both exist, and are both healthy.
+				funcs.ResourceHasFieldValueWithin(1*time.Minute, fn, "status.externalRevisionRefs", externalRefsLen(1)),
+				CurrentPackageRevisionHasConditionWithin(2*time.Minute, &pkgv1.Function{ObjectMeta: metav1.ObjectMeta{Name: functionName}}, &pkgv1.FunctionRevision{}, pkgv1.RevisionHealthy()),
+				funcs.ListedResourcesValidatedWithin(2*time.Minute, &pkgv1.FunctionRevisionList{}, 2, revisionHealthy, revisionsOfFunction),
+			)).
+			WithTeardown("DeleteConfiguration", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "configuration.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "e2e-external-function-adoption"),
+			)).
+			WithTeardown("DeleteComposition", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "setup/*.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "setup/*.yaml"),
+			)).
+			// Dependencies are not automatically deleted.
+			WithTeardown("DeleteFunction", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "function.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "function.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.FunctionRevisionList{}, functionName),
+			)).
+			Feature(),
+	)
+}
+
+// TestProviderFamilyWithNonDerivedNameUpgrade tests that upgrading a family
+// provider and a member that depends on it in lock-step doesn't install a
+// second copy of the family provider, when the user installed the family
+// provider under a name other than the one the package manager derives for
+// it. See https://github.com/crossplane/crossplane/issues/7880.
+//
+// No fake family provider exists, so provider-nop stands in for the family
+// and a Configuration that depends on it stands in for the member. The bug
+// doesn't depend on the family being a provider family: it happens whenever a
+// dependency's revision is briefly absent from the Lock while a dependent's
+// new revision is in it, and the package manager doesn't find the installed
+// package because it looks it up by its derived name.
+func TestProviderFamilyWithNonDerivedNameUpgrade(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/provider-family-non-derived-name"
+
+	// The name the package manager derives for provider-nop.
+	const derivedName = "crossplane-contrib-provider-nop"
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that a lock-step upgrade of a family provider with a non-derived name and its member doesn't install a second family provider.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeLarge).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Current bug: the current package manager can install a second
+			// Provider for the family under its derived name, after which
+			// the Lock has two entries with the same source and dependency
+			// resolution fails for every package.
+			WithLabel(config.LabelPackageManager, config.PackageManagerLockRevisions).
+			WithSetup("InstallFamilyAndMember", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "provider.yaml"),
+				funcs.ApplyResources(FieldManager, manifests, "configuration.yaml"),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "provider.yaml", pkgv1.Healthy(), pkgv1.Active()),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "configuration.yaml", pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			// In the issue's real-world report the duplicate appeared after
+			// Crossplane restarted and the packages upgraded together.
+			Assess("RestartCrossplane", funcs.RestartDeploymentWithin(3*time.Minute, namespace, "crossplane")).
+			Assess("UpgradeFamilyAndMember", funcs.HoldsWhile(
+				funcs.PackagesHaveDistinctRepositories(&pkgv1.ProviderList{}),
+				funcs.HoldsWhile(funcs.LockHasDistinctSources(), funcs.AllOf(
+					funcs.ApplyResources(FieldManager, manifests, "upgrade.yaml"),
+					funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "upgrade.yaml", pkgv1.Healthy(), pkgv1.Active()),
+					// The second Provider can appear after both packages
+					// first report healthy, so keep checking for a while.
+					funcs.SleepFor(1*time.Minute),
+				)),
+			)).
+			Assess("FamilyAndMemberAreHealthy", funcs.AllOf(
+				funcs.ResourcesHaveConditionWithin(1*time.Minute, manifests, "upgrade.yaml", pkgv1.Healthy(), pkgv1.Active()),
+				CurrentProviderRevisionHasFieldValueWithin(1*time.Minute, "nop-family", "status.resolvedImage", "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1"),
+			)).
+			WithTeardown("DeleteMember", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "configuration.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevisionList{}, "nop-family-member"),
+			)).
+			WithTeardown("DeleteFamily", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "provider.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, "nop-family"),
+			)).
+			// Clean up the duplicate the bug creates, if it created one.
+			WithTeardown("DeleteDuplicateFamily", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+				t.Helper()
+
+				p := &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: derivedName}}
+				if err := c.Client().Resources().Delete(ctx, p, resources.WithDeletePropagation(string(metav1.DeletePropagationForeground))); err != nil {
+					if !kerrors.IsNotFound(err) {
+						t.Errorf("cannot delete provider %s: %v", derivedName, err)
+					}
+
+					return ctx
+				}
+
+				return funcs.AllOf(
+					funcs.ResourceDeletedWithin(2*time.Minute, p),
+					funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.ProviderRevisionList{}, derivedName),
+				)(ctx, t, c)
+			}).
+			Feature(),
+	)
+}
+
+// TestFunctionUpgradeWhileXRsReconcile tests that composite resources keep
+// reconciling successfully while a function their Composition uses upgrades.
+func TestFunctionUpgradeWhileXRsReconcile(t *testing.T) {
+	manifests := "test/e2e/manifests/pkg/function-upgrade-xrs"
+
+	xrs := &unstructured.UnstructuredList{}
+	xrs.SetAPIVersion("example.org/v1alpha1")
+	xrs.SetKind("FunctionUpgradeList")
+
+	reconciling := funcs.ListedResourcesHaveConditionsTrue(xrs, 5, []xpv2.ConditionType{xpv2.TypeSynced, xpv2.TypeReady})
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that XRs stay synced and ready while a function their Composition uses upgrades.").
+			WithLabel(LabelArea, LabelAreaPkg).
+			WithLabel(LabelSize, LabelSizeLarge).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			// Current bug: the current package manager activates the new
+			// function revision as soon as it creates it, and deactivates the
+			// old one. XRs select the new revision before it's ready, for
+			// example before the package manager knows it has the composition
+			// capability, and fail until it is. See
+			// https://github.com/crossplane/crossplane/issues/7298.
+			WithLabel(config.LabelPackageManager, config.PackageManagerLockRevisions).
+			WithSetup("CreatePrerequisites", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "setup/*.yaml"),
+				funcs.ResourcesCreatedWithin(30*time.Second, manifests, "setup/*.yaml"),
+				funcs.ResourcesHaveConditionWithin(1*time.Minute, manifests, "setup/definition.yaml", apiextensionsv1.WatchingComposite()),
+				funcs.ApplyResources(FieldManager, manifests, "function.yaml"),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "function.yaml", pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			WithSetup("CreateXRs", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "xrs.yaml"),
+				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "xrs.yaml", xpv2.Available(), xpv2.ReconcileSuccess()),
+			)).
+			// The old function revision should keep serving until the new one
+			// is healthy, so keep checking for a while after the upgrade.
+			Assess("UpgradeFunction", funcs.HoldsWhile(reconciling, funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "function-upgrade.yaml"),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "function-upgrade.yaml", pkgv1.Healthy(), pkgv1.Active()),
+				CurrentPackageRevisionHasConditionWithin(1*time.Minute, &pkgv1.Function{ObjectMeta: metav1.ObjectMeta{Name: "e2e-function-upgrade-dummy"}}, &pkgv1.FunctionRevision{}, pkgv1.RevisionHealthy()),
+				funcs.SleepFor(30*time.Second),
+			))).
+			WithTeardown("DeleteXRs", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "xrs.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "xrs.yaml"),
+			)).
+			WithTeardown("DeleteFunction", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "function-upgrade.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "function-upgrade.yaml"),
+				funcs.PackageRevisionsDeletedWithin(1*time.Minute, &pkgv1.FunctionRevisionList{}, "e2e-function-upgrade-dummy"),
+			)).
+			WithTeardown("DeletePrerequisites", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "setup/*.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "setup/*.yaml"),
 			)).
 			Feature(),
 	)

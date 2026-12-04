@@ -1,0 +1,43 @@
+{{- if .Values.lockRevisions.enabled }}
+{{- $namespace := include "crossplane.packageRuntimeNamespace" . | default .Release.Namespace }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ template "crossplane.name" . }}
+  namespace: {{ $namespace }}
+  labels:
+    app: {{ template "crossplane.name" . }}
+    {{- include "crossplane.labels" . | indent 4 }}
+rules:
+# The LockRevision package manager lists a package runtime's pods, to tell
+# whether a new runtime has started and waits to take over from an old one,
+# whether a stopped runtime's pods are gone, and which digest a runtime another
+# package manager started runs. Runtimes run in this namespace.
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ template "crossplane.name" . }}
+  namespace: {{ $namespace }}
+  labels:
+    app: {{ template "crossplane.name" . }}
+    {{- include "crossplane.labels" . | indent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ template "crossplane.name" . }}
+subjects:
+- kind: ServiceAccount
+  {{- if not .Values.serviceAccount.create }}
+  name: {{ .Values.serviceAccount.name }}
+  {{- else }}
+  name: {{ template "crossplane.name" . }}
+  {{- end }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}

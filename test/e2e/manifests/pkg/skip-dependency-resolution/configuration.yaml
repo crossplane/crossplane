@@ -1,0 +1,8 @@
+# This package depends on xpkg.upbound.io/crossplane-contrib/provider-nop.
+apiVersion: pkg.crossplane.io/v1
+kind: Configuration
+metadata:
+  name: e2e-skip-dependency-resolution
+spec:
+  package: xpkg.crossplane.io/crossplane/e2e-depends-on-provider-nop:v0.3.1
+  skipDependencyResolution: true

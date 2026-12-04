@@ -1,0 +1,11 @@
+apiVersion: nop.crossplane.io/v1alpha1
+kind: NopResource
+metadata:
+  name: e2e-package-deletion-waits
+spec:
+  forProvider:
+    conditionAfter:
+    - conditionType: Ready
+      conditionStatus: "True"
+      conditionReason: "Available"
+      time: 0s

@@ -68,15 +68,17 @@ const (
 	// Composition deletion policies. See the below design for more details.
 	// https://github.com/crossplane/crossplane/blob/main/design/one-pager-function-controlled-deletion.md
 	EnableAlphaFunctionControlledDeletion feature.Flag = "EnableAlphaFunctionControlledDeletion"
+
+	// EnableAlphaLockRevisions enables the LockRevision package manager, which
+	// plans each change to the control plane's packages as an immutable
+	// LockRevision and activates it in phases. See the below design for more
+	// details.
+	// https://github.com/crossplane/crossplane/blob/main/design/design-doc-lock-revisions.md
+	EnableAlphaLockRevisions feature.Flag = "EnableAlphaLockRevisions"
 )
 
 // Beta Feature Flags.
 const (
-	// EnableBetaDeploymentRuntimeConfigs enables beta support for deployment
-	// runtime configs. See the below design for more details.
-	// https://github.com/crossplane/crossplane/blob/c2e206/design/one-pager-package-runtime-config.md
-	EnableBetaDeploymentRuntimeConfigs feature.Flag = "EnableBetaDeploymentRuntimeConfigs"
-
 	// EnableBetaUsages enables beta support for deletion ordering and
 	// protection with Usage resource. See the below design for more details.
 	// https://github.com/crossplane/crossplane/blob/19ea23/design/one-pager-generic-usage-type.md

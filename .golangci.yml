@@ -132,6 +132,9 @@ linters:
     gomoddirectives:
       # Allow replace for the local ./apis module.
       replace-local: true
+      # Allow replacing crossplane-runtime with a fork until a fix merges.
+      replace-allow-list:
+        - github.com/crossplane/crossplane-runtime/v2
     govet:
       disable:
         - shadow

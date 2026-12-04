@@ -14,10 +14,10 @@
 # set to false. This ensures apps only use explicitly declared tools.
 { pkgs }:
 {
-  # Run Go unit tests.
+  # Run Go unit tests, and the package manager's scenarios.
   test = _: {
     type = "app";
-    meta.description = "Run unit tests";
+    meta.description = "Run unit tests and package manager scenarios";
     program = pkgs.lib.getExe (
       pkgs.writeShellApplication {
         name = "crossplane-test";
@@ -25,8 +25,17 @@
         inheritPath = false;
         text = ''
           export CGO_ENABLED=0
+
+          # The scenarios, and unit tests that use envtest, start
+          # kube-apiserver, which nixpkgs only builds for Linux. They skip
+          # without it.
+          ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "export KUBEBUILDER_ASSETS=${
+            import ./envtest.nix { inherit pkgs; }
+          }"}
+
           go test -covermode=count github.com/crossplane/crossplane/apis/v2/... "$@"
           go test -covermode=count ./cmd/... ./internal/... "$@"
+          go test -timeout 60m ./test/packagemanager/... "$@"
         '';
       }
     );

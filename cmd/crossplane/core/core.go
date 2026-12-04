@@ -139,6 +139,7 @@ type startCommand struct {
 	EnableOperations                  bool `group:"Alpha Features:" help:"Enable support for Operations."`
 	EnablePipelineInspector           bool `group:"Alpha Features:" help:"Enable support for emitting function pipeline execution data to a sidecar."`
 	EnableProviderDeletionProtection  bool `group:"Alpha Features:" help:"Enable automatic protection of Providers from deletion when they have active managed resources. Requires --enable-usages."`
+	EnableLockRevisions               bool `group:"Alpha Features:" help:"Enable the LockRevision package manager, which plans and activates package changes as immutable LockRevisions. Run the RBAC manager with --enable-lock-revisions too."`
 	EnablePipelineOCIReferences       bool `group:"Alpha Features:" help:"Enable support for referencing functions by OCI reference in Composition and Operation pipelines."`
 	EnableCompositionRevisionGC       bool `group:"Alpha Features:" help:"Enable garbage collection of unused CompositionRevisions."`
 	EnableFunctionControlledDeletion  bool `group:"Alpha Features:" help:"Enable support for Composition deletion policies (Background, Foreground, Pipeline), which control how a Composition's XRs are deleted."`
@@ -147,7 +148,8 @@ type startCommand struct {
 	XfnCacheMaxTTL          time.Duration `default:"24h"                                env:"XFN_CACHE_MAX_TTL"         group:"Alpha Features:" help:"Maximum TTL for cached function responses. Set to 0 to disable. Requires --enable-function-response-cache."`
 	PipelineInspectorSocket string        `default:"/var/run/pipeline-inspector/socket" env:"PIPELINE_INSPECTOR_SOCKET" group:"Alpha Features:" help:"Unix socket path for pipeline inspector sidecar. Requires --enable-pipeline-inspector."`
 
-	EnableDeploymentRuntimeConfigs          bool `default:"true" group:"Beta Features:" help:"Enable support for Deployment Runtime Configs."`
+	PackageActivationDeadline time.Duration `default:"10m" group:"Alpha Features:" help:"How long activating a LockRevision may wait for a changed package runtime to become ready, from when its handoff starts, or for any other step to make progress, before it gives up. Requires --enable-lock-revisions."`
+
 	EnableUsages                            bool `default:"true" env:"ENABLE_USAGES"    group:"Beta Features:"                                                                                                                                                    help:"Enable support for deletion ordering and resource protection with Usages."`
 	EnableSSAClaims                         bool `default:"true" group:"Beta Features:" help:"Enable support for using Kubernetes server-side apply to sync claims with composite resources (XRs)."`
 	EnableRealtimeCompositions              bool `default:"true" group:"Beta Features:" help:"Enable support for realtime compositions, i.e. watching composed resources and reconciling compositions immediately when any of the composed resources is updated."`
@@ -156,11 +158,13 @@ type startCommand struct {
 	RestrictNamespacedEvents bool `default:"false" help:"Prevent events from being produced on resources that are not namespaced. Useful when crossplane does not have permissions in the default namespace."`
 	WatchCacheNamespaced     bool `default:"false" help:"Restrict resource caching to Crossplane's namespace only. Use this when Crossplane lacks cluster-wide permissions."`
 
-	// These are features that we've removed support for. Crossplane returns an
-	// error when you enable them. This ensures you'll see an explicit and
-	// informative error on startup, instead of a potentially surprising one
-	// later.
+	// These are features that we've removed support for, or that graduated
+	// and can't be disabled. Crossplane returns an error when you enable a
+	// removed feature or disable a graduated one. This ensures you'll see an
+	// explicit and informative error on startup, instead of a potentially
+	// surprising one later.
 	EnableCompositionWebhookSchemaValidation bool   `hidden:""`
+	EnableDeploymentRuntimeConfigs           bool   `default:"true" hidden:""`
 	EnableExternalSecretStores               bool   `hidden:""`
 	Registry                                 string `hidden:""`
 }
@@ -175,6 +179,11 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 	if c.EnableExternalSecretStores {
 		//nolint:revive // This is long and easier to read with punctuation.
 		return errors.New("Crossplane removed support for external secret stores. The --enable-external-secret-stores flag will be removed in a future release.")
+	}
+
+	if !c.EnableDeploymentRuntimeConfigs {
+		//nolint:revive // This is long and easier to read with punctuation.
+		return errors.New("DeploymentRuntimeConfigs are generally available and can't be disabled. The --enable-deployment-runtime-configs flag will be removed in a future release.")
 	}
 
 	if c.Registry != "" {
@@ -328,11 +337,6 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 		log.Info("Beta feature enabled", "flag", features.EnableBetaCustomToManagedResourceConversion)
 	}
 
-	if c.EnableDeploymentRuntimeConfigs {
-		o.Features.Enable(features.EnableBetaDeploymentRuntimeConfigs)
-		log.Info("Beta feature enabled", "flag", features.EnableBetaDeploymentRuntimeConfigs)
-	}
-
 	if c.EnableSSAClaims {
 		o.Features.Enable(features.EnableBetaClaimSSA)
 		log.Info("Beta feature enabled", "flag", features.EnableBetaClaimSSA)
@@ -361,6 +365,11 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 	if c.EnableProviderDeletionProtection {
 		o.Features.Enable(features.EnableAlphaProviderDeletionProtection)
 		log.Info("Alpha feature enabled", "flag", features.EnableAlphaProviderDeletionProtection)
+	}
+
+	if c.EnableLockRevisions {
+		o.Features.Enable(features.EnableAlphaLockRevisions)
+		log.Info("Alpha feature enabled", "flag", features.EnableAlphaLockRevisions)
 	}
 
 	if c.EnablePipelineOCIReferences {
@@ -669,6 +678,7 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 		ServiceAccount:                   c.ServiceAccount,
 		PackageRuntime:                   pr,
 		MaxConcurrentPackageEstablishers: c.MaxConcurrentPackageEstablishers,
+		ActivationDeadline:               c.PackageActivationDeadline,
 	}
 
 	if err := pkg.Setup(mgr, po); err != nil {

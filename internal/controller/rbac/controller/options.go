@@ -21,31 +21,17 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/controller"
 )
 
-// The ManagementPolicy specifies which roles the RBAC manager should manage.
-type ManagementPolicy string
-
-const (
-	// ManagementPolicyAll indicates that all RBAC manager functionality should
-	// be enabled.
-	ManagementPolicyAll ManagementPolicy = "All"
-
-	// ManagementPolicyBasic indicates that basic RBAC manager functionality
-	// should be enabled. The RBAC manager will create ClusterRoles for each
-	// XRD. The ClusterRoles it creates will aggregate to the core Crossplane
-	// ClusterRoles (e.g. crossplane, crossplane-admin, etc).
-	ManagementPolicyBasic ManagementPolicy = "Basic"
-)
-
 // Options specific to rbac controllers.
 type Options struct {
 	controller.Options
 
-	// AllowClusterRole is used to determine what additional RBAC
-	// permissions may be granted to Providers that request them. The
-	// provider may request any permission that appears in the named role.
-	AllowClusterRole string
-
 	// Namespace in which core Crossplane creates package runtimes. It must match
 	// core Crossplane's --namespace.
 	Namespace string
+
+	// LockRevisions grants each provider access to the APIs of the
+	// providers it depends on, as LockRevisions record them, rather than to
+	// the APIs of its provider family. Core Crossplane must run the
+	// LockRevision package manager.
+	LockRevisions bool
 }
