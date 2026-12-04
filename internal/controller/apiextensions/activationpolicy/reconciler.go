@@ -20,9 +20,9 @@ package activationpolicy
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
-	"github.com/google/go-cmp/cmp"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -88,7 +88,7 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 
 	if meta.WasDeleted(mrap) {
 		status.MarkConditions(v1alpha1.TerminatingActivationPolicy())
-		if cmp.Equal(statusBefore, &mrap.Status) {
+		if statusEqual(statusBefore, &mrap.Status) {
 			return reconcile.Result{}, nil
 		}
 
@@ -116,7 +116,7 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 
 		status.MarkConditions(v1alpha1.BlockedActivationPolicy().WithMessage("cannot list ManagedResourceDefinition"))
 
-		if !cmp.Equal(statusBefore, &mrap.Status) {
+		if !statusEqual(statusBefore, &mrap.Status) {
 			_ = r.Status().Update(ogctx, mrap)
 		}
 
@@ -127,14 +127,18 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 	mrap.Status.ClearActivated()
 
 	// For each, see if it is activated by the activation policy.
-	var errs []error
-	for _, mrd := range mrds.Items {
+	var (
+		errs      []error
+		activated []string
+	)
+	for i := range mrds.Items {
+		mrd := &mrds.Items[i]
 		if mrap.Activates(mrd.GetName()) {
 			if mrd.Spec.State != v1alpha1.ManagedResourceDefinitionActive {
 				orig := mrd.DeepCopy()
 				mrd.Spec.State = v1alpha1.ManagedResourceDefinitionActive
 				// Patch to ignore any other updates. Just focused on the spec.state value.
-				if err := r.Patch(ctx, &mrd, client.MergeFrom(orig)); err != nil {
+				if err := r.Patch(ctx, mrd, client.MergeFrom(orig)); err != nil {
 					log.Debug("Error when patching the mrd to set state to active", "err", err)
 					errs = append(errs, err)
 					r.record.Event(mrap, event.Warning(reasonActivatedMRD, err))
@@ -142,9 +146,13 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 				}
 				r.record.Event(mrap, event.Normal(reasonActivatedMRD, reconcileActivateSuccessMsg))
 			}
-			mrap.Status.AppendActivated(mrd.GetName())
+			activated = append(activated, mrd.GetName())
 		}
 	}
+
+	slices.Sort(activated)
+	mrap.Status.Activated = activated
+
 	if errs != nil {
 		status.MarkConditions(v1alpha1.Unhealthy().WithMessage(
 			fmt.Sprintf("failed to activate %d of %d ManagedResourceDefinitions", len(errs), len(mrap.Status.Activated))))
@@ -152,8 +160,13 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 		status.MarkConditions(v1alpha1.Healthy())
 	}
 
-	if !cmp.Equal(statusBefore, &mrap.Status) {
+	if !statusEqual(statusBefore, &mrap.Status) {
 		return reconcile.Result{}, errors.Wrap(r.Status().Update(ogctx, mrap), "cannot update status of ManagedResourceActivationPolicy")
 	}
 	return reconcile.Result{}, nil
+}
+
+// statusEqual ignores condition order and nil versus empty Activated, unlike cmp.Equal.
+func statusEqual(a, b *v1alpha1.ManagedResourceActivationPolicyStatus) bool {
+	return a.ConditionedStatus.Equal(&b.ConditionedStatus) && slices.Equal(a.Activated, b.Activated)
 }
