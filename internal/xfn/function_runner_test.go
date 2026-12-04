@@ -19,11 +19,14 @@ import (
 	"context"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/testing/protocmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -194,6 +197,110 @@ func TestRunFunction(t *testing.T) {
 		if err := lis.Close(); err != nil {
 			t.Logf("Error closing server listener: %s", err)
 		}
+	}
+}
+
+func TestRunFunctionRetry(t *testing.T) {
+	type params struct {
+		code     codes.Code
+		failures int32
+	}
+
+	type want struct {
+		rsp   *fnv1.RunFunctionResponse
+		code  codes.Code
+		calls int32
+	}
+
+	cases := map[string]struct {
+		reason string
+		params params
+		want   want
+	}{
+		"RetryUnavailableThenSucceed": {
+			reason: "We should retry an Unavailable error and return the response from the attempt that succeeds",
+			params: params{
+				code:     codes.Unavailable,
+				failures: 2,
+			},
+			want: want{
+				rsp: &fnv1.RunFunctionResponse{
+					Meta: &fnv1.ResponseMeta{Tag: "hi!"},
+				},
+				code:  codes.OK,
+				calls: 3,
+			},
+		},
+		"GiveUpAfterMaxAttempts": {
+			reason: "We should retry Unavailable only until maxAttempts is exhausted, then return that error",
+			params: params{
+				code:     codes.Unavailable,
+				failures: 4,
+			},
+			want: want{
+				code:  codes.Unavailable,
+				calls: 4,
+			},
+		},
+		"DoNotRetryInternal": {
+			reason: "We should not retry status codes other than Unavailable, so an Internal error is returned after one attempt",
+			params: params{
+				code:     codes.Internal,
+				failures: 4,
+			},
+			want: want{
+				code:  codes.Internal,
+				calls: 1,
+			},
+		},
+		"DoNotRetryInvalidArgument": {
+			reason: "We should not retry InvalidArgument, which is not a transient network failure",
+			params: params{
+				code:     codes.InvalidArgument,
+				failures: 4,
+			},
+			want: want{
+				code:  codes.InvalidArgument,
+				calls: 1,
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := &MockRetryFunctionServer{
+				code:     tc.params.code,
+				failures: tc.params.failures,
+			}
+
+			lis := NewGRPCServer(t, srv)
+			defer lis.Close()
+
+			c := &test.MockClient{
+				MockGet:  NewGetFn(pkgv1.PackageRevisionActive, strings.Replace(lis.Addr().String(), "127.0.0.1", "dns:///localhost", 1)),
+				MockList: test.NewMockListFn(nil),
+			}
+
+			r := NewPackagedFunctionRunner(c)
+			rsp, err := r.RunFunction(context.Background(), "cool-fn-revision-a", &fnv1.RunFunctionRequest{})
+
+			if diff := cmp.Diff(tc.want.rsp, rsp, protocmp.Transform()); diff != "" {
+				t.Errorf("\n%s\nr.RunFunction(...): -want, +got:\n%s", tc.reason, diff)
+			}
+
+			if diff := cmp.Diff(tc.want.code, status.Code(errors.Cause(err))); diff != "" {
+				t.Errorf("\n%s\nr.RunFunction(...): -want code, +got code:\n%s", tc.reason, diff)
+			}
+
+			if diff := cmp.Diff(tc.want.calls, srv.calls.Load()); diff != "" {
+				t.Errorf("\n%s\nr.RunFunction(...): -want calls, +got calls:\n%s", tc.reason, diff)
+			}
+
+			// Close any gRPC clients.
+			if _, err := r.GarbageCollectConnectionsNow(context.Background()); err != nil {
+				t.Logf("Error closing client connections: %s", err)
+			}
+		})
 	}
 }
 
@@ -472,6 +579,24 @@ type MockFunctionServer struct {
 
 func (s *MockFunctionServer) RunFunction(context.Context, *fnv1.RunFunctionRequest) (*fnv1.RunFunctionResponse, error) {
 	return s.rsp, s.err
+}
+
+// MockRetryFunctionServer returns an error for a fixed number of calls, then
+// a successful RunFunctionResponse.
+type MockRetryFunctionServer struct {
+	fnv1.UnimplementedFunctionRunnerServiceServer
+
+	code     codes.Code
+	failures int32
+	calls    atomic.Int32
+}
+
+func (s *MockRetryFunctionServer) RunFunction(context.Context, *fnv1.RunFunctionRequest) (*fnv1.RunFunctionResponse, error) {
+	if s.calls.Add(1) <= s.failures {
+		return nil, status.Error(s.code, "boom")
+	}
+
+	return &fnv1.RunFunctionResponse{Meta: &fnv1.ResponseMeta{Tag: "hi!"}}, nil
 }
 
 type MockBetaFunctionServer struct {
