@@ -275,8 +275,8 @@ spec:
                           x-kubernetes-validations:
                           - message: exactly one of functionRef or function must be
                               provided
-                            rule: (has(self.functionRef) && !has(self.function)) ||
-                              (has(self.function) && !has(self.functionRef))
+                            rule: (has(self.functionRef) && !has(self.__function__))
+                              || (has(self.__function__) && !has(self.functionRef))
                         maxItems: 99
                         minItems: 1
                         type: array
