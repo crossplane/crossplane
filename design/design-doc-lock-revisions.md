@@ -20,13 +20,13 @@ plane should run, pinned to digests, and validate the whole set before changing
 anything. It records each set as an immutable LockRevision, then activates it
 in phases, updating schemas before the controllers that serve them. A provider
 that supports handoff starts its new controller before the old one stops. If a
-new controller never becomes ready before activation adds a field to an
-existing schema, the package manager restores the old controller and holds back
-the change that introduced it, while other changes proceed. Once it has added
-one, the old controller would drop that field from objects it updates. The
-package manager then finishes the change, leaves the new controller running,
-and marks the LockRevision `Degraded`. It holds back no change. Most provider
-upgrades add fields, and most failed provider upgrades end this way.
+change adds no field to an existing schema and a new controller never becomes
+ready, the package manager restores the old controller and holds back the
+change that introduced it, while other changes proceed. If it adds one, the old
+controller would drop that field from objects it updates. The package manager
+then finishes the change, leaves the new controller running, and marks the
+LockRevision `Degraded`. It holds back no change. Most provider upgrades add
+fields, and most failed provider upgrades end this way.
 
 Users keep installing Providers, Configurations, and Functions the way they do
 today, and package metadata doesn't change. The package manager gains one type,
@@ -248,16 +248,16 @@ it. A change that replaces one package with another lists the other under
 LockRevision is in its lifecycle. [When Activation
 Fails](#when-activation-fails) lists the reasons.
 
-A LockRevision lists at most 16 schema changes for each change, and at most 256
-in all, breaking changes first, and each change counts the rest in
-`omittedSchemaChanges`. So schema changes add at most about 360 KB to a
-LockRevision, however large the upgrade. The rest grows with the control plane
-it records, not the change: an upgrade of 330 providers that define 5,000 APIs,
-as all of the AWS, Azure, and GCP Upjet families do, makes a LockRevision of
-about 560 KB, within the API server's 1.5 MiB limit. A LockRevision records at
-most 1,024 packages, and each package at most 4,096 APIs and 256 dependencies.
-A control plane too big to record can't create its LockRevision, and the Lock
-reports that it can't.
+A LockRevision lists at most 16 schema changes for each change, and at
+most 256 in all, breaking changes first, and each change counts the rest
+in `omittedSchemaChanges`. So schema changes add at most about 360 KB to
+a LockRevision, however large the upgrade. The rest grows with the control
+plane it records, not the change: an upgrade of 330 providers that define
+5,000 APIs, as all of the AWS, Azure, and GCP Upjet families do, makes
+a LockRevision of about 560 KB, within the API server's 1.5 MiB limit. A
+LockRevision records at most 1,024 packages and 1,024 changes, and each
+package at most 4,096 APIs and 256 dependencies. A control plane too big to
+record can't create its LockRevision, and the Lock reports that it can't.
 
 The package manager writes the spec when it creates a LockRevision, and only
 `spec.desiredState` changes afterwards. Each LockRevision is named for its
@@ -300,9 +300,9 @@ flowchart TD
   RF --> DG[Commit as Degraded]
 ```
 
-Activation can abort only until it adds a field to an existing schema or
-promotes schemas, and some LockRevisions can't abort at all. [When Activation
-Fails](#when-activation-fails) says which.
+Activation can abort only if it adds no field to an existing schema, and
+only until it promotes schemas. Some LockRevisions can't abort at all. [When
+Activation Fails](#when-activation-fails) says which.
 
 ### Package Identity
 
@@ -522,16 +522,16 @@ never needs the LockRevision that was active before.
 
 Each runtime Deployment runs the digest the LockRevision pins, at the location
 an ImageConfig rewrites it to, so a pod that restarts after a tag moves runs
-the same package. The revision and runtime controllers read that digest
-from the LockRevisions that lock a revision, whose packages can't change,
-so updating a locked revision can't change what it runs. Crossplane doesn't
-start a runtime for a revision no LockRevision locks, unless its package
-reference pins a digest. It leaves any runtime such a revision already has as
-it is. A revision activation hasn't activated yet has `spec.desiredState:
-Inactive`.
-Unless its runtime configuration sets a strategy, a provider's Deployment is
-recreated when it rolls out, for example when adoption pins its digest: every
-old pod stops before a new one starts.
+the same package. A DeploymentRuntimeConfig that sets the runtime's image
+overrides this, and its image runs as written. The revision and runtime
+controllers read that digest from the LockRevisions that lock a revision,
+whose packages can't change, so updating a locked revision can't change what
+it runs. Crossplane doesn't start a runtime for a revision no LockRevision
+locks, unless its package reference pins a digest. It leaves any runtime such
+a revision already has as it is. A revision activation hasn't activated yet
+has `spec.desiredState: Inactive`. Unless its runtime configuration sets a
+strategy, a provider's Deployment is recreated when it rolls out, for example
+when adoption pins its digest: every old pod stops before a new one starts.
 
 A provider's Service and TLS Secrets belong to the Provider rather than a
 revision, and the controller points the Services the Provider controls at the
@@ -615,11 +615,11 @@ LockRevision that fails during Expand or Hand off without adding a field to a
 CRD, MRD, or XRD that already existed. Upjet providers add fields to existing
 APIs in most releases, and a failed upgrade of one usually rolls forward.
 
-A LockRevision that aborts stops each new runtime it started, and waits for it
-to stop. It then starts each old runtime again, points its Services at it, and
-gives the old revision back control of its schemas, which it leaves where they
-are. It doesn't touch runtimes still waiting their turn to hand over. The
-LockRevision is then `Failed`.
+A LockRevision that aborts stops each new runtime it started, and waits for
+it to stop. It then starts each old runtime again, points its Services at
+it, and gives the old revision back control of its schemas. It leaves every
+schema where it is, including APIs Expand created. It doesn't touch runtimes
+still waiting their turn to hand over. The LockRevision is then `Failed`.
 
 The package manager holds back the changes that introduced the packages a
 `Failed` LockRevision names, and plans the rest again. Those are changes to
@@ -719,9 +719,11 @@ approval unless the root's `approve-breaking-changes` annotation names the
 version it returns to. Activation keeps the newer fields and versions
 until the rollback commits, then contracts them, migrating stored objects to
 the older storage version first. An older provider drops fields it doesn't know
-from the managed resources it updates. If the plan isn't valid, for example
-because the older package needs another Crossplane version, the package
-manager plans the changed roots as it would without the earlier LockRevision.
+from the managed resources it updates. If the package manager can't validate
+the plan, for example because the older package needs another Crossplane
+version or the registry can't serve it, it plans the changed roots as it
+would without the earlier LockRevision, which keeps dependencies at their
+newer versions.
 Deleting a root isn't a rollback.
 
 ### Other Package Features
@@ -740,16 +742,17 @@ back. Its `Synced` condition says it's paused. The revision and runtime
 controllers leave a paused revision alone.
 
 Deleting a root removes it from the next LockRevision. A finalizer delays
-deleting a provider or configuration until the APIs it defines are empty, which
-keeps a provider running until it has deleted the external resources its
-managed resources represent. Kubernetes then garbage collects its revisions and
-objects as it does today. Dependencies remain installed after the roots that
-needed them go away, until a user deletes them. A user who deletes a
+deleting a provider or configuration until the APIs it defines are empty,
+which keeps a provider running until it has deleted the external resources its
+managed resources represent. Kubernetes then garbage collects its revisions
+and objects as it does today. Dependencies remain installed after the roots
+that needed them go away, until a user deletes them. A user who deletes a
 dependency another package still needs gets it back, as today: the package
 manager creates it again as the active LockRevision locks it, and the active
-one installs it and starts its runtime once no other LockRevision activates.
-A package that depended on a root someone deleted keeps its record, and the
-package manager installs the dependency again only once that package changes.
+one installs it and starts its runtime once no other LockRevision activates,
+contracts, or is next. A package that depended on a root someone deleted
+keeps its record, and the package manager installs the dependency again only
+once that package changes.
 
 A provider's ServiceAccount may use the APIs its own revision defines and
 those of the providers it depends on directly, and may read the APIs of the
@@ -758,27 +761,29 @@ may use all of the family provider's APIs, including its ProviderConfigs. It
 may read the other members' resources to resolve references to them. The RBAC
 manager reads which provider satisfies each dependency from the active and
 activating LockRevisions, rather than granting every member of a provider
-family the APIs of every other to write. It also reads from them which
-APIs each revision defines, rather than only which CRDs it owns, because
-activation makes a new revision the controller of the schemas it changes
-before the old runtime hands over. A revision a LockRevision hands over
-from may use the APIs of the revision it hands over to, whether or not a
-LockRevision locks it. A provider that skips dependency resolution depends
-on the locked provider from each repository it declares a dependency on.
+family the APIs of every other to write. It also reads from them which APIs
+each revision defines, rather than only which CRDs it owns, because activation
+makes a new revision the controller of the schemas it changes before the
+old runtime hands over. A revision a LockRevision hands over from may use
+the APIs of the revision it hands over to, whether or not a LockRevision
+locks it, and whatever its org, for as long as that LockRevision is active
+or activating. A provider that skips dependency resolution depends on the
+locked provider from each repository it declares a dependency on.
 
 Any package can declare a dependency on any provider. As it does for a provider
 family today, the RBAC manager only grants a provider access to the APIs of
-providers from the same registry and org, so a package can't gain access to
-another org's APIs by depending on them. A provider that depends on a provider
-from another org, for example one that satisfies the dependency by API, can't
-use its APIs. Neither can one whose dependency planning satisfies with a
-provider from another registry, though planning matches a dependency's
+providers from the same registry and org, so a package can't gain access
+to another org's APIs by depending on them. A provider that depends on a
+provider from another org, for example one that satisfies the dependency by
+API, can't use its APIs. Neither can one whose dependency planning satisfies
+with a provider from another registry, though planning matches a dependency's
 repository whatever its registry. The RBAC manager says so with a warning event
 on the provider's revision. A revision no active or activating LockRevision
 locks, for example while the package manager adopts the revisions it finds,
-gets its family's APIs as it would without LockRevisions. So does a revision
-with a provider dependency that resolves to no provider those LockRevisions
-lock, for example because adoption couldn't fetch its family provider.
+gets its family's APIs as it would without LockRevisions. A revision with a
+provider dependency that resolves to no provider those LockRevisions lock,
+for example because adoption couldn't fetch its family provider, gets its
+family's APIs on top of what its LockRevision grants.
 
 ### API Changes
 
@@ -890,12 +895,13 @@ matches the name the package manager would derive for it, and another active
 package depends on it. Users can remove the label from any package it gets
 wrong. Where the cluster already has two copies of a provider, adoption locks
 the copy that controls the CRDs, and the other copy reports a conflict.
-Adoption links each dependency to the locked package that satisfies it, as
-planning would: the package from the dependency's repository, or, if there's
-none and the dependency isn't a function, one that defines every API the
-dependency does. It leaves a dependency unresolved if nothing locked satisfies
-it, or if it can't fetch the dependency to learn its APIs, and planning
-resolves it once the package that declares it changes.
+Adoption links each dependency to the locked package that satisfies it,
+as planning would: the package from the dependency's repository, if its
+version meets the constraint, or, if there's none and the dependency isn't
+a function, one that defines every API the dependency does. It leaves a
+dependency unresolved if nothing locked satisfies it, or if it can't fetch
+the dependency to learn its APIs, and planning resolves it once the package
+that declares it changes.
 
 Activating the LockRevision adoption creates applies no schemas or other
 objects, so a tag that moved can't change them. Until a root changes, the
