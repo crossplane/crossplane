@@ -443,6 +443,13 @@ func (p *planner) validate(ctx context.Context, base, candidate []v1alpha1.Locke
 		replaces[replacement] = old
 	}
 
+	defined := map[string]bool{}
+	for _, l := range candidate {
+		for _, api := range l.APIs {
+			defined[api] = true
+		}
+	}
+
 	out := map[Key][]v1alpha1.SchemaChange{}
 	for _, l := range candidate {
 		k := KeyOf(l)
@@ -466,11 +473,25 @@ func (p *planner) validate(ctx context.Context, base, candidate []v1alpha1.Locke
 		if m.err != nil {
 			return nil, m.err
 		}
-		if len(m.v) > 0 {
-			out[k] = m.v
+		if sc := slices.Concat(m.v, removed(b.APIs, defined)); len(sc) > 0 {
+			out[k] = sc
 		}
 	}
 	return out, nil
+}
+
+// removed returns an APIRemoved schema change for each of the supplied APIs a
+// package defined that no package defines any more. The validator compares
+// only the schemas a package installs, so it can't see one the package
+// stopped installing. An API that moves to another package isn't removed.
+func removed(apis []string, defined map[string]bool) []v1alpha1.SchemaChange {
+	var out []v1alpha1.SchemaChange
+	for _, api := range slices.Sorted(slices.Values(apis)) {
+		if !defined[api] {
+			out = append(out, v1alpha1.SchemaChange{Type: v1alpha1.SchemaAPIRemoved, API: api})
+		}
+	}
+	return out
 }
 
 // validateOne validates a change to one package.

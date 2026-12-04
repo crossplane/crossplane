@@ -192,10 +192,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 // InUse returns an API the supplied package defines that holds objects, or an
 // empty string if none do. A package defines an API if one of its revisions
-// controls the API's CRD, or controls the MRD or XRD that generates it. It
-// reads the objects of each API through the supplied reader, and everything
-// else through the supplied client. It checks the APIs in name order, and
-// stops at the first one that holds objects.
+// controls the API's CRD, or controls the MRD or XRD that generates it, or if
+// the package owns that CRD, MRD, or XRD. It reads the objects of each API
+// through the supplied reader, and everything else through the supplied
+// client. It checks the APIs in name order, and stops at the first one that
+// holds objects.
 func InUse(ctx context.Context, c client.Reader, objects client.Reader, p v1.Package, revs v1.PackageRevisionList) (string, error) {
 	if err := c.List(ctx, revs, client.MatchingLabels{v1.LabelParentPackage: p.GetName()}); err != nil {
 		return "", errors.Wrap(err, "cannot list package revisions")
@@ -216,6 +217,18 @@ func InUse(ctx context.Context, c client.Reader, objects client.Reader, p v1.Pac
 		}
 	}
 
+	// Deleting the package deletes the schemas only it and its revisions
+	// own, whichever revision controls them. That includes one no revision
+	// installs, which activation keeps while it stores objects after the
+	// package stops installing it.
+	owned, err := Owned(ctx, c, p, uids)
+	if err != nil {
+		return "", err
+	}
+	for name := range owned {
+		names[name] = true
+	}
+
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		crd := &extv1.CustomResourceDefinition{}
 		if err := c.Get(ctx, types.NamespacedName{Name: name}, crd); err != nil {
@@ -228,7 +241,7 @@ func InUse(ctx context.Context, c client.Reader, objects client.Reader, p v1.Pac
 		if err != nil {
 			return "", err
 		}
-		if !defines {
+		if !defines && !owned[name] {
 			continue
 		}
 		empty, err := Empty(ctx, objects, crd)
@@ -263,6 +276,56 @@ func CRDs(ctx context.Context, c client.Reader, rev v1.PackageRevision) ([]strin
 			if xrd.OffersClaim() {
 				out = append(out, xrd.Spec.ClaimNames.Plural+"."+xrd.Spec.Group)
 			}
+		}
+	}
+	return out, nil
+}
+
+// Owned returns the names of the CRDs that the CRDs, MRDs, and XRDs a package
+// owns generate, if nothing but the package and the supplied revisions own
+// them. Garbage collection deletes those once the package is gone. A CRD or MRD
+// generates a CRD with its own name. An XRD generates one with its own name,
+// and one for its claims if it offers them.
+func Owned(ctx context.Context, c client.Reader, p v1.Package, revs map[types.UID]bool) (map[string]bool, error) {
+	out := map[string]bool{}
+	isOwned := func(o metav1.Object) bool {
+		refs := o.GetOwnerReferences()
+		return slices.ContainsFunc(refs, func(ref metav1.OwnerReference) bool { return ref.UID == p.GetUID() }) &&
+			!slices.ContainsFunc(refs, func(ref metav1.OwnerReference) bool { return ref.UID != p.GetUID() && !revs[ref.UID] })
+	}
+
+	// We only read names and owners, so we needn't copy every schema out
+	// of the cache.
+	crds := &extv1.CustomResourceDefinitionList{}
+	if err := c.List(ctx, crds, client.UnsafeDisableDeepCopy); err != nil {
+		return nil, errors.Wrap(err, "cannot list CustomResourceDefinitions")
+	}
+	for i := range crds.Items {
+		if isOwned(&crds.Items[i]) {
+			out[crds.Items[i].GetName()] = true
+		}
+	}
+	mrds := &extv1alpha1.ManagedResourceDefinitionList{}
+	if err := c.List(ctx, mrds, client.UnsafeDisableDeepCopy); err != nil {
+		return nil, errors.Wrap(err, "cannot list ManagedResourceDefinitions")
+	}
+	for i := range mrds.Items {
+		if isOwned(&mrds.Items[i]) {
+			out[mrds.Items[i].GetName()] = true
+		}
+	}
+	xrds := &xpv1.CompositeResourceDefinitionList{}
+	if err := c.List(ctx, xrds, client.UnsafeDisableDeepCopy); err != nil {
+		return nil, errors.Wrap(err, "cannot list CompositeResourceDefinitions")
+	}
+	for i := range xrds.Items {
+		xrd := &xrds.Items[i]
+		if !isOwned(xrd) {
+			continue
+		}
+		out[xrd.GetName()] = true
+		if xrd.OffersClaim() {
+			out[xrd.Spec.ClaimNames.Plural+"."+xrd.Spec.Group] = true
 		}
 	}
 	return out, nil

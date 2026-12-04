@@ -1118,6 +1118,53 @@ func TestPlan(t *testing.T) {
 				},
 			}},
 		},
+		"DroppedAPINeedsApproval": {
+			reason: "An upgrade that stops defining an API removes it, which is a breaking schema change that needs approval.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: []string{"nopresources.nop.crossplane.io", "oldresources.nop.crossplane.io"}},
+				},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: []string{"nopresources.nop.crossplane.io", "oldresources.nop.crossplane.io"}},
+				},
+				Approval: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				ApprovalChanges: []v1alpha1.PackageChange{
+					{
+						Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaBreaking, NeedsApproval: v1alpha1.ApprovalBreakingSchemaChange,
+						SchemaChanges: []v1alpha1.SchemaChange{{Type: v1alpha1.SchemaAPIRemoved, API: "oldresources.nop.crossplane.io"}},
+					},
+				},
+			}},
+		},
+		"APIMovedToAnotherPackage": {
+			reason: "An API a changed provider stops defining isn't removed if a provider it plans with now defines it.",
+			args: args{in: Input{
+				Packages: []Package{
+					{Kind: KindProvider, Name: "provider-half-family", Ref: halfFamily + ":v1.0.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+					{Kind: KindProvider, Name: "provider-nop", Ref: nop + ":v0.4.0", InstalledBy: v1alpha1.InstalledByUser, Settings: runtimeDefaults},
+				},
+				Installed: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.3.1", Digest: dNop031, Revision: rNop031, Settings: runtimeDefaults, APIs: append(slices.Clone(nopAPIs), familyAPIs[:2]...)},
+				},
+			}},
+			want: want{plan: Plan{
+				Packages: []v1alpha1.LockedPackage{
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-half-family", InstalledBy: v1alpha1.InstalledByUser, Source: halfFamily, Version: "v1.0.0", Digest: dHalfFamily, Revision: rHalfFamily, Settings: runtimeDefaults, APIs: familyAPIs[:2]},
+					{APIVersion: APIVersion, Kind: KindProvider, Name: "provider-nop", InstalledBy: v1alpha1.InstalledByUser, Source: nop, Version: "v0.4.0", Digest: dNop040, Revision: rNop040, Settings: runtimeDefaults, APIs: nopAPIs},
+				},
+				Changes: []v1alpha1.PackageChange{
+					{Kind: KindProvider, Name: "provider-half-family", To: halfFamily + ":v1.0.0", Schema: v1alpha1.SchemaUnchanged},
+					{Kind: KindProvider, Name: "provider-nop", From: nop + ":v0.3.1", To: nop + ":v0.4.0", Schema: v1alpha1.SchemaUnchanged},
+				},
+			}},
+		},
 		"BreakingSchemaChangeApprovedInAdvance": {
 			reason: "Annotating a root to approve breaking changes for the version it moves to lets the change proceed without a second LockRevision.",
 			args: args{in: Input{

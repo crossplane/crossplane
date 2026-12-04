@@ -192,6 +192,42 @@ func TestActivation(t *testing.T) {
 				handingOver: 1,
 			},
 		},
+		"UpgradeRemovesDroppedAPI": {
+			reason: "An upgrade whose new package no longer installs an API contracts once it commits, deleting the API because it stores no objects.",
+			args: args{
+				objects: func() []client.Object {
+					a1, a2 := providerA1, providerA2
+					a1.APIs = []string{"gadgets.example.org", "widgets.example.org"}
+					a2.APIs = []string{"widgets.example.org"}
+					return []client.Object{
+						committed("lock-1", 1, a1),
+						lockRevision("lock-2", 2, withPackages(a2), withBase("lock-1"), withChanges(v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-a", Schema: v1alpha1.SchemaBreaking})),
+						pkgObject(providerA1),
+						withRefs(revision(providerA1, v1.PackageRevisionActive, healthy(t0.Add(-time.Hour))), widgetsV1()),
+						revision(providerA2, v1.PackageRevisionInactive),
+						service("provider-a", providerA1.Revision),
+						crdObject(owned(widgetsV1(), providerA1, providerA1)),
+						crdObject(owned(crd("gadgets.example.org", version("v1", true, "a")), providerA1, providerA1)),
+					}
+				}(),
+				packages: map[string]*content.Package{ref(providerA2): pkg(widgetsV1())},
+				until:    2 * time.Minute,
+			},
+			want: want{
+				world: world{
+					LockRevisions: map[string]summary{
+						"lock-1": {Active: "Superseded", Phase: v1alpha1.PhaseDone},
+						"lock-2": {Active: "Committed", Phase: v1alpha1.PhaseDone, OnFailure: v1alpha1.FailureActionRollForward, Finalizer: true},
+					},
+					DesiredStates: map[string]v1.PackageRevisionDesiredState{"provider-a-1": v1.PackageRevisionInactive, "provider-a-2": v1.PackageRevisionActive},
+					Selectors:     map[string]string{"provider-a": "provider-a-2"},
+					Controllers:   map[string]string{"CustomResourceDefinition/widgets.example.org": "provider-a-2"},
+					Fields:        map[string][]string{"widgets.example.org": {"a"}},
+					Versions:      map[string][]string{"widgets.example.org": {"v1"}},
+				},
+				handingOver: 1,
+			},
+		},
 		"ReinstallsDeletedPackage": {
 			reason: "While nothing activates, the active LockRevision installs again a package it locks that runs nothing, as when someone deletes a package another needs and the package manager creates it again. It leaves a package that runs another revision, which the next LockRevision that changes it hands over from.",
 			args: args{

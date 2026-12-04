@@ -351,12 +351,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, nil
 		}
 
-		// The LockRevision committed, and its new schemas drop fields or
-		// versions. We contract them: migrate stored objects to the
-		// storage version, then remove what the new schemas don't
-		// define. The next LockRevision waits for us, so we give up
-		// once we make no progress for the deadline. Contracting only
-		// removes what the new schemas no longer use.
+		// The LockRevision committed, and its new schemas drop fields,
+		// versions, or whole APIs. We contract them: migrate stored
+		// objects to the storage version, then remove what the new
+		// schemas don't define, and the APIs that store nothing. The
+		// next LockRevision waits for us, so we give up once we make no
+		// progress for the deadline. Contracting only removes what the
+		// new schemas no longer use.
 		now := r.now()
 		expired := now.After(ProgressTime(lr).Add(r.options.Deadline))
 		m := lr.Status.Migration
@@ -367,7 +368,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			var pkgs map[plan.Key]*content.Package
 			if pkgs, err = FetchPackages(ctx, r.fetch, cs); err == nil {
 				more := func() bool { return r.now().Before(now.Add(migrateFor)) }
-				m, waiting, err = Contract(ctx, r.client, r.apply, cs, pkgs, m, more)
+				m, waiting, err = Contract(ctx, r.client, r.apply, cs, pkgs, RemovedAPIs(l.Items, lr), m, more)
 			}
 		}
 
@@ -681,7 +682,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 				if err = fetch(); err != nil {
 					break
 				}
-				if contracts, err = Contracts(ctx, r.client, cs, pkgs); err != nil {
+				if contracts, err = Contracts(ctx, r.client, cs, pkgs, RemovedAPIs(l.Items, lr)); err != nil {
 					err = errors.Wrap(err, "cannot tell whether schemas need contracting")
 					break
 				}

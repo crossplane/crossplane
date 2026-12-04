@@ -129,11 +129,27 @@ var scheme = func() *runtime.Scheme {
 	return s
 }()
 
+// NewMockListOwnedFn returns a MockListFn that lists the supplied
+// ProviderRevision and CRDs.
+func NewMockListOwnedFn(rev v1.ProviderRevision, crds ...extv1.CustomResourceDefinition) test.MockListFn {
+	return func(_ context.Context, l client.ObjectList, _ ...client.ListOption) error {
+		switch l := l.(type) {
+		case *v1.ProviderRevisionList:
+			l.Items = []v1.ProviderRevision{rev}
+		case *extv1.CustomResourceDefinitionList:
+			l.Items = crds
+		}
+		return nil
+	}
+}
+
 // NewMockListRevisionsFn returns a MockListFn that lists the supplied
 // ProviderRevisions.
 func NewMockListRevisionsFn(revs ...v1.ProviderRevision) test.MockListFn {
 	return func(_ context.Context, l client.ObjectList, _ ...client.ListOption) error {
-		l.(*v1.ProviderRevisionList).Items = revs
+		if rl, ok := l.(*v1.ProviderRevisionList); ok {
+			rl.Items = revs
+		}
 		return nil
 	}
 }
@@ -265,6 +281,27 @@ func TestReconcile(t *testing.T) {
 						ObjectMeta: metav1.ObjectMeta{Name: "pkg-a", UID: "pkg-uid", DeletionTimestamp: &deleted, Finalizers: []string{Finalizer}},
 					}),
 					MockList: test.NewMockListFn(errBoom),
+				},
+			},
+			want: want{
+				err: cmpopts.AnyError,
+			},
+		},
+		"ListSchemasError": {
+			reason: "We should return an error if we can't list the schemas the package might own.",
+			params: params{
+				newPkg:  newProvider,
+				newRevs: newProviderRevisions,
+				client: &test.MockClient{
+					MockGet: NewMockGetObjectsFn(&v1.Provider{
+						ObjectMeta: metav1.ObjectMeta{Name: "pkg-a", UID: "pkg-uid", DeletionTimestamp: &deleted, Finalizers: []string{Finalizer}},
+					}),
+					MockList: func(_ context.Context, l client.ObjectList, _ ...client.ListOption) error {
+						if _, ok := l.(*v1.ProviderRevisionList); ok {
+							return nil
+						}
+						return errBoom
+					},
 				},
 			},
 			want: want{
@@ -412,7 +449,11 @@ func TestReconcile(t *testing.T) {
 						},
 					),
 					MockList: func(_ context.Context, l client.ObjectList, _ ...client.ListOption) error {
-						l.(*v1.ConfigurationRevisionList).Items = []v1.ConfigurationRevision{{
+						rl, ok := l.(*v1.ConfigurationRevisionList)
+						if !ok {
+							return nil
+						}
+						rl.Items = []v1.ConfigurationRevision{{
 							ObjectMeta: metav1.ObjectMeta{
 								Name:            "pkg-a-1",
 								UID:             "rev-uid",
@@ -495,7 +536,11 @@ func TestReconcile(t *testing.T) {
 						},
 					),
 					MockList: func(_ context.Context, l client.ObjectList, _ ...client.ListOption) error {
-						l.(*v1.ConfigurationRevisionList).Items = []v1.ConfigurationRevision{{
+						rl, ok := l.(*v1.ConfigurationRevisionList)
+						if !ok {
+							return nil
+						}
+						rl.Items = []v1.ConfigurationRevision{{
 							ObjectMeta: metav1.ObjectMeta{
 								Name:            "pkg-a-1",
 								UID:             "rev-uid",
@@ -702,6 +747,84 @@ func TestReconcile(t *testing.T) {
 				},
 				reader: &test.MockClient{
 					MockList: test.NewMockListFn(errBoom),
+				},
+			},
+			want: want{
+				updated: []client.Object{
+					&v1.Provider{
+						ObjectMeta: metav1.ObjectMeta{Name: "pkg-a", UID: "pkg-uid", DeletionTimestamp: &deleted, Finalizers: []string{}},
+					},
+				},
+			},
+		},
+		"OwnedCRDHoldsObjects": {
+			reason: "A deleted package should keep the finalizer while a CRD only it and its revisions own holds objects, even if no revision installs the CRD, because deleting the package deletes the CRD.",
+			params: params{
+				newPkg:  newProvider,
+				newRevs: newProviderRevisions,
+				client: &test.MockClient{
+					MockGet: NewMockGetObjectsFn(
+						&v1.Provider{
+							ObjectMeta: metav1.ObjectMeta{Name: "pkg-a", UID: "pkg-uid", DeletionTimestamp: &deleted, Finalizers: []string{Finalizer}},
+						},
+						&extv1.CustomResourceDefinition{
+							ObjectMeta: metav1.ObjectMeta{Name: "things.example.org", OwnerReferences: []metav1.OwnerReference{{UID: "rev-uid", Controller: new(true)}, {UID: "pkg-uid"}}},
+							Spec: extv1.CustomResourceDefinitionSpec{
+								Group:    "example.org",
+								Names:    extv1.CustomResourceDefinitionNames{ListKind: "ThingList"},
+								Versions: []extv1.CustomResourceDefinitionVersion{{Name: "v1", Served: true, Storage: true}},
+							},
+						},
+					),
+					MockList: NewMockListOwnedFn(
+						v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "pkg-a-2", UID: "rev-uid", OwnerReferences: []metav1.OwnerReference{{UID: "pkg-uid", Controller: new(true)}}}},
+						extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "things.example.org", OwnerReferences: []metav1.OwnerReference{{UID: "rev-uid", Controller: new(true)}, {UID: "pkg-uid"}}}},
+					),
+					MockUpdate: test.NewMockUpdateFn(nil),
+				},
+				reader: &test.MockClient{
+					MockList: NewMockListObjectsFn(&unstructured.Unstructured{Object: map[string]any{
+						"apiVersion": "example.org/v1",
+						"kind":       "Thing",
+						"metadata":   map[string]any{"name": "a-thing"},
+					}}),
+				},
+			},
+			want: want{
+				result: reconcile.Result{RequeueAfter: pollInterval},
+			},
+		},
+		"SharedOwnedCRDDoesNotBlock": {
+			reason: "A CRD the package owns but no revision installs shouldn't block deletion if something else owns it too, because deleting the package doesn't delete it.",
+			params: params{
+				newPkg:  newProvider,
+				newRevs: newProviderRevisions,
+				client: &test.MockClient{
+					MockGet: NewMockGetObjectsFn(
+						&v1.Provider{
+							ObjectMeta: metav1.ObjectMeta{Name: "pkg-a", UID: "pkg-uid", DeletionTimestamp: &deleted, Finalizers: []string{Finalizer}},
+						},
+						&extv1.CustomResourceDefinition{
+							ObjectMeta: metav1.ObjectMeta{Name: "things.example.org", OwnerReferences: []metav1.OwnerReference{{UID: "other-rev-uid", Controller: new(true)}, {UID: "pkg-uid"}}},
+							Spec: extv1.CustomResourceDefinitionSpec{
+								Group:    "example.org",
+								Names:    extv1.CustomResourceDefinitionNames{ListKind: "ThingList"},
+								Versions: []extv1.CustomResourceDefinitionVersion{{Name: "v1", Served: true, Storage: true}},
+							},
+						},
+					),
+					MockList: NewMockListOwnedFn(
+						v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "pkg-a-2", UID: "rev-uid", OwnerReferences: []metav1.OwnerReference{{UID: "pkg-uid", Controller: new(true)}}}},
+						extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "things.example.org", OwnerReferences: []metav1.OwnerReference{{UID: "other-rev-uid", Controller: new(true)}, {UID: "pkg-uid"}}}},
+					),
+					MockUpdate: test.NewMockUpdateFn(nil),
+				},
+				reader: &test.MockClient{
+					MockList: NewMockListObjectsFn(&unstructured.Unstructured{Object: map[string]any{
+						"apiVersion": "example.org/v1",
+						"kind":       "Thing",
+						"metadata":   map[string]any{"name": "a-thing"},
+					}}),
 				},
 			},
 			want: want{

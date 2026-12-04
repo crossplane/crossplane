@@ -65,7 +65,8 @@ type Schema struct {
 	// Change whose package installs the schema.
 	Change Change
 
-	// New schema, as the package installs it.
+	// New schema, as the package installs it, or nil if the package no
+	// longer installs it.
 	New *unstructured.Unstructured
 
 	// Live schema the API server serves, or nil if the API doesn't exist

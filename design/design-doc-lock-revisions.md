@@ -423,6 +423,7 @@ Planning treats these schema changes as breaking:
   unknown fields.
 * Changing a field's type, including turning an object into a map.
 * Removing a version.
+* Removing an API, unless another package in the plan now defines it.
 * Changing the storage version.
 
 Other changes, such as new fields or tightened validation, appear in the plan
@@ -504,7 +505,11 @@ Activation runs in phases, and each phase waits for the one before it:
    block the commit.
 6. **Contract.** The controller migrates stored objects to the storage version
    of their API, a page at a time, then removes the fields and versions the new
-   schema doesn't define. The next LockRevision waits until it finishes.
+   schema doesn't define. It deletes each CRD, MRD, and XRD a changed package
+   owns that defines only APIs the plan removed, if they store no objects. It
+   keeps one that stores objects, controlled by the package's new revision, so
+   deleting the package still waits until it's empty. The next LockRevision
+   waits until Contract finishes.
 
 Until the handoff, the old runtime runs against its own fields and validation,
 plus the new fields. It drops the new fields from objects it updates.
@@ -718,8 +723,8 @@ doesn't return to an earlier LockRevision if a changed root's pull policy is
 installed a package the package manager installed with settings a user has
 since edited. It validates the plan as it would any other, comparing each
 schema with the one installed now. The new LockRevision records schema changes
-and replacements. Rolling back an upgrade that added a field or a version
-removes it, which is a breaking change. The rollback needs approval unless
+and replacements. Rolling back an upgrade that added a field, a version, or an
+API removes it, which is a breaking change. The rollback needs approval unless
 it returns one root, whose `approve-breaking-changes` annotation names the
 version it returns to. Activation keeps the newer fields and versions until
 the rollback commits, then contracts them, migrating stored objects to the
@@ -947,7 +952,8 @@ The package manager this design describes doesn't yet handle these:
   memory. A restarted Crossplane retries held back changes at once, and
   resolves followed tags again.
 * A `Degraded` LockRevision keeps the fields, versions, and objects its changes
-  removed. A package that never changes again keeps them.
+  removed. A package that never changes again keeps them. It keeps the APIs
+  its changes removed even if the package changes again.
 * A healthy runtime keeps reporting healthy through errors reconciling it,
   with only a warning event. If someone deletes its Deployment and the
   controller can't create it again, it and its package report healthy with
@@ -960,9 +966,6 @@ The package manager this design describes doesn't yet handle these:
 * A package the package manager creates for a LockRevision that never
   activates, such as one awaiting approval that a newer plan replaces, stays
   until a dependency takes it over or a user deletes it.
-* Planning doesn't notice an upgrade that drops a whole API. It records no
-  schema change and needs no approval, and the API stays installed with
-  nothing serving it.
 * Nothing checks the size limits before planning creates a LockRevision. One
   package over a per-package limit stops every LockRevision being created,
   and only the Lock says why.

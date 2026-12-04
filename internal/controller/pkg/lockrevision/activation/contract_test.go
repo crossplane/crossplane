@@ -51,7 +51,7 @@ func widgetPages(updated *[]string, listErr, updateErr error) interceptor.Funcs 
 	return interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			l, ok := list.(*unstructured.UnstructuredList)
-			if !ok {
+			if !ok || l.GetKind() != "WidgetList" {
 				return c.List(ctx, list, opts...)
 			}
 			if listErr != nil {
@@ -195,6 +195,25 @@ func TestMigrate(t *testing.T) {
 	}
 }
 
+// storesGadgets serves the supplied number of gadgets.
+func storesGadgets(n int) interceptor.Funcs {
+	return interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			l, ok := list.(*unstructured.UnstructuredList)
+			if !ok || l.GetKind() != "GadgetList" {
+				return c.List(ctx, list, opts...)
+			}
+			for range n {
+				u := unstructured.Unstructured{}
+				u.SetAPIVersion("example.org/v1")
+				u.SetKind("Gadget")
+				l.Items = append(l.Items, u)
+			}
+			return nil
+		},
+	}
+}
+
 func TestContract(t *testing.T) {
 	// all migrates every page, and one migrates a page at a time.
 	all := func() bool { return true }
@@ -211,6 +230,14 @@ func TestContract(t *testing.T) {
 			Revision: revision(providerA2, "Active"),
 		}}
 	}
+	// The gadgets API, controlled by the supplied revision and owned by the
+	// supplied package.
+	gadgets := func(rev, pkg v1alpha1.LockedPackage) client.Object {
+		u := crd("gadgets.example.org", version("v1", true, "a"))
+		_ = unstructured.SetNestedField(u.Object, "GadgetList", "spec", "names", "listKind")
+		return crdObject(owned(u, rev, pkg))
+	}
+	removedGadgets := map[string]bool{"gadgets.example.org": true}
 
 	type args struct {
 		objects  []client.Object
@@ -218,6 +245,8 @@ func TestContract(t *testing.T) {
 		m        *v1alpha1.Migration
 		more     func() bool
 		notReady map[string]string
+		removed  map[string]bool
+		gadgets  int
 	}
 	type want struct {
 		m        *v1alpha1.Migration
@@ -225,6 +254,7 @@ func TestContract(t *testing.T) {
 		err      error
 		versions []string
 		fields   []string
+		gadgets  string
 	}
 
 	cases := map[string]struct {
@@ -274,6 +304,46 @@ func TestContract(t *testing.T) {
 			},
 			want: want{versions: []string{"v2"}, fields: []string{"a"}},
 		},
+		"RemovesDroppedAPI": {
+			reason: "Contracting deletes an API the package no longer installs if it stores no objects.",
+			args: args{
+				objects:  []client.Object{crdObject(owned(widgetsV2(), providerA2, providerA2), "v2"), gadgets(providerA1, providerA1)},
+				packages: map[plan.Key]*content.Package{plan.KeyOf(providerA2): pkg(widgetsV2())},
+				more:     all,
+				removed:  removedGadgets,
+			},
+			want: want{versions: []string{"v2"}, fields: []string{"a"}},
+		},
+		"KeepsDroppedAPIThatStoresObjects": {
+			reason: "Contracting keeps an API the package no longer installs while it stores objects, and gives the new revision control of it so deleting the package waits for it.",
+			args: args{
+				objects:  []client.Object{crdObject(owned(widgetsV2(), providerA2, providerA2), "v2"), gadgets(providerA1, providerA1)},
+				packages: map[plan.Key]*content.Package{plan.KeyOf(providerA2): pkg(widgetsV2())},
+				more:     all,
+				removed:  removedGadgets,
+				gadgets:  1,
+			},
+			want: want{versions: []string{"v2"}, fields: []string{"a"}, gadgets: providerA2.Revision},
+		},
+		"KeepsAnotherPackagesAPI": {
+			reason: "Contracting leaves an API another package owns.",
+			args: args{
+				objects:  []client.Object{crdObject(owned(widgetsV2(), providerA2, providerA2), "v2"), gadgets(providerB1, providerB1)},
+				packages: map[plan.Key]*content.Package{plan.KeyOf(providerA2): pkg(widgetsV2())},
+				more:     all,
+				removed:  removedGadgets,
+			},
+			want: want{versions: []string{"v2"}, fields: []string{"a"}, gadgets: providerB1.Revision},
+		},
+		"KeepsAPIPlanningDidntRemove": {
+			reason: "Contracting leaves an API the package owns but doesn't install if planning didn't record removing it, for example a CRD the previous package manager installed that an MRD of the same name now defines.",
+			args: args{
+				objects:  []client.Object{crdObject(owned(widgetsV2(), providerA2, providerA2), "v2"), gadgets(providerA1, providerA1)},
+				packages: map[plan.Key]*content.Package{plan.KeyOf(providerA2): pkg(widgetsV2())},
+				more:     all,
+			},
+			want: want{versions: []string{"v2"}, fields: []string{"a"}, gadgets: providerA1.Revision},
+		},
 		"WaitsForSchema": {
 			reason: "Contracting says what the API server doesn't serve yet.",
 			args: args{
@@ -290,12 +360,12 @@ func TestContract(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var updated []string
 			server := newServer(tc.args.objects...)
-			c := interceptor.NewClient(server, widgetPages(&updated, nil, nil))
+			c := interceptor.NewClient(interceptor.NewClient(server, widgetPages(&updated, nil, nil)), storesGadgets(tc.args.gadgets))
 			a := newFakeApplier(server)
 			a.ready = map[string]string{}
 			maps.Copy(a.ready, tc.args.notReady)
 
-			m, waiting, err := Contract(context.Background(), c, a, changes(), tc.args.packages, tc.args.m, tc.args.more)
+			m, waiting, err := Contract(context.Background(), c, a, changes(), tc.args.packages, tc.args.removed, tc.args.m, tc.args.more)
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nContract(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
@@ -311,6 +381,77 @@ func TestContract(t *testing.T) {
 			}
 			if diff := cmp.Diff(tc.want.fields, w.Fields["widgets.example.org"]); diff != "" {
 				t.Errorf("\n%s\nContract(...): -want fields, +got fields:\n%s", tc.reason, diff)
+			}
+			// We say who controls the gadgets API, if it exists.
+			gadgets := ""
+			if _, ok := w.Versions["gadgets.example.org"]; ok {
+				gadgets = "uncontrolled"
+				if ctrl, ok := w.Controllers["CustomResourceDefinition/gadgets.example.org"]; ok {
+					gadgets = ctrl
+				}
+			}
+			if diff := cmp.Diff(tc.want.gadgets, gadgets); diff != "" {
+				t.Errorf("\n%s\nContract(...): -want gadgets controller, +got gadgets controller:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestRemovedAPIs(t *testing.T) {
+	withAPIs := func(l v1alpha1.LockedPackage, apis ...string) v1alpha1.LockedPackage {
+		l.APIs = apis
+		return l
+	}
+	changesA := withChanges(v1alpha1.PackageChange{Kind: plan.KindProvider, Name: "provider-a"})
+
+	type args struct {
+		all []v1alpha1.LockRevision
+		lr  *v1alpha1.LockRevision
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   map[string]bool
+	}{
+		"Removed": {
+			reason: "An API a changed package defined in the base LockRevision that no package defines now is removed.",
+			args: args{
+				all: []v1alpha1.LockRevision{*committed("lock-1", 1, withAPIs(providerA1, "gadgets.example.org", "widgets.example.org"))},
+				lr:  lockRevision("lock-2", 2, withBase("lock-1"), withPackages(withAPIs(providerA2, "widgets.example.org")), changesA),
+			},
+			want: map[string]bool{"gadgets.example.org": true},
+		},
+		"MovedToAnotherPackage": {
+			reason: "An API another package now defines isn't removed.",
+			args: args{
+				all: []v1alpha1.LockRevision{*committed("lock-1", 1, withAPIs(providerA1, "gadgets.example.org"))},
+				lr:  lockRevision("lock-2", 2, withBase("lock-1"), withPackages(withAPIs(providerA2), withAPIs(providerB1, "gadgets.example.org")), changesA),
+			},
+			want: map[string]bool{},
+		},
+		"UnchangedPackage": {
+			reason: "An unchanged package removes nothing.",
+			args: args{
+				all: []v1alpha1.LockRevision{*committed("lock-1", 1, withAPIs(providerA1, "gadgets.example.org"))},
+				lr:  lockRevision("lock-2", 2, withBase("lock-1"), withPackages(withAPIs(providerA1))),
+			},
+			want: map[string]bool{},
+		},
+		"BaseGone": {
+			reason: "Without its base LockRevision we can't tell what a LockRevision removes, so it removes nothing.",
+			args: args{
+				lr: lockRevision("lock-2", 2, withBase("lock-1"), withPackages(withAPIs(providerA2)), changesA),
+			},
+			want: map[string]bool{},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := RemovedAPIs(tc.args.all, tc.args.lr)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("\n%s\nRemovedAPIs(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}
