@@ -199,6 +199,65 @@ func TestFetchRevision(t *testing.T) {
 		Spec: v1.CompositionRevisionSpec{Revision: 1},
 	}
 
+	// A revision of our composition, selected manually.
+	revManual := &v1.CompositionRevision{
+		Name: comp.GetName() + "-m4nu1",
+		Labels: map[string]string{
+			v1.LabelCompositionName: comp.GetName(),
+		},
+		OwnerReferences: []metav1.OwnerReference{{
+			UID:        comp.GetUID(),
+			Controller: &ctrl,
+		}},
+	}
+
+	// A revision of a different composition.
+	revOther := &v1.CompositionRevision{
+		Name: "other-composition-0th3r",
+		Labels: map[string]string{
+			v1.LabelCompositionName: "other-composition",
+		},
+		OwnerReferences: []metav1.OwnerReference{{
+			UID:        types.UID("other-uid"),
+			Controller: &ctrl,
+		}},
+	}
+
+	// A revision of a different composition, labelled as if it belonged to
+	// ours. A Composition's labels are copied to its revisions.
+	revMislabeled := &v1.CompositionRevision{
+		Name: "mislabeled-composition-abc12",
+		Labels: map[string]string{
+			v1.LabelCompositionName: comp.GetName(),
+		},
+		OwnerReferences: []metav1.OwnerReference{{
+			UID:        types.UID("mislabeled-uid"),
+			Controller: &ctrl,
+		}},
+	}
+
+	// getManual returns a MockGetFn that returns our composition and the
+	// supplied revision.
+	getManual := func(rev *v1.CompositionRevision) test.MockGetFn {
+		return func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+			switch o := obj.(type) {
+			case *v1.Composition:
+				*o = *comp
+			case *v1.CompositionRevision:
+				*o = *rev
+			}
+			return nil
+		}
+	}
+
+	manualXR := func(rev *v1.CompositionRevision) *fake.Composite {
+		return &fake.Composite{
+			CompositionReferencer:         fake.CompositionReferencer{Ref: &corev1.ObjectReference{Name: comp.GetName()}},
+			CompositionRevisionReferencer: fake.CompositionRevisionReferencer{Ref: &corev1.LocalObjectReference{Name: rev.GetName()}},
+			Policy:                        &manual,
+		}
+	}
+
 	type args struct {
 		ctx context.Context
 		cr  resource.Composite
@@ -215,38 +274,96 @@ func TestFetchRevision(t *testing.T) {
 		args   args
 		want   want
 	}{
-		"GetCompositionRevisionError": {
-			reason: "We should wrap and return errors encountered getting the CompositionRevision.",
+		"UpdateManualNoCompositionRef": {
+			reason: "When we're using the manual update policy we should return an error if we have no Composition reference.",
 			client: &test.MockClient{
 				MockGet: test.NewMockGetFn(errBoom),
 			},
 			args: args{
 				cr: &fake.Composite{
-					CompositionRevisionReferencer: fake.CompositionRevisionReferencer{Ref: &corev1.LocalObjectReference{}},
+					CompositionRevisionReferencer: fake.CompositionRevisionReferencer{Ref: &corev1.LocalObjectReference{Name: revManual.GetName()}},
 					Policy:                        &manual,
 				},
 			},
 			want: want{
-				rev: &v1.CompositionRevision{},
+				err: errors.New(errNoCompositionRef),
+			},
+		},
+		"UpdateManualGetCompositionError": {
+			reason: "When we're using the manual update policy we should wrap and return errors encountered getting the Composition.",
+			client: &test.MockClient{
+				MockGet: test.NewMockGetFn(errBoom),
+			},
+			args: args{
+				cr: manualXR(revManual),
+			},
+			want: want{
+				err: errors.Wrap(errBoom, errGetComposition),
+			},
+		},
+		"GetCompositionRevisionError": {
+			reason: "We should wrap and return errors encountered getting the CompositionRevision.",
+			client: &test.MockClient{
+				MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+					if _, ok := obj.(*v1.CompositionRevision); ok {
+						return errBoom
+					}
+					return nil
+				},
+			},
+			args: args{
+				cr: manualXR(revManual),
+			},
+			want: want{
 				err: errors.Wrap(errBoom, errGetCompositionRevision),
 			},
 		},
 		"UpdateManual": {
-			reason: "When we're using the manual update policy and a revision reference is set we should return that revision as a composition.",
+			reason: "When we're using the manual update policy and a revision reference is set we should return that revision if our composition controls it.",
 			client: &test.MockClient{
-				MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
-					*obj.(*v1.CompositionRevision) = *rev3
-					return nil
-				}),
+				MockGet: getManual(revManual),
 			},
 			args: args{
-				cr: &fake.Composite{
-					CompositionRevisionReferencer: fake.CompositionRevisionReferencer{Ref: &corev1.LocalObjectReference{}},
-					Policy:                        &manual,
-				},
+				cr: manualXR(revManual),
 			},
 			want: want{
-				rev: rev3,
+				rev: revManual,
+			},
+		},
+		"UpdateManualRevisionOfOtherComposition": {
+			reason: "When we're using the manual update policy we should return an error if the referenced revision is controlled by a different composition.",
+			client: &test.MockClient{
+				MockGet: getManual(revOther),
+			},
+			args: args{
+				cr: manualXR(revOther),
+			},
+			want: want{
+				err: errors.Errorf(errFmtRevisionNotOfComposition, revOther.GetName(), comp.GetName()),
+			},
+		},
+		"UpdateManualRevisionLabeledWithComposition": {
+			reason: "When we're using the manual update policy we should return an error if the referenced revision is labelled with our composition's name but controlled by a different composition.",
+			client: &test.MockClient{
+				MockGet: getManual(revMislabeled),
+			},
+			args: args{
+				cr: manualXR(revMislabeled),
+			},
+			want: want{
+				err: errors.Errorf(errFmtRevisionNotOfComposition, revMislabeled.GetName(), comp.GetName()),
+			},
+		},
+		"UpdateManualRevisionWithoutController": {
+			reason: "When we're using the manual update policy we should return an error if the referenced revision has no controller.",
+			client: &test.MockClient{
+				MockGet: getManual(rev3),
+			},
+			args: args{
+				cr: manualXR(rev3),
+			},
+			want: want{
+				err: errors.Errorf(errFmtRevisionNotOfComposition, rev3.GetName(), comp.GetName()),
 			},
 		},
 		"GetCompositionError": {
