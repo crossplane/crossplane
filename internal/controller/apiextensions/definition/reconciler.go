@@ -563,7 +563,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// The composer and the reconciler's foreground deletion share a garbage
 	// collector, so they delete composed resources the same way.
 	deletion := r.options.Features.Enabled(features.EnableAlphaFunctionControlledDeletion)
-	gc := composite.NewDeletingComposedResourceGarbageCollector(r.engine.GetCached(), composite.WithDeletionPolicies(deletion))
+	gco := []composite.DeletingComposedResourceGarbageCollectorOption{composite.WithDeletionPolicies(deletion)}
+	if r.options.Features.Enabled(features.EnableAlphaComposedResourceOrdering) {
+		// A nested XR dropped from desired state must order its own teardown,
+		// so with ordering composed resources are deleted in the background.
+		gco = append(gco, composite.WithDeletePropagation(metav1.DeletePropagationBackground))
+	}
+	gc := composite.NewDeletingComposedResourceGarbageCollector(r.engine.GetCached(), gco...)
 
 	fc := composite.NewFunctionComposer(r.engine.GetCached(), r.engine.GetUncached(), r.options.FunctionRunner,
 		composite.WithComposedResourceObserver(observer),
@@ -572,6 +578,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		composite.WithRequiredSchemasFetcher(xfn.NewOpenAPIRequiredSchemasFetcher(r.options.OpenAPIClient)),
 		composite.WithResourceTracker(tracker),
 		composite.WithFunctionControlledDeletion(deletion),
+		composite.WithComposedResourceOrdering(r.options.Features.Enabled(features.EnableAlphaComposedResourceOrdering)),
 	)
 
 	cb := circuit.NewTokenBucketBreaker(controllerName,
@@ -579,6 +586,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		circuit.WithBurst(r.options.CircuitBreakerBurst),
 		circuit.WithRefillRatePerSecond(r.options.CircuitBreakerRefillRate),
 		circuit.WithOpenDuration(r.options.CircuitBreakerCooldown),
+		circuit.WithHalfOpenInterval(r.options.CircuitBreakerHalfOpenInterval),
 	)
 
 	//nolint:staticcheck // TODO(adamwg) Stop using meta.ReferenceTo after the v2.2 release.
@@ -612,7 +620,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// dynamically for the resources each XR depends on. The tracker's Dependants
 	// maps a changed dependency back to the XRs to reconcile.
 	if realtime {
+		// With ordering on, the events that release the next wave get past
+		// the breaker, so a deep graph doesn't wait for the half-open probe
+		// once the breaker opens. That takes an event handler rather than a
+		// map function, so an exempt source's held back events can be
+		// delivered later rather than dropped.
 		h := handler.EnqueueRequestsFromMapFunc(circuit.NewMapFunc(DependantsMapFunc(tracker), cb))
+		if r.options.Features.Enabled(features.EnableAlphaComposedResourceOrdering) {
+			h = circuit.NewEventHandler(DependantsMapFunc(tracker), cb, circuit.WithExemption(NewPendingDependencyExemption(r.engine.GetCached(), gvk)))
+		}
 		ro = append(ro,
 			composite.WithWatchStarter(controllerName, h, r.engine, tracker),
 			composite.WithPollInterval(0), // Disable polling.
@@ -623,6 +639,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// resources itself when the XR's deletion policy is Foreground.
 	if deletion {
 		ro = append(ro, composite.WithForegroundDeletion(observer, gc))
+	}
+
+	// With ordering enabled the XR controller tears its composed resources
+	// down in dependency order, using the graph persisted in the XR's
+	// references, rather than dropping its finalizer and letting Kubernetes
+	// cascade in no particular order.
+	if r.options.Features.Enabled(features.EnableAlphaComposedResourceOrdering) {
+		ro = append(ro, composite.WithOrderedTeardown(
+			// Uncached, because teardown reads references the pipeline no
+			// longer prunes. A composed resource that's already gone can be
+			// of a kind that's gone too - its CRD uninstalled with a composed
+			// Helm release - and the cache would block the whole reconcile
+			// waiting for an informer that can never sync. Read directly, it's
+			// NotFound or no longer served, and teardown moves on.
+			composite.NewExistingComposedResourceObserver(r.engine.GetUncached(), r.engine.GetUncached(), fetcher),
+			// Background, so that a nested XR this one deletes tears down in
+			// its own dependency order rather than being cascaded.
+			composite.NewDeletingComposedResourceGarbageCollector(r.engine.GetCached(),
+				composite.WithDeletePropagation(metav1.DeletePropagationBackground)),
+		))
 	}
 
 	cr := composite.NewReconciler(r.engine.GetCached(), gvk, ro...)

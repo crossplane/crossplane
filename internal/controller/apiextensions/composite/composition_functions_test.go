@@ -30,6 +30,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
+	kmeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -46,6 +47,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/fake"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/unstructured/composed"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/unstructured/composite"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/unstructured/reference"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xcrd"
 
@@ -2723,6 +2725,29 @@ func TestGetComposedResources(t *testing.T) {
 				},
 			},
 		},
+		"ComposedResourceKindNotServed": {
+			reason: "We should skip a resource whose kind is no longer served, for example because a composed Helm release that installed its CRD has been uninstalled. It can't exist.",
+			params: params{
+				c: &test.MockClient{
+					MockGet: test.NewMockGetFn(&kmeta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "metallb.io", Kind: "IPAddressPool"}}),
+				},
+				uc: &test.MockClient{
+					MockGet: test.NewMockGetFn(errBoom),
+				},
+			},
+			args: args{
+				xr: &fake.Composite{
+					ComposedResourcesReferencer: fake.ComposedResourcesReferencer{
+						Refs: []corev1.ObjectReference{
+							{Name: "cool-resource"},
+						},
+					},
+				},
+			},
+			want: want{
+				ors: ComposedResourceStates{},
+			},
+		},
 		"GetComposedResourceError": {
 			reason: "We should return any error we encounter while getting a composed resource.",
 			params: params{
@@ -3537,6 +3562,12 @@ func TestUpdateResourceRefs(t *testing.T) {
 							{Namespace: "b", Name: "never-created-b-42"},
 							{Namespace: "c", Name: "never-created-c-42"},
 						},
+						ComposedRefs: []reference.Composed{
+							{Name: "never-created-a-42", ResourceName: "never-created-a"},
+							{Name: "never-created-b-42", Namespace: "a", ResourceName: "never-created-b-ns-a"},
+							{Name: "never-created-b-42", Namespace: "b", ResourceName: "never-created-b"},
+							{Name: "never-created-c-42", Namespace: "c", ResourceName: "never-created-c"},
+						},
 					},
 				},
 			},
@@ -3561,6 +3592,9 @@ func TestUpdateResourceRefs(t *testing.T) {
 					ComposedResourcesReferencer: fake.ComposedResourcesReferencer{
 						Refs: []corev1.ObjectReference{
 							{Name: "observed-42"},
+						},
+						ComposedRefs: []reference.Composed{
+							{Name: "observed-42", ResourceName: "observed"},
 						},
 					},
 				},
@@ -3616,6 +3650,14 @@ func TestUpdateResourceRefs(t *testing.T) {
 							{Name: "never-created-a-42"},
 							{Name: "never-created-b-42"},
 							{Name: "never-created-c-42"},
+						},
+						// Each ref also records the composition resource name
+						// it corresponds to, so the graph persisted alongside
+						// it can be resolved.
+						ComposedRefs: []reference.Composed{
+							{Name: "never-created-a-42", ResourceName: "never-created-a"},
+							{Name: "never-created-b-42", ResourceName: "never-created-b"},
+							{Name: "never-created-c-42", ResourceName: "never-created-c"},
 						},
 					},
 				},

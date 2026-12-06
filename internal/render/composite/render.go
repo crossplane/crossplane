@@ -43,6 +43,8 @@ import (
 	managed "github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	xpresource "github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 	ucomposite "github.com/crossplane/crossplane-runtime/v2/pkg/resource/unstructured/composite"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/unstructured/reference"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/xcrd"
 
 	apis "github.com/crossplane/crossplane/apis/v2"
 	apiextensionsv1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
@@ -214,6 +216,7 @@ func Render(ctx context.Context, log logging.Logger, ff *feature.Flags, in *rend
 		composite.WithRequiredResourcesFetcher(rrf),
 		composite.WithComposedResourceGarbageCollector(gc),
 		composite.WithFunctionControlledDeletion(functionControlledDeletion),
+		composite.WithComposedResourceOrdering(ff.Enabled(features.EnableAlphaComposedResourceOrdering)),
 	)
 
 	fin := &recordingFinalizer{}
@@ -485,26 +488,38 @@ func CheckObservedResources(xr *ucomposite.Unstructured, observed []kunstructure
 
 // InjectResourceRefs sets spec.resourceRefs on the XR for each observed
 // resource. The real ExistingComposedResourceObserver reads these refs to
-// discover existing composed resources. Any preexisting refs are replaced.
+// discover existing composed resources. Any preexisting refs are replaced, but
+// the ordering a preexisting ref recorded for the same object is kept, so a
+// render of a deleting XR can tear down in dependency order.
 func InjectResourceRefs(xr *ucomposite.Unstructured, observed []kunstructured.Unstructured) {
 	if len(observed) == 0 {
 		return
 	}
 
-	refs := make([]corev1.ObjectReference, len(observed))
+	type key struct{ apiVersion, kind, namespace, name string }
+
+	dependsOn := map[key][]string{}
+	for _, ref := range xr.GetComposedResourceReferences() {
+		dependsOn[key{ref.APIVersion, ref.Kind, ref.Namespace, ref.Name}] = ref.DependsOn
+	}
+
+	refs := make([]reference.Composed, len(observed))
 	for i, o := range observed {
-		refs[i] = corev1.ObjectReference{
-			APIVersion: o.GetAPIVersion(),
-			Kind:       o.GetKind(),
-			Name:       o.GetName(),
+		refs[i] = reference.Composed{
+			APIVersion:   o.GetAPIVersion(),
+			Kind:         o.GetKind(),
+			Name:         o.GetName(),
+			ResourceName: o.GetAnnotations()[xcrd.AnnotationKeyCompositionResourceName],
 		}
 		// Only cluster-scoped XRs have namespaced resource refs.
 		if xr.GetNamespace() == "" {
 			refs[i].Namespace = o.GetNamespace()
 		}
+
+		refs[i].DependsOn = dependsOn[key{refs[i].APIVersion, refs[i].Kind, refs[i].Namespace, refs[i].Name}]
 	}
 
-	xr.SetResourceReferences(refs)
+	xr.SetComposedResourceReferences(refs)
 }
 
 // CompositionSelector returns a CompositionSelectorFn that sets the
