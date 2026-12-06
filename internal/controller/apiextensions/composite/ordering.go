@@ -248,9 +248,18 @@ func ptrIfSet(s string) *string {
 // so the composer can warn that a dependency it once had no longer protects
 // it.
 //
+// While the XR itself is being deleted there is no present to block, only an
+// exit to order, so the persisted graph is the floor: every edge between
+// resources that still exist is carried, including one whose dependent is
+// still desired, and a target waits for its dependents to go. This is where the graph and function-controlled deletion meet. A
+// function that drops a dependency before its dependent can't make Crossplane
+// delete them out of order; the target is held back and reported, and the
+// returned held map, keyed by the resource held back, lets the composer say
+// why.
+//
 // Nor is any edge carried that would close a cycle with the declared edges or
 // the edges carried before it, so carried edges can never fail validation.
-func CarryForward(declared, candidates []*fnv1.Dependency, desired, observed ComposedResourceStates) ([]*fnv1.Dependency, map[string][]string) {
+func CarryForward(declared, candidates []*fnv1.Dependency, desired, observed ComposedResourceStates, deleting bool) (carried []*fnv1.Dependency, orphaned, held map[string][]string) {
 	have := make(map[dependencyIdentity]bool, len(declared))
 
 	// What each composed resource depends on, to detect cycles.
@@ -264,8 +273,9 @@ func CarryForward(declared, candidates []*fnv1.Dependency, desired, observed Com
 		}
 	}
 
-	carried := []*fnv1.Dependency{}
-	orphaned := map[string][]string{}
+	carried = []*fnv1.Dependency{}
+	orphaned = map[string][]string{}
+	held = map[string][]string{}
 
 	for _, d := range candidates {
 		// Only composed resources are deleted by Crossplane, so only edges
@@ -291,7 +301,7 @@ func CarryForward(declared, candidates []*fnv1.Dependency, desired, observed Com
 			continue
 		}
 
-		if rDesired {
+		if rDesired && !deleting {
 			if !tDesired && !slices.Contains(orphaned[t], r) {
 				orphaned[t] = append(orphaned[t], r)
 			}
@@ -299,8 +309,16 @@ func CarryForward(declared, candidates []*fnv1.Dependency, desired, observed Com
 			continue
 		}
 
-		if !rObserved || reaches(deps, t, r) {
+		// While the XR is being deleted an edge between two resources the
+		// pipeline still desires is carried too. Neither is going yet, but if
+		// the edge eroded now the pipeline could drop the dependency first on
+		// a later reconcile with nothing left to hold it back.
+		if (!rDesired && !rObserved) || reaches(deps, t, r) {
 			continue
+		}
+
+		if rDesired && !tDesired && !slices.Contains(held[t], r) {
+			held[t] = append(held[t], r)
 		}
 
 		deps[r] = append(deps[r], t)
@@ -311,7 +329,11 @@ func CarryForward(declared, candidates []*fnv1.Dependency, desired, observed Com
 		slices.Sort(orphaned[t])
 	}
 
-	return carried, orphaned
+	for t := range held {
+		slices.Sort(held[t])
+	}
+
+	return carried, orphaned, held
 }
 
 // reaches reports whether from depends, directly or transitively, on to.

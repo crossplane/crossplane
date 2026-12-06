@@ -787,7 +787,7 @@ func TestCarryForwardKeyCollision(t *testing.T) {
 	desired := ComposedResourceStates{"a->b": {}, "c": {}, "b->c": {}}
 	observed := ComposedResourceStates{"a->b": {}, "c": {}, "a": {}, "b->c": {}}
 
-	got, _ := CarryForward([]*fnv1.Dependency{kept}, []*fnv1.Dependency{kept, dropped}, desired, observed)
+	got, _, _ := CarryForward([]*fnv1.Dependency{kept}, []*fnv1.Dependency{kept, dropped}, desired, observed, false)
 
 	if len(got) != 1 || !proto.Equal(got[0], dropped) {
 		t.Errorf("CarryForward(...) did not carry an edge from a leaving resource; its key likely collided with an unrelated edge's key: %+v", got)
@@ -1216,10 +1216,10 @@ func TestDeletingComposedResourceGarbageCollectorPropagation(t *testing.T) {
 			},
 			want: metav1.DeletePropagationForeground,
 		},
-		"BackgroundWhenAsked": {
+		"BackgroundWithOrdering": {
 			reason: "With ordering a foreground delete would cascade past a nested XR's own graph, so it's background.",
 			gc: func(c client.Writer) *DeletingComposedResourceGarbageCollector {
-				return NewDeletingComposedResourceGarbageCollector(c, WithDeletePropagation(metav1.DeletePropagationBackground))
+				return NewDeletingComposedResourceGarbageCollector(c, WithOrderedDeletion(true))
 			},
 			want: metav1.DeletePropagationBackground,
 		},
@@ -1259,35 +1259,35 @@ func TestDeletingComposedResourceGarbageCollectorPropagation(t *testing.T) {
 	}
 }
 
-func TestNewFunctionComposerDeletePropagation(t *testing.T) {
+func TestNewFunctionComposerOrderedDeletion(t *testing.T) {
 	cases := map[string]struct {
 		reason   string
 		ordering bool
-		want     metav1.DeletionPropagation
+		want     bool
 	}{
 		"WithoutOrdering": {
-			reason:   "Without ordering the composer doesn't force a propagation policy: it deletes in the foreground unless a nested XR's deletion policy says it deletes its own composed resources.",
+			reason:   "Without ordering the composer's default garbage collector deletes the way the deletion policies say: foreground, unless a nested XR deletes its own composed resources.",
 			ordering: false,
-			want:     "",
+			want:     false,
 		},
 		"WithOrdering": {
-			reason:   "With ordering a nested XR dropped from desired state must order its own teardown, so the composer deletes in the background.",
+			reason:   "With ordering a nested XR dropped from desired state must order its own teardown, so the composer's default garbage collector deletes in order, in the background.",
 			ordering: true,
-			want:     metav1.DeletePropagationBackground,
+			want:     true,
 		},
 	}
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			c := NewFunctionComposer(&test.MockClient{MockGet: mockGetFunctionByName(nil), MockList: mockListFunctionRevisionsByName()}, &test.MockClient{}, nil, WithComposedResourceOrdering(tc.ordering))
+			c := NewFunctionComposer(&test.MockClient{}, &test.MockClient{}, nil, WithComposedResourceOrdering(tc.ordering))
 
 			gc, ok := c.composite.ComposedResourceGarbageCollector.(*DeletingComposedResourceGarbageCollector)
 			if !ok {
 				t.Fatalf("\n%s\nthe default garbage collector is a %T", tc.reason, c.composite.ComposedResourceGarbageCollector)
 			}
 
-			if gc.propagation != tc.want {
-				t.Errorf("\n%s\nNewFunctionComposer(...): propagation = %q, want %q", tc.reason, gc.propagation, tc.want)
+			if gc.ordered != tc.want {
+				t.Errorf("\n%s\nNewFunctionComposer(...): ordered = %t, want %t", tc.reason, gc.ordered, tc.want)
 			}
 		})
 	}
@@ -1306,7 +1306,7 @@ func TestCarryForwardNeverClosesACycle(t *testing.T) {
 	desired := ComposedResourceStates{"b": {}, "c": {}}
 	observed := ComposedResourceStates{"a": {}, "b": {}, "c": {}}
 
-	got, _ := CarryForward(declared, candidates, desired, observed)
+	got, _, _ := CarryForward(declared, candidates, desired, observed, false)
 	if len(got) != 0 {
 		t.Errorf("CarryForward(...): carried %v, which closes a cycle with the declared edges", got)
 	}
@@ -1489,6 +1489,214 @@ func TestFunctionComposeDependenciesWithoutOrdering(t *testing.T) {
 
 			if warned != tc.warned {
 				t.Errorf("\n%s\nwarned that dependencies are ignored: want %t, got %t. Events: %+v", tc.reason, tc.warned, warned, res.Events)
+			}
+		})
+	}
+}
+
+// TestFunctionComposeOrderingDuringPipelineDeletion covers what happens when
+// function-controlled deletion and the persisted graph disagree. An XR with
+// the Pipeline deletion policy keeps running its pipeline while it's deleted,
+// and functions decide when each composed resource goes by no longer desiring
+// it. The persisted graph is the floor: a resource is deleted only once the
+// pipeline no longer desires it and nothing the graph knows depends on it.
+func TestFunctionComposeOrderingDuringPipelineDeletion(t *testing.T) {
+	subnetOnVPC := []reference.Composed{
+		{APIVersion: "test.crossplane.io/v1", Kind: "Composed", Name: "subnet", ResourceName: "subnet", DependsOn: []string{"vpc"}},
+		{APIVersion: "test.crossplane.io/v1", Kind: "Composed", Name: "vpc", ResourceName: "vpc"},
+	}
+
+	desires := func(names ...string) *fnv1.State {
+		rs := map[string]*fnv1.Resource{}
+		for _, n := range names {
+			rs[n] = composedResource(n, true)
+		}
+
+		return &fnv1.State{Resources: rs}
+	}
+
+	type want struct {
+		// held is what ordering kept from the garbage collector.
+		held []ResourceName
+		// deadlocked is what the XR reports as unable to proceed by waiting.
+		deadlocked []string
+		// heldWarning is whether Crossplane warned that the graph is holding
+		// back a resource the pipeline dropped before its dependent.
+		heldWarning bool
+		// orphanWarning is whether Crossplane warned that a dropped edge no
+		// longer protects a resource.
+		orphanWarning bool
+		subnetOn      []string
+	}
+
+	cases := map[string]struct {
+		reason   string
+		deleting bool
+		response *fnv1.RunFunctionResponse
+		want     want
+	}{
+		"FunctionAgreesWithTheGraph": {
+			reason:   "The function deletes the subnet first and keeps the VPC, the order the graph wants. Nothing is held back and nothing is reported.",
+			deleting: true,
+			response: &fnv1.RunFunctionResponse{Desired: desires("vpc")},
+			want:     want{subnetOn: []string{"vpc"}},
+		},
+		"FunctionDropsEverythingAtOnce": {
+			reason:   "The function desires nothing. The graph serializes the exit: the subnet goes first and the VPC waits for it.",
+			deleting: true,
+			response: &fnv1.RunFunctionResponse{Desired: desires()},
+			want:     want{held: []ResourceName{"vpc"}, subnetOn: []string{"vpc"}},
+		},
+		"FunctionDropsTheDependencyFirst": {
+			reason:   "The function keeps the subnet, drops the VPC and no longer declares the edge. On a live XR history wouldn't block that, but the XR is being deleted, so the graph is the floor: the VPC waits for the subnet, is reported as deadlocked, and Crossplane warns.",
+			deleting: true,
+			response: &fnv1.RunFunctionResponse{Desired: desires("subnet")},
+			want:     want{held: []ResourceName{"vpc"}, deadlocked: []string{"vpc"}, heldWarning: true, subnetOn: []string{"vpc"}},
+		},
+		"FunctionDropsTheDependencyFirstOnALiveXR": {
+			reason:   "The same disagreement on an XR that isn't being deleted. History never blocks the present, so the VPC is deleted and Crossplane warns.",
+			deleting: false,
+			response: &fnv1.RunFunctionResponse{Desired: desires("subnet")},
+			want:     want{orphanWarning: true},
+		},
+		"FunctionDeclaresTheEdgeAndDropsTheDependency": {
+			reason:   "The function keeps the subnet and still declares subnet -> vpc, but drops the VPC. That contradicts itself whether or not the XR is being deleted: the VPC is held back and reported as deadlocked.",
+			deleting: true,
+			response: &fnv1.RunFunctionResponse{
+				Desired:      desires("subnet"),
+				Dependencies: &fnv1.Dependencies{Items: []*fnv1.Dependency{dependsOn("subnet", "vpc")}},
+			},
+			want: want{held: []ResourceName{"vpc"}, deadlocked: []string{"vpc"}, subnetOn: []string{"vpc"}},
+		},
+		"FunctionReversesTheEdge": {
+			reason:   "The function drops both and declares vpc -> subnet, the reverse of the persisted edge. Carrying the persisted edge would close a cycle, so the function's order wins: the VPC goes first and the subnet waits.",
+			deleting: true,
+			response: &fnv1.RunFunctionResponse{
+				Desired:      desires(),
+				Dependencies: &fnv1.Dependencies{Items: []*fnv1.Dependency{dependsOn("vpc", "subnet")}},
+			},
+			want: want{held: []ResourceName{"subnet"}},
+		},
+		"FunctionKeepsEverything": {
+			reason:   "The function still desires both, and no longer declares the edge. The graph never deletes anything on its own, so both stay and the XR waits for its pipeline - and the persisted edge survives, so a later reconcile that drops the VPC first still can't delete it out of order.",
+			deleting: true,
+			response: &fnv1.RunFunctionResponse{Desired: desires("vpc", "subnet")},
+			want:     want{subnetOn: []string{"vpc"}},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			owned := func(name string) ComposedResourceState {
+				s := observedResource(name)
+				s.Resource.SetOwnerReferences([]metav1.OwnerReference{{UID: "xr-uid", Controller: new(true)}})
+
+				return s
+			}
+			observed := ComposedResourceStates{"vpc": owned("vpc"), "subnet": owned("subnet")}
+
+			gc := ComposedResourceStates{}
+
+			var persisted []reference.Composed
+
+			r := FunctionRunnerFn(func(_ context.Context, _ string, _ *fnv1.RunFunctionRequest) (*fnv1.RunFunctionResponse, error) {
+				return tc.response, nil
+			})
+
+			c := NewFunctionComposer(
+				&test.MockClient{
+					MockGet:  mockGetFunctionByName(nil),
+					MockList: mockListFunctionRevisionsByName(),
+					MockPatch: test.NewMockPatchFn(nil, func(obj client.Object) error {
+						if xr, ok := obj.(*composite.Unstructured); ok {
+							persisted = xr.GetComposedResourceReferences()
+						}
+
+						return nil
+					}),
+					MockStatusPatch:        test.NewMockSubResourcePatchFn(nil),
+					MockIsObjectNamespaced: test.NewMockIsObjectNamespacedFn(nil, false),
+				},
+				&test.MockClient{},
+				r,
+				append(orderingParams(observed, &gc, true), WithFunctionControlledDeletion(true))...,
+			)
+
+			xr := WithParentLabel()
+			xr.SetUID("xr-uid")
+			xr.SetComposedResourceReferences(subnetOnVPC)
+
+			if tc.deleting {
+				now := metav1.Now()
+				xr.SetDeletionTimestamp(&now)
+				xr.SetFinalizers([]string{Finalizer})
+			}
+
+			res, err := c.Compose(context.Background(), xr, steps("deletes"))
+			if err != nil {
+				t.Fatalf("\n%s\nCompose(...): unexpected error: %v", tc.reason, err)
+			}
+
+			held := []ResourceName{}
+
+			for _, name := range slices.Sorted(maps.Keys(observed)) {
+				if _, offered := gc[name]; !offered {
+					held = append(held, name)
+				}
+			}
+
+			if diff := cmp.Diff(tc.want.held, held, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nresources held back from the garbage collector: -want, +got:\n%s", tc.reason, diff)
+			}
+
+			deadlocked := []string{}
+
+			for _, p := range res.Pending {
+				if p.Deadlocked {
+					deadlocked = append(deadlocked, p.ResourceName)
+				}
+			}
+
+			slices.Sort(deadlocked)
+
+			if diff := cmp.Diff(tc.want.deadlocked, deadlocked, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nresources reported deadlocked: -want, +got:\n%s", tc.reason, diff)
+			}
+
+			var subnetOn []string
+
+			for _, ref := range persisted {
+				if ref.ResourceName == "subnet" {
+					subnetOn = ref.DependsOn
+				}
+			}
+
+			if diff := cmp.Diff(tc.want.subnetOn, subnetOn, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nsubnet's persisted dependsOn: -want, +got:\n%s", tc.reason, diff)
+			}
+
+			heldWarning, orphanWarning := false, false
+
+			for _, e := range res.Events {
+				if e.Type != event.TypeWarning {
+					continue
+				}
+
+				if strings.Contains(e.Message, "the graph holds back the deletion") {
+					heldWarning = true
+				}
+
+				if strings.Contains(e.Message, "no longer declares that dependency") {
+					orphanWarning = true
+				}
+			}
+
+			if heldWarning != tc.want.heldWarning {
+				t.Errorf("\n%s\nwarned that the graph is holding back a dropped resource: want %t, got %t. Events: %+v", tc.reason, tc.want.heldWarning, heldWarning, res.Events)
+			}
+
+			if orphanWarning != tc.want.orphanWarning {
+				t.Errorf("\n%s\nwarned that a dropped dependency no longer protects a resource: want %t, got %t. Events: %+v", tc.reason, tc.want.orphanWarning, orphanWarning, res.Events)
 			}
 		})
 	}

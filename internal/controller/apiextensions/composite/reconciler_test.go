@@ -2375,7 +2375,7 @@ func TestDeleteInForeground(t *testing.T) {
 
 			xr := NewComposite(func(cr *composite.Unstructured) { cr.SetUID(xrUID) })
 
-			res, err := r.deleteInForeground(context.Background(), context.Background(), logging.NewNopLogger(), r.conditions.For(xr), xr)
+			res, err := r.deleteInForeground(context.Background(), context.Background(), logging.NewNopLogger(), r.conditions.For(xr), nil, xr)
 			got.err = err
 			got.requeue = !res.IsZero()
 

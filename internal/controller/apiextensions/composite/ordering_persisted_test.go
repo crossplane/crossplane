@@ -482,13 +482,14 @@ func TestTeardownOrdersALegacyXR(t *testing.T) {
 	r := &Reconciler{
 		log:        logging.NewNopLogger(),
 		conditions: conditions.ObservedGenerationPropagationManager{},
-		teardownObserver: ComposedResourceObserverFn(func(_ context.Context, _ resource.Composite) (ComposedResourceStates, error) {
+		ordering:   true,
+		observer: ComposedResourceObserverFn(func(_ context.Context, _ resource.Composite) (ComposedResourceStates, error) {
 			return ComposedResourceStates{
 				"vpc":    teardownState("Thing", "cool-xr-vpc"),
 				"subnet": teardownState("Thing", "cool-xr-subnet"),
 			}, nil
 		}),
-		teardownGC: ComposedResourceGarbageCollectorFn(func(_ context.Context, _ metav1.Object, observed, _ ComposedResourceStates) error {
+		gc: ComposedResourceGarbageCollectorFn(func(_ context.Context, _ metav1.Object, observed, _ ComposedResourceStates) error {
 			for n := range observed {
 				deleted = append(deleted, string(n))
 			}

@@ -563,13 +563,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// The composer and the reconciler's foreground deletion share a garbage
 	// collector, so they delete composed resources the same way.
 	deletion := r.options.Features.Enabled(features.EnableAlphaFunctionControlledDeletion)
-	gco := []composite.DeletingComposedResourceGarbageCollectorOption{composite.WithDeletionPolicies(deletion)}
-	if r.options.Features.Enabled(features.EnableAlphaComposedResourceOrdering) {
-		// A nested XR dropped from desired state must order its own teardown,
-		// so with ordering composed resources are deleted in the background.
-		gco = append(gco, composite.WithDeletePropagation(metav1.DeletePropagationBackground))
-	}
-	gc := composite.NewDeletingComposedResourceGarbageCollector(r.engine.GetCached(), gco...)
+	ordering := r.options.Features.Enabled(features.EnableAlphaComposedResourceOrdering)
+	gc := composite.NewDeletingComposedResourceGarbageCollector(r.engine.GetCached(),
+		composite.WithDeletionPolicies(deletion),
+		composite.WithOrderedDeletion(ordering))
 
 	fc := composite.NewFunctionComposer(r.engine.GetCached(), r.engine.GetUncached(), r.options.FunctionRunner,
 		composite.WithComposedResourceObserver(observer),
@@ -578,7 +575,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		composite.WithRequiredSchemasFetcher(xfn.NewOpenAPIRequiredSchemasFetcher(r.options.OpenAPIClient)),
 		composite.WithResourceTracker(tracker),
 		composite.WithFunctionControlledDeletion(deletion),
-		composite.WithComposedResourceOrdering(r.options.Features.Enabled(features.EnableAlphaComposedResourceOrdering)),
+		composite.WithComposedResourceOrdering(ordering),
 	)
 
 	cb := circuit.NewTokenBucketBreaker(controllerName,
@@ -635,17 +632,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		)
 	}
 
-	// With deletion policies enabled the XR controller deletes an XR's composed
-	// resources itself when the XR's deletion policy is Foreground.
-	if deletion {
-		ro = append(ro, composite.WithForegroundDeletion(observer, gc))
-	}
-
-	// With ordering enabled the XR controller tears its composed resources
-	// down in dependency order, using the graph persisted in the XR's
-	// references, rather than dropping its finalizer and letting Kubernetes
-	// cascade in no particular order.
-	if r.options.Features.Enabled(features.EnableAlphaComposedResourceOrdering) {
+	switch {
+	case ordering:
+		// With ordering enabled the XR controller tears its composed resources
+		// down in dependency order, using the graph persisted in the XR's
+		// references, whatever its deletion policy. This covers the
+		// Foreground policy too.
 		ro = append(ro, composite.WithOrderedTeardown(
 			// Uncached, because teardown reads references the pipeline no
 			// longer prunes. A composed resource that's already gone can be
@@ -654,11 +646,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// waiting for an informer that can never sync. Read directly, it's
 			// NotFound or no longer served, and teardown moves on.
 			composite.NewExistingComposedResourceObserver(r.engine.GetUncached(), r.engine.GetUncached(), fetcher),
-			// Background, so that a nested XR this one deletes tears down in
-			// its own dependency order rather than being cascaded.
-			composite.NewDeletingComposedResourceGarbageCollector(r.engine.GetCached(),
-				composite.WithDeletePropagation(metav1.DeletePropagationBackground)),
+			gc,
 		))
+	case deletion:
+		// With deletion policies enabled the XR controller deletes an XR's
+		// composed resources itself when the XR's deletion policy is
+		// Foreground.
+		ro = append(ro, composite.WithForegroundDeletion(observer, gc))
 	}
 
 	cr := composite.NewReconciler(r.engine.GetCached(), gvk, ro...)

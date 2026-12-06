@@ -200,11 +200,12 @@ func TestTeardown(t *testing.T) {
 
 			r := &Reconciler{log: logging.NewNopLogger(), conditions: conditions.ObservedGenerationPropagationManager{}}
 			if tc.observer != nil {
-				r.teardownObserver = tc.observer
+				r.ordering = true
+				r.observer = tc.observer
 			}
 
 			if tc.gc {
-				r.teardownGC = recordingGC(&deleted)
+				r.gc = recordingGC(&deleted)
 			}
 
 			status := r.conditions.For(tc.xr)
@@ -372,10 +373,11 @@ func TestTeardownPending(t *testing.T) {
 	xr := teardownXR(graph...)
 
 	r := &Reconciler{
-		log:              logging.NewNopLogger(),
-		conditions:       conditions.ObservedGenerationPropagationManager{},
-		teardownObserver: observing("vpc", "subnet"),
-		teardownGC:       recordingGC(&[]string{}),
+		log:        logging.NewNopLogger(),
+		conditions: conditions.ObservedGenerationPropagationManager{},
+		ordering:   true,
+		observer:   observing("vpc", "subnet"),
+		gc:         recordingGC(&[]string{}),
 	}
 
 	// Something the last compose left behind, which teardown has to correct
@@ -453,10 +455,11 @@ func TestTeardownPendingIsClearedWhenDone(t *testing.T) {
 			}})
 
 			r := &Reconciler{
-				log:              logging.NewNopLogger(),
-				conditions:       conditions.ObservedGenerationPropagationManager{},
-				teardownObserver: tc.observer,
-				teardownGC:       recordingGC(&[]string{}),
+				log:        logging.NewNopLogger(),
+				conditions: conditions.ObservedGenerationPropagationManager{},
+				ordering:   true,
+				observer:   tc.observer,
+				gc:         recordingGC(&[]string{}),
 			}
 
 			if _, err := r.teardown(context.Background(), tc.xr, r.conditions.For(tc.xr)); err != nil {

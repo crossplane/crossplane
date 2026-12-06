@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
@@ -185,4 +186,149 @@ func pendingNames(xr *structpb.Struct) []string {
 		names = append(names, p.GetStructValue().GetFields()["resourceName"].GetStringValue())
 	}
 	return names
+}
+
+// TestRenderOrderedDeletion renders one reconcile of a deleting XR whose
+// references record second -> first, and checks what that reconcile deletes.
+// With ordering the persisted graph is the floor under every deletion policy.
+func TestRenderOrderedDeletion(t *testing.T) {
+	desires := func(names ...string) string {
+		rs := map[string]*fnv1.Resource{}
+		for _, n := range names {
+			rs[n] = &fnv1.Resource{Resource: mustStruct(map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata":   map[string]any{"name": n, "namespace": "default"},
+			})}
+		}
+
+		return rendertest.StartFunctionServer(t, &rendertest.StaticFunctionServer{
+			Response: &fnv1.RunFunctionResponse{Desired: &fnv1.State{Resources: rs}},
+		})
+	}
+
+	xr := mustStruct(map[string]any{
+		"apiVersion": "example.org/v1alpha1",
+		"kind":       "XThing",
+		"metadata": map[string]any{
+			"name":              "my-xr",
+			"namespace":         "default",
+			"uid":               "xr-uid",
+			"deletionTimestamp": "2026-11-02T00:00:00Z",
+		},
+		"spec": map[string]any{"crossplane": map[string]any{"resourceRefs": []any{
+			map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": "first", "resourceName": "first"},
+			map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": "second", "resourceName": "second", "dependsOn": []any{"first"}},
+		}}},
+	})
+	composition := func(policy string) *structpb.Struct {
+		return mustStruct(map[string]any{
+			"metadata": map[string]any{"name": "things"},
+			"spec": map[string]any{
+				"compositeTypeRef": map[string]any{"apiVersion": "example.org/v1alpha1", "kind": "XThing"},
+				"mode":             "Pipeline",
+				"deletionPolicy":   policy,
+				"pipeline": []any{map[string]any{
+					"step":        "teardown",
+					"functionRef": map[string]any{"name": "function-teardown"},
+				}},
+			},
+		})
+	}
+	composed := func(name string) *structpb.Struct {
+		return mustStruct(map[string]any{
+			"apiVersion": "v1",
+			"kind":       "ConfigMap",
+			"metadata": map[string]any{
+				"name":        name,
+				"namespace":   "default",
+				"annotations": map[string]any{"crossplane.io/composition-resource-name": name},
+				"ownerReferences": []any{map[string]any{
+					"apiVersion":         "example.org/v1alpha1",
+					"kind":               "XThing",
+					"name":               "my-xr",
+					"uid":                "xr-uid",
+					"controller":         true,
+					"blockOwnerDeletion": true,
+				}},
+			},
+		})
+	}
+
+	both := enabled(features.EnableAlphaFunctionControlledDeletion, features.EnableAlphaComposedResourceOrdering)
+
+	cases := map[string]struct {
+		reason  string
+		ff      *feature.Flags
+		policy  string
+		fn      string
+		deleted []string
+	}{
+		"Background": {
+			reason:  "With ordering a Background XR tears down in graph waves: second goes first.",
+			ff:      both,
+			policy:  "Background",
+			fn:      desires(),
+			deleted: []string{"second"},
+		},
+		"Foreground": {
+			reason:  "With ordering a Foreground XR deletes in graph waves rather than all at once.",
+			ff:      both,
+			policy:  "Foreground",
+			fn:      desires(),
+			deleted: []string{"second"},
+		},
+		"ForegroundWithoutOrdering": {
+			reason:  "Without ordering a Foreground XR deletes everything at once.",
+			ff:      enabled(features.EnableAlphaFunctionControlledDeletion),
+			policy:  "Foreground",
+			fn:      desires(),
+			deleted: []string{"first", "second"},
+		},
+		"PipelineDesiringNothing": {
+			reason:  "A Pipeline XR whose function desires nothing still deletes in graph order.",
+			ff:      both,
+			policy:  "Pipeline",
+			fn:      desires(),
+			deleted: []string{"second"},
+		},
+		"PipelineDropsTheDependencyFirst": {
+			reason:  "A Pipeline XR whose function keeps second and drops first, which second depends on, deletes nothing: the graph holds first until second is gone.",
+			ff:      both,
+			policy:  "Pipeline",
+			fn:      desires("second"),
+			deleted: nil,
+		},
+		"PipelineAgreesWithTheGraph": {
+			reason:  "A Pipeline XR whose function keeps first and drops second deletes second, as the graph would.",
+			ff:      both,
+			policy:  "Pipeline",
+			fn:      desires("first"),
+			deleted: []string{"second"},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			out, err := Render(t.Context(), logging.NewNopLogger(), tc.ff, &renderv1alpha1.CompositeInput{
+				CompositeResource: xr,
+				Composition:       composition(tc.policy),
+				ObservedResources: []*structpb.Struct{composed("first"), composed("second")},
+				Functions:         []*renderv1alpha1.FunctionInput{{Name: "function-teardown", Address: tc.fn}},
+			})
+			if err != nil {
+				t.Fatalf("\n%s\nRender(...): %v", tc.reason, err)
+			}
+
+			deleted := make([]string, 0, len(out.GetDeletedResources()))
+			for _, r := range out.GetDeletedResources() {
+				deleted = append(deleted, r.GetFields()["metadata"].GetStructValue().GetFields()["name"].GetStringValue())
+			}
+			sort.Strings(deleted)
+
+			if diff := cmp.Diff(tc.deleted, deleted, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("\n%s\nRender(...) deleted resources: -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
 }
