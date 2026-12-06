@@ -61,7 +61,7 @@ ordering turned on, so nothing needs building:
 ```shell
 kind create cluster --name xp-ordering
 helm install crossplane oci://ghcr.io/stevendborrelli/charts/crossplane \
-  --version 2.5.0-ordering.6 \
+  --version 2.6.0-ordering.0 \
   -n crossplane-system --create-namespace --wait
 ```
 
@@ -78,7 +78,31 @@ and each later wave waited for a periodic probe. From `2.5.0-ordering.3` the
 events that release a wave get past the breaker, so it doesn't need raising.
 See Limitations.
 
-`2.5.0-ordering.6` changes what you'll see against earlier releases:
+`2.6.0-ordering.0` is the first release built on a main with
+function-controlled deletion, which lets a Composition's `deletionPolicy`
+decide how its XRs are deleted. With ordering on, the dependency graph is the
+floor under every policy:
+
+* An XR with the default `Background` policy keeps its finalizer and tears down
+  in graph waves, as earlier releases did. Nothing changes unless you turn
+  function-controlled deletion on.
+* To try the `Foreground` and `Pipeline` policies, turn it on as well:
+
+  ```shell
+  helm upgrade crossplane oci://ghcr.io/stevendborrelli/charts/crossplane \
+    --version 2.6.0-ordering.0 -n crossplane-system --wait \
+    --set 'args={--enable-composed-resource-ordering,--enable-function-controlled-deletion}'
+  ```
+
+  With `deletionPolicy: Pipeline` the pipeline keeps running while the XR is
+  deleted, and Crossplane deletes what it stops desiring - but never a
+  resource something still depends on. A function that drops a dependency
+  before its dependent sees it held back and reported `deadlocked` in
+  `pendingResources`. In
+  `test/e2e/manifests/apiextensions/composition/ordering/pipeline-deletion/`,
+  one Composition's function agrees with the graph and the other's doesn't.
+
+`2.5.0-ordering.6` changed what you see against earlier releases:
 
 * A resource the pipeline drops along with its edges still goes in order.
   Edges whose dependent has left desired state but still exists are carried
@@ -367,7 +391,10 @@ stack is ordered by dependencies rather than `Usage`s.
 order composed resources too. It needs two things this prototype adds: a
 Crossplane image that knows `--enable-composed-resource-ordering`, which the
 release does from `v2.5.0-ordering.2`, and a CLI that passes the flag, which
-is on the `composed-resource-ordering` branch of [stevendborrelli/cli][cli]:
+is on the `composed-resource-ordering` branch of [stevendborrelli/cli][cli].
+This was last checked against `v2.5.0-ordering.6`. Main has since changed how
+render is told which features to enable, so the CLI branch may need updating
+before it works with `v2.6.0-ordering.0`:
 
 ```shell
 git clone -b composed-resource-ordering https://github.com/stevendborrelli/cli.git
@@ -375,7 +402,7 @@ git clone -b composed-resource-ordering https://github.com/stevendborrelli/cli.g
 
 /tmp/crossplane composition render $M/xr.yaml $M/create/composition-nested.yaml $M/setup/functions.yaml \
   --xrd $M/setup/definition.yaml \
-  --crossplane-image ghcr.io/stevendborrelli/crossplane:v2.5.0-ordering.6 \
+  --crossplane-image ghcr.io/stevendborrelli/crossplane:v2.6.0-ordering.0 \
   --enable-composed-resource-ordering
 ```
 
@@ -401,7 +428,11 @@ render, whatever it did on a cluster.
   Kubernetes starts deleting dependents as soon as the owner has a deletion
   timestamp. So does a legacy claim with `compositeDeletePolicy: Foreground`.
   Crossplane's own deletes don't: with ordering on, it deletes composed
-  resources, nested XRs included, with background propagation.
+  resources, nested XRs included, with background propagation. Crossplane
+  warns when a foreground cascade ignores an XR's graph.
+* **A `Pipeline` XR whose function can't run is held**, as it is without
+  ordering. Switching its Composition's `deletionPolicy` to `Foreground` needs
+  no working pipeline, and tears the XR down from the graph alone.
 * **Nothing stops an out-of-band delete.** The graph constrains Crossplane's
   own calls, not anyone else's. `kubectl delete` on a composed resource
   succeeds even while something depends on it, and Crossplane recreates it. A

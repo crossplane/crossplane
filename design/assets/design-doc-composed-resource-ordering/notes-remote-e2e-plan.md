@@ -1,5 +1,16 @@
 # Remote e2e plan: composed resource ordering
 
+> **History.** This note predates the prototype being squashed onto main with
+> function-controlled deletion
+> ([#8000](https://github.com/crossplane/crossplane/pull/8000)). The runbook
+> still applies, but the build it names is a `v2.5.0-ordering` release; use the
+> current build from the [testing
+> guide](notes-testing-composed-resource-ordering.md) instead. The commit hashes
+> it cites are on the prototype's earlier history, kept on
+> [`composed-resource-ordering-prototype-history`](https://github.com/stevendborrelli/crossplane/commits/composed-resource-ordering-prototype-history)
+> and, for the earliest runs,
+> [`composed-resource-ordering-release`](https://github.com/stevendborrelli/crossplane/commits/composed-resource-ordering-release).
+
 A runbook for validating composed resource ordering on a Linux VM, where
 there's enough memory to run the full Modelplane stack. Written so a future
 session can execute it without rediscovering how the pieces fit.
