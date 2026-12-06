@@ -68,6 +68,13 @@ const (
 	// Composition deletion policies. See the below design for more details.
 	// https://github.com/crossplane/crossplane/blob/main/design/one-pager-function-controlled-deletion.md
 	EnableAlphaFunctionControlledDeletion feature.Flag = "EnableAlphaFunctionControlledDeletion"
+
+	// EnableAlphaComposedResourceOrdering enables alpha support for functions
+	// declaring ordering constraints over composed resources, which Crossplane
+	// honors when it creates, updates and deletes them. See the below design
+	// for more details.
+	// https://github.com/crossplane/crossplane/blob/main/design/design-doc-composed-resource-ordering.md
+	EnableAlphaComposedResourceOrdering feature.Flag = "EnableAlphaComposedResourceOrdering"
 )
 
 // Beta Feature Flags.
