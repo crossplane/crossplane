@@ -155,6 +155,8 @@ jobs:
             test-suite: composition-revision-gc
           - test-area: apiextensions
             test-suite: function-controlled-deletion
+          - test-area: apiextensions
+            test-suite: composed-resource-ordering
           - test-area: pkg
             test-suite: package-dependency-updates
           - test-area: pkg
