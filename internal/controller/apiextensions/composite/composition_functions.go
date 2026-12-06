@@ -77,6 +77,7 @@ const (
 	errFmtApplyCD                     = "cannot apply composed resource %q"
 	errFmtDependenciesIgnored         = "pipeline step %q returned %d dependency edge(s), but composed resource ordering is not enabled (--enable-composed-resource-ordering); they are ignored"
 	errFmtOrphanedDependency          = "composed resource %q left desired state while %s, which declared a dependency on it, is still desired; the pipeline no longer declares that dependency, so it does not hold back the deletion"
+	errFmtHeldDependency              = "composed resource %q left desired state while %s, which depends on it in the persisted graph, is still desired; the composite resource is being deleted, so the graph holds back the deletion until its dependents are gone"
 	errFmtFetchCDConnectionDetails    = "cannot fetch connection details for composed resource %q (a %s named %s)"
 	errFmtUnmarshalPipelineStepInput  = "cannot unmarshal input for Composition pipeline step %q"
 	errFmtGetCredentialsFromSecret    = "cannot get Composition pipeline step %q credential %q from Secret"
@@ -339,7 +340,7 @@ func NewFunctionComposer(cached, uncached client.Client, r FunctionRunner, o ...
 	if c.composite.ComposedResourceGarbageCollector == nil {
 		var gco []DeletingComposedResourceGarbageCollectorOption
 		if c.ordering {
-			gco = append(gco, WithDeletePropagation(metav1.DeletePropagationBackground))
+			gco = append(gco, WithOrderedDeletion(true))
 		}
 
 		c.composite.ComposedResourceGarbageCollector = NewDeletingComposedResourceGarbageCollector(cached, gco...)
@@ -827,13 +828,20 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 	var carried []*fnv1.Dependency
 
 	if c.ordering {
-		var orphaned map[string][]string
+		var orphaned, held map[string][]string
 
-		carried, orphaned = CarryForward(deps, slices.Concat(persisted, seen), desired, observed)
+		carried, orphaned, held = CarryForward(deps, slices.Concat(persisted, seen), desired, observed, meta.WasDeleted(xr))
 
 		for _, t := range slices.Sorted(maps.Keys(orphaned)) {
 			events = append(events, TargetedEvent{
 				Event:  event.Warning(reasonCompose, errors.Errorf(errFmtOrphanedDependency, t, strings.Join(orphaned[t], ", "))),
+				Target: CompositionTargetComposite,
+			})
+		}
+
+		for _, t := range slices.Sorted(maps.Keys(held)) {
+			events = append(events, TargetedEvent{
+				Event:  event.Warning(reasonCompose, errors.Errorf(errFmtHeldDependency, t, strings.Join(held[t], ", "))),
 				Target: CompositionTargetComposite,
 			})
 		}
@@ -1497,22 +1505,21 @@ func AsState(xr resource.Composite, xc managed.ConnectionDetails, rs ComposedRes
 type DeletingComposedResourceGarbageCollector struct {
 	client                     client.Writer
 	functionControlledDeletion bool
-	propagation                metav1.DeletionPropagation
+	ordered                    bool
 }
 
-// WithDeletePropagation sets the propagation policy composed resources are
-// deleted with. By default it's foreground, so a nested XR isn't gone until
-// everything it composed is, unless the nested XR deletes its own composed
-// resources (see WithDeletionPolicies).
+// WithOrderedDeletion tells the garbage collector whether composed resource
+// ordering is enabled.
 //
-// Composed resource ordering needs background instead. A foreground delete
-// makes the Kubernetes garbage collector delete all of a nested XR's composed
-// resources at once, so the nested XR's own graph never gets to order them.
-// With ordering enabled, a deleting XR holds its finalizer until its composed
-// resources are gone, which keeps the bottom up guarantee foreground gave.
-func WithDeletePropagation(p metav1.DeletionPropagation) DeletingComposedResourceGarbageCollectorOption {
+// Ordering needs composed resources deleted with background propagation. A
+// foreground delete makes the Kubernetes garbage collector delete all of a
+// nested XR's composed resources at once, so the nested XR's own graph never
+// gets to order them. With ordering enabled, a deleting XR holds its finalizer
+// until its composed resources are gone, which keeps the bottom up guarantee
+// foreground gave.
+func WithOrderedDeletion(enabled bool) DeletingComposedResourceGarbageCollectorOption {
 	return func(d *DeletingComposedResourceGarbageCollector) {
-		d.propagation = p
+		d.ordered = enabled
 	}
 }
 
@@ -1609,7 +1616,7 @@ func (d *DeletingComposedResourceGarbageCollector) GarbageCollectComposedResourc
 		// It's already being deleted. Deleting it again, or removing its
 		// labels, would only repeat work, and we keep referencing it until
 		// it's gone.
-		if d.functionControlledDeletion && cd.Resource.GetDeletionTimestamp() != nil {
+		if (d.functionControlledDeletion || d.ordered) && cd.Resource.GetDeletionTimestamp() != nil {
 			continue
 		}
 
@@ -1649,8 +1656,8 @@ func (d *DeletingComposedResourceGarbageCollector) GarbageCollectComposedResourc
 		// itself.
 		policy := metav1.DeletePropagationForeground
 		switch {
-		case d.propagation != "":
-			policy = d.propagation
+		case d.ordered:
+			policy = metav1.DeletePropagationBackground
 		case d.functionControlledDeletion:
 			switch deletionPolicyOf(cd.Resource) {
 			case v1.CompositionDeletionPolicyForeground, v1.CompositionDeletionPolicyPipeline:

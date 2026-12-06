@@ -189,10 +189,11 @@ func TestTeardownWithRealObserver(t *testing.T) {
 
 	r := &Reconciler{
 		// NewReconciler would supply these; this literal bypasses it.
-		log:              logging.NewNopLogger(),
-		conditions:       conditions.ObservedGenerationPropagationManager{},
-		teardownObserver: NewExistingComposedResourceObserver(c, c, NewSecretConnectionDetailsFetcher(c)),
-		teardownGC: ComposedResourceGarbageCollectorFn(func(_ context.Context, _ metav1.Object, observed, _ ComposedResourceStates) error {
+		log:        logging.NewNopLogger(),
+		conditions: conditions.ObservedGenerationPropagationManager{},
+		ordering:   true,
+		observer:   NewExistingComposedResourceObserver(c, c, NewSecretConnectionDetailsFetcher(c)),
+		gc: ComposedResourceGarbageCollectorFn(func(_ context.Context, _ metav1.Object, observed, _ ComposedResourceStates) error {
 			for n := range observed {
 				deleted = append(deleted, string(n))
 			}

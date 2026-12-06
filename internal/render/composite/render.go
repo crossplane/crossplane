@@ -202,7 +202,13 @@ func Render(ctx context.Context, log logging.Logger, ff *feature.Flags, in *rend
 	// feature.
 	ff.Enable(features.EnableAlphaPipelineOCIReferences)
 
-	gc := composite.NewDeletingComposedResourceGarbageCollector(c, composite.WithDeletionPolicies(functionControlledDeletion))
+	ordering := ff.Enabled(features.EnableAlphaComposedResourceOrdering)
+
+	gc := composite.NewDeletingComposedResourceGarbageCollector(c,
+		composite.WithDeletionPolicies(functionControlledDeletion),
+		composite.WithOrderedDeletion(ordering))
+
+	deletion := deletionOption(ordering)
 
 	fc := composite.NewFunctionComposer(c, c,
 		xfn.NewFetchingFunctionRunner(render.NewFunctionRevisionRunner(runner, c, in.GetFunctions()), rrf, rsf),
@@ -216,7 +222,7 @@ func Render(ctx context.Context, log logging.Logger, ff *feature.Flags, in *rend
 		composite.WithRequiredResourcesFetcher(rrf),
 		composite.WithComposedResourceGarbageCollector(gc),
 		composite.WithFunctionControlledDeletion(functionControlledDeletion),
-		composite.WithComposedResourceOrdering(ff.Enabled(features.EnableAlphaComposedResourceOrdering)),
+		composite.WithComposedResourceOrdering(ordering),
 	)
 
 	fin := &recordingFinalizer{}
@@ -227,7 +233,7 @@ func Render(ctx context.Context, log logging.Logger, ff *feature.Flags, in *rend
 		composite.WithCompositeSchema(cschema),
 		composite.WithComposer(fc),
 		composite.WithCompositeFinalizer(fin),
-		composite.WithForegroundDeletion(
+		deletion(
 			composite.NewExistingComposedResourceObserver(c, c,
 				composite.NewSecretConnectionDetailsFetcher(c)),
 			gc),
@@ -484,6 +490,17 @@ func CheckObservedResources(xr *ucomposite.Unstructured, observed []kunstructure
 	}
 
 	return errors.Join(errs...)
+}
+
+// deletionOption returns how a deleting XR deletes its own composed resources,
+// the way Crossplane would: in graph waves with ordering, otherwise per its
+// deletion policy.
+func deletionOption(ordering bool) func(composite.ComposedResourceObserver, composite.ComposedResourceGarbageCollector) composite.ReconcilerOption {
+	if ordering {
+		return composite.WithOrderedTeardown
+	}
+
+	return composite.WithForegroundDeletion
 }
 
 // InjectResourceRefs sets spec.resourceRefs on the XR for each observed
