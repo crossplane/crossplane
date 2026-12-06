@@ -52,8 +52,10 @@ for the background that led to this proposal.
 
 The proposal is implemented as an alpha prototype in
 [#7842](https://github.com/crossplane/crossplane/pull/7842), behind
-`--enable-composed-resource-ordering`. The evidence this document draws on is
-kept alongside it:
+`--enable-composed-resource-ordering`. It is built on a main that includes
+function-controlled deletion, and implements how the two compose as described
+in [Relationship to Function Ordered Deletion](#relationship-to-function-ordered-deletion).
+The evidence this document draws on is kept alongside it:
 
 * [Scale findings](assets/design-doc-composed-resource-ordering/notes-scale-findings.md),
   and the [harness](assets/design-doc-composed-resource-ordering/scale/) that
@@ -104,11 +106,14 @@ applying resources based on graph order.
 * Changing how a provider determines a managed resource's readiness. For
   composed resources this proposal consumes the readiness verdict the pipeline
   already produces.
-* Making the function pipeline run during XR deletion. Ordering on teardown is
-  driven by the graph persisted on the XR instead, so it does not need the
-  pipeline to run. Running the pipeline during deletion is the subject of
-  [#7242](https://github.com/crossplane/crossplane/pull/7242), which this
-  proposal complements rather than replaces. See
+* Making the function pipeline run during XR deletion. Function-controlled
+  deletion does that: proposed in
+  [#7242](https://github.com/crossplane/crossplane/pull/7242) and implemented in
+  [#8000](https://github.com/crossplane/crossplane/pull/8000), a Composition's
+  `deletionPolicy: Pipeline` keeps the pipeline running while its XRs are
+  deleted. Ordering on teardown is driven by the graph persisted on the XR, so
+  it does not need the pipeline to run, and when the pipeline does run the graph
+  is the floor under it. See
   [Relationship to Function Ordered Deletion](#relationship-to-function-ordered-deletion)
   for how the two combine.
 
@@ -459,7 +464,7 @@ flowchart TD
     A --> B["Prune: drop edges naming resources that are<br/>neither desired nor observed"]
     B --> C{"Validate: endpoints known, one target per edge,<br/>requirement declared, acyclic"}
     C -- invalid --> X["Fail the reconcile:<br/>Synced=False, warning naming the function step"]
-    C -- valid --> K["Keep: add back edges whose dependent has left<br/>desired state, unless they would close a cycle"]
+    C -- valid --> K["Keep: add back edges whose dependent has left<br/>desired state, unless they would close a cycle.<br/>While the XR is deleted: every edge between<br/>resources that still exist"]
     K --> D{"For each composed resource:<br/>is it desired? is it observed?"}
 
     D -- "desired, already exists" --> AP["Apply"]
@@ -503,8 +508,13 @@ live, the pipeline decides what to drop from desired state, and the graph
 decides when it goes. That graph is what the pipeline declares now, plus the
 persisted edges Crossplane keeps for resources on their way out (see
 [Resources Leaving Desired State](#resources-leaving-desired-state)). When the
-XR itself is deleted the pipeline does not run at all, and the reconciler
-rebuilds the graph from `spec.crossplane.resourceRefs`. Either way, deletion
+XR itself is deleted, what runs depends on its Composition's deletion policy
+(see [Relationship to Function Ordered Deletion](#relationship-to-function-ordered-deletion)).
+With the `Background` and `Foreground` policies, and whenever function-controlled
+deletion is off, the pipeline does not run at all, and the reconciler rebuilds
+the graph from `spec.crossplane.resourceRefs`. With the `Pipeline` policy the
+pipeline keeps running, and the graph applies to what it drops as it does on a
+live XR, except that the persisted edges are binding. Either way, deletion
 proceeds in waves:
 
 1. A resource leaves desired state, or the XR is being deleted.
@@ -548,9 +558,9 @@ present.
   declared a dependency on it and saying the dependency no longer holds back
   the deletion, so an accidental omission is visible without stopping
   anything.
-* **Only what the pipeline declares now can deadlock a resource.** A resource is
-  deadlocked when the current pipeline says something still desired depends on
-  it, never because of an edge it once declared.
+* **On a live XR, only what the pipeline declares now can deadlock a
+  resource.** A resource is deadlocked when the current pipeline says something
+  still desired depends on it, never because of an edge it once declared.
 * **History never fails a reconcile.** Kept edges are added after validation,
   and only when they don't close a cycle with what the pipeline declares or
   with edges already kept, so they are valid by construction. Where history
@@ -561,6 +571,21 @@ XR teardown is the same rule with nothing desired: every resource is leaving,
 so every persisted edge applies. It is also how Terraform behaves, where
 configuration decides what remains and the dependencies recorded in state order
 only what is destroyed.
+
+The exception is an XR whose pipeline keeps running while it is deleted, under
+the `Pipeline` deletion policy. There is no present left to block - the whole
+composition is on its way out - so while the XR is being deleted the persisted
+graph is binding. Crossplane keeps every candidate edge between resources that
+still exist: one whose dependent the pipeline still desires, and one between
+two resources the pipeline still desires, so that a later reconcile can't drop
+the dependency first with nothing left to hold it. If the function drops `t`
+while it still desires `r`, which depends on `t`, then `t` is held back,
+reported deadlocked, and Crossplane emits a warning event naming both, until
+the function drops `r` too. Deleting `t` with a warning, as on a live XR, would
+delete a dependency while its dependent still exists, at the moment that is
+most likely to happen: a function deleting resources in an order of its own. A
+function that reverses an edge during deletion still wins, because a kept edge
+that would close a cycle with the declared edges is dropped.
 
 Create-before-destroy is outside the rule by design. A replacement is still
 desired, so its edge to the resource it replaces is not kept, and the function
@@ -585,24 +610,31 @@ That happens in three places:
    composed resource is deleted at once, and ordered teardown finds nothing
    left to order. Crossplane can't prevent this. Only an admission webhook
    can refuse a delete, which is what a `Usage` does, so this is a limitation
-   the proposal inherits rather than one it can fix.
+   the proposal inherits rather than one it can fix. Crossplane defers to the
+   cascade, as function-controlled deletion does for a policy it can't follow,
+   and emits a warning event when it ignores a graph.
 2. **A legacy claim with `compositeDeletePolicy: Foreground`.** The claim
    deletes its XR with foreground propagation, with the same effect as the
    first case. Unlike the first case, that delete is Crossplane's own.
-3. **Nested XRs.** Crossplane deletes every composed resource with foreground
-   propagation, so that a nested XR is deleted bottom up, and ordered teardown
-   deletes each wave the same way. The parent's order holds, and a child XR
-   isn't gone until everything under it is, so the parent's next wave waits
-   for the whole subtree. But inside the child, the garbage collector deletes
-   everything at once and the child's own graph is ignored.
+3. **Nested XRs.** Without ordering, Crossplane deletes composed resources with
+   foreground propagation, so that a nested XR is deleted bottom up.
+   Function-controlled deletion makes one exception: a nested XR whose policy is
+   `Foreground` or `Pipeline` deletes its own composed resources, so Crossplane
+   deletes it with background propagation. Without that exception, ordered
+   teardown would delete each wave with foreground propagation too. The
+   parent's order holds, and a child XR isn't gone until everything under it
+   is, so the parent's next wave waits for the whole subtree. But inside the
+   child, the garbage collector deletes everything at once and the child's own
+   graph is ignored.
 
 The second and third cases are Crossplane's own choice, so the prototype fixes
 them. With ordering enabled:
 
 * An XR being deleted keeps its finalizer until the composed resources it
   controls are gone, even when it has no graph, and deletes them all in a
-  single wave. Without ordering, an XR with no graph drops its finalizer at
-  once and lets Kubernetes cascade.
+  single wave. This holds whatever its Composition's deletion policy: with
+  ordering, `Background` behaves like `Foreground`. Without ordering, a
+  `Background` XR drops its finalizer at once and lets Kubernetes cascade.
 * Crossplane deletes composed resources with background propagation instead
   of foreground, both during teardown and when a resource leaves desired
   state. The child's finalizer then gives the bottom-up guarantee that
@@ -628,9 +660,12 @@ Crossplane reports it as `deadlocked: true` in
 `status.crossplane.pendingResources`, with a warning event and `Synced: False`
 on the XR.
 
-Only edges the pipeline declares now can deadlock a resource. The edges
-Crossplane keeps for resources on their way out order deletions but never
-contradict desired state, because their dependent is already leaving it.
+On a live XR, only edges the pipeline declares now can deadlock a resource. The
+edges Crossplane keeps for resources on their way out order deletions but never
+contradict desired state, because their dependent is already leaving it. The
+exception is an XR being deleted with the `Pipeline` policy, where the kept edges
+are binding: a function that drops a dependency before its dependent deadlocks
+it (see [Resources Leaving Desired State](#resources-leaving-desired-state)).
 
 #### Determining Readiness
 
@@ -1294,23 +1329,61 @@ reconcile's worth - the first wave composed, the rest in
 
 ## Relationship to Function Ordered Deletion
 
-[function-ordered-deletion](https://github.com/crossplane/crossplane/pull/7242)
-is a design where deletion ordering is handled by the functions using a new gRPC
-message, by running the pipeline while the XR is deleted.
+Function-ordered deletion was proposed in
+[#7242](https://github.com/crossplane/crossplane/pull/7242) and landed in
+[#8000](https://github.com/crossplane/crossplane/pull/8000) as Composition
+deletion policies, an alpha feature behind
+`--enable-function-controlled-deletion`. A Composition's `deletionPolicy`
+decides how its XRs are deleted, and each XR records the policy while it's live:
 
-The two proposals complement each other, and both can land. This one gives
-core a graph it can act on with nothing but the XR. Function-ordered deletion
-lets a function take part in deletion while its pipeline is available, for
-decisions a static edge can't express. When both are enabled, the persisted
-graph is the floor:
+* `Background`, the default: Crossplane drops its finalizer and Kubernetes
+  garbage collects the composed resources.
+* `Foreground`: Crossplane deletes the composed resources itself and keeps the
+  XR until they're gone.
+* `Pipeline`: the pipeline keeps running, and Crossplane deletes each composed
+  resource once the pipeline stops desiring it.
 
-* Function-ordered deletion may add constraints, holding a resource longer than
-  the graph would.
-* Crossplane never deletes a resource the persisted graph still blocks,
-  whatever the pipeline returns.
-* When the pipeline can't run, because the function package is gone, its image
-  can't be pulled, or the Composition was deleted before its XRs, teardown
-  proceeds from the graph alone rather than falling back to unordered deletion.
+The two features complement each other. Ordering gives core a graph it can act
+on with nothing but the XR. Function-controlled deletion lets a function take
+part in deletion while its pipeline is available, for decisions a static edge
+can't express. When both are enabled, the persisted graph is the floor: a
+composed resource is deleted only once the pipeline no longer desires it and
+nothing the persisted graph knows depends on it. Neither can make the other
+delete sooner; either can make a resource wait.
+
+| Deletion | Ordering off | Ordering on |
+|---|---|---|
+| `Background` | Finalizer dropped, Kubernetes cascades | Finalizer held, graph waves |
+| `Foreground` | Everything deleted at once, XR waits | Graph waves, XR waits |
+| `Pipeline` | The pipeline decides | The pipeline decides, and the graph holds back anything something still depends on |
+| `--cascade=foreground`, any policy | Kubernetes cascades | Kubernetes cascades, with a warning that ordering was ignored |
+
+The `Pipeline` policy is where the two can disagree. While the XR is being
+deleted the persisted edges are binding (see
+[Resources Leaving Desired State](#resources-leaving-desired-state)):
+
+* A function that drops everything at once still sees its resources deleted in
+  graph order.
+* A function that drops a dependency while it still desires the dependent has
+  the dependency held back, reported `deadlocked` in `pendingResources`, with a
+  warning event, until the function drops the dependent too.
+* A function that reverses an edge wins: the persisted edge would close a cycle
+  with the declared one, so it isn't kept.
+* A function that keeps desiring a resource keeps it. The graph never deletes
+  anything on its own.
+
+The prototype covers each of these with unit tests, and the end-to-end tests
+`PipelineDeletionIsOrdered` and `PipelineDeletionHoldsADependency` cover the
+first two against a real cluster.
+
+When the pipeline can't run, because the function package is gone, its image
+can't be pulled, or the Composition was deleted before its XRs,
+function-controlled deletion holds a `Pipeline` XR rather than guess. Ordering
+doesn't change that. With the `Background` and `Foreground` policies no function is
+ever called, and switching a stuck XR's Composition to one of them, which needs
+no working pipeline, lets teardown proceed from the graph alone rather than all
+at once. Falling back to the graph automatically is
+[future work](#future-work).
 
 What the persisted graph adds is that ordered teardown needs no pipeline run at
 all. The graph is persisted on the XR in
@@ -1327,10 +1400,11 @@ image unpullable, its endpoint down. lsviben's proof of concept, discussed on
 [#7242](https://github.com/crossplane/crossplane/pull/7242), raises exactly this
 case: a Composition deleted before its XRs, which is easy to do by deleting a
 Configuration, and which leaves those XRs unable to be torn down in order at
-all. The discussion there settles on falling back to unordered deletion. A
-persisted graph holds through all of it, because core needs nothing but the XR —
-which is the state every XR reaches eventually. With both proposals in place,
-that fallback becomes ordered by the graph instead.
+all. The discussion there settled on holding such an XR until someone
+intervenes, and #8000 does. A persisted graph holds through all of it, because
+core needs nothing but the XR — which is the state every XR reaches eventually.
+With ordering, the intervention - switching the XR's Composition to
+`Foreground` - tears it down in graph order rather than all at once.
 
 Declaring edges also covers ground that function-controlled deletion, on its
 own, leaves to each function:
@@ -1419,6 +1493,12 @@ own, leaves to each function:
   real use: it is worth revisiting if users hit the heuristic's early-release
   window, or need to wait on conditions like a Deployment's `Available` or a
   Job's `Complete`.
+* **Falling back to the graph when a `Pipeline` XR's pipeline can't run.**
+  Function-controlled deletion holds such an XR until someone switches its
+  Composition's policy. With a persisted graph, Crossplane could tear it down
+  in graph order on its own after the pipeline has failed for long enough. That
+  needs a definition of "long enough" that doesn't delete resources a briefly
+  unavailable function would have kept, so it is deferred.
 * **Persisted lifecycle.** See
   [Persisting Dependencies](#persisting-dependencies-in-speccrossplaneresourcerefs)
   for what persisting a teardown-affecting lifecycle would take.
