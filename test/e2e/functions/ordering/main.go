@@ -106,6 +106,14 @@ type input struct {
 	// XR is alive.
 	Remove []string `json:"remove"`
 
+	// RemoveWhenDeleting names resources to drop from desired state while the
+	// XR is being deleted, on top of Remove. With the Pipeline deletion policy
+	// the pipeline keeps running while the XR is deleted, and what it drops is
+	// what Crossplane deletes, so this scripts a function-controlled deletion.
+	// Names it doesn't list stay desired, which is how a test makes the
+	// function disagree with the dependency graph.
+	RemoveWhenDeleting []string `json:"removeWhenDeleting"`
+
 	// DropRemovedEdges omits every edge that names a removed resource, the way
 	// a function that emits edges alongside its desired resources would. By
 	// default the function keeps declaring them. With this set, ordering the
@@ -189,6 +197,12 @@ func (f *function) RunFunction(_ context.Context, req *fnv1.RunFunctionRequest) 
 	remove := map[string]bool{}
 	for _, n := range in.Remove {
 		remove[n] = true
+	}
+
+	if _, deleting := xr.GetFields()["metadata"].GetStructValue().GetFields()["deletionTimestamp"]; deleting {
+		for _, n := range in.RemoveWhenDeleting {
+			remove[n] = true
+		}
 	}
 
 	rsp := &fnv1.RunFunctionResponse{
