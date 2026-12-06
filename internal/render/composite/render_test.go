@@ -1028,8 +1028,10 @@ func TestRenderDeletion(t *testing.T) {
 			},
 		})
 	}
+	// Crossplane records each reference's composition resource name, which in
+	// these tests is also the composed resource's name.
 	ref := func(name string) map[string]any {
-		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": name}
+		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": name, "resourceName": name}
 	}
 
 	// Flags with function-controlled deletion enabled.

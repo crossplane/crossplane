@@ -52,6 +52,7 @@ type Command struct {
 	Timeout time.Duration `default:"2m" help:"Timeout for the render operation."`
 
 	EnableFunctionControlledDeletion bool `group:"Alpha Features:" help:"Render deleted XRs as Crossplane would delete them using their Composition's deletion policy."`
+	EnableComposedResourceOrdering   bool `group:"Alpha Features:" help:"Render as a Crossplane with composed resource ordering enabled does: functions are told dependencies are supported, and the ones they declare hold resources back."`
 
 	// stdin and stdout default to os.Stdin/os.Stdout. They are unexported
 	// so they don't expand the production API surface; in-package tests can
@@ -101,6 +102,10 @@ func (c *Command) Run(log logging.Logger) error {
 	ff := &feature.Flags{}
 	if c.EnableFunctionControlledDeletion {
 		ff.Enable(features.EnableAlphaFunctionControlledDeletion)
+	}
+
+	if c.EnableComposedResourceOrdering {
+		ff.Enable(features.EnableAlphaComposedResourceOrdering)
 	}
 
 	switch in := req.GetInput().(type) {

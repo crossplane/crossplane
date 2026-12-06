@@ -1,0 +1,95 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: xorderings.ordering.example.org
+spec:
+  compositeTypeRef:
+    apiVersion: ordering.example.org/v1alpha1
+    kind: XOrdering
+  mode: Pipeline
+  pipeline:
+  - step: compose-in-order
+    functionRef:
+      name: function-ordering
+    input:
+      apiVersion: ordering.fn.crossplane.io/v1alpha1
+      kind: Input
+      # A platform-shaped graph: a network, a cluster with two node pools,
+      # add-ons installed into it, and a model-serving app on top. 26
+      # resources, 38 edges, 9 waves, with wide fan-in at the cluster, fan-out
+      # from the provider config, and several edges that skip waves (the KMS
+      # key, the DNS zone). Findings 8 and 9 in notes-scale-findings.md were
+      # measured on it.
+      #
+      # It composes for the ordering e2e suite's XOrdering, not the scale
+      # harness's XScale: apply the suite's setup/ (function, provider, XRD),
+      # then this in place of its Composition, then its xr.yaml. All under
+      # test/e2e/manifests/apiextensions/composition/ordering/.
+      readyAfter: 3s
+      deleteAfter: 2s
+      resources:
+      - vpc
+      - kms-key
+      - iam-role
+      - dns-zone
+      - subnet-a
+      - subnet-b
+      - subnet-c
+      - sg-cluster
+      - nat-gateway
+      - cluster
+      - database
+      - backup
+      - nodepool-cpu
+      - nodepool-gpu
+      - provider-config
+      - cert-manager
+      - envoy-gateway
+      - prometheus
+      - gpu-operator
+      - gateway
+      - certificate
+      - model-server
+      - route
+      - dashboard
+      - alerts
+      - audit-log
+      edges:
+      - {resource: subnet-a,        dependsOn: vpc}
+      - {resource: subnet-b,        dependsOn: vpc}
+      - {resource: subnet-c,        dependsOn: vpc}
+      - {resource: sg-cluster,      dependsOn: vpc}
+      - {resource: nat-gateway,     dependsOn: subnet-a}
+      - {resource: cluster,         dependsOn: subnet-a}
+      - {resource: cluster,         dependsOn: subnet-b}
+      - {resource: cluster,         dependsOn: subnet-c}
+      - {resource: cluster,         dependsOn: sg-cluster}
+      - {resource: cluster,         dependsOn: iam-role}
+      - {resource: cluster,         dependsOn: kms-key}
+      - {resource: database,        dependsOn: subnet-b}
+      - {resource: database,        dependsOn: kms-key}
+      - {resource: backup,          dependsOn: database}
+      - {resource: nodepool-cpu,    dependsOn: cluster}
+      - {resource: nodepool-gpu,    dependsOn: cluster}
+      - {resource: nodepool-gpu,    dependsOn: nat-gateway}
+      - {resource: provider-config, dependsOn: cluster}
+      - {resource: cert-manager,    dependsOn: provider-config}
+      - {resource: envoy-gateway,   dependsOn: provider-config}
+      - {resource: envoy-gateway,   dependsOn: cert-manager}
+      - {resource: prometheus,      dependsOn: provider-config}
+      - {resource: gpu-operator,    dependsOn: provider-config}
+      - {resource: gpu-operator,    dependsOn: nodepool-gpu}
+      - {resource: gateway,         dependsOn: envoy-gateway}
+      - {resource: gateway,         dependsOn: dns-zone}
+      - {resource: certificate,     dependsOn: cert-manager}
+      - {resource: certificate,     dependsOn: dns-zone}
+      - {resource: model-server,    dependsOn: gpu-operator}
+      - {resource: model-server,    dependsOn: nodepool-cpu}
+      - {resource: model-server,    dependsOn: database}
+      - {resource: route,           dependsOn: model-server}
+      - {resource: route,           dependsOn: gateway}
+      - {resource: route,           dependsOn: certificate}
+      - {resource: dashboard,       dependsOn: prometheus}
+      - {resource: dashboard,       dependsOn: route}
+      - {resource: alerts,          dependsOn: prometheus}
+      - {resource: audit-log,       dependsOn: kms-key}

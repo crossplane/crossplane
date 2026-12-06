@@ -1,0 +1,31 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: xorderings.ordering.example.org
+spec:
+  compositeTypeRef:
+    apiVersion: ordering.example.org/v1alpha1
+    kind: XOrdering
+  mode: Pipeline
+  deletionPolicy: Pipeline
+  pipeline:
+  - step: compose-in-order
+    functionRef:
+      name: function-ordering
+    input:
+      # first <- second <- third, but once the XR is deleted the function drops
+      # only first - the resource everything else depends on - and stops
+      # declaring its edges. It disagrees with the graph. Crossplane must not
+      # delete first while second still exists, so first is held back and
+      # reported deadlocked until the function changes its mind.
+      apiVersion: ordering.fn.crossplane.io/v1alpha1
+      kind: Input
+      sequence:
+      - first
+      - second
+      - third
+      readyAfter: 1s
+      deleteAfter: 5s
+      removeWhenDeleting:
+      - first
+      dropRemovedEdges: true
