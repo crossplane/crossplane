@@ -118,7 +118,9 @@ func (s subject) get(ctx context.Context, c *envconf.Config, into *unstructured.
 func init() {
 	environment.AddTestSuite(SuiteComposedResourceOrdering,
 		config.WithHelmInstallOpts(
-			helm.WithArgs("--set args={--debug,--enable-composed-resource-ordering}"),
+			// Function-controlled deletion too, so the suite covers how the
+			// dependency graph composes with Composition deletion policies.
+			helm.WithArgs("--set args={--debug,--enable-composed-resource-ordering,--enable-function-controlled-deletion}"),
 		),
 		config.WithLabelsToSelect(features.Labels{
 			config.LabelTestSuite: []string{SuiteComposedResourceOrdering},
@@ -1375,6 +1377,151 @@ func TestComposedResourceOrderingReportsContradiction(t *testing.T) {
 			WithTeardown("DeleteComposition", funcs.AllOf(
 				funcs.DeleteResources(manifests, "contradiction/composition-before.yaml"),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "contradiction/composition-before.yaml"),
+			)).
+			WithTeardown("DeletePrerequisites", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "setup/*.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(3*time.Minute, manifests, "setup/*.yaml"),
+			)).
+			Feature(),
+	)
+}
+
+// xrRecordsDeletionPolicy waits for the XR to record the supplied deletion
+// policy from its Composition. Crossplane uses the recorded policy when the XR
+// is deleted, so a test of a policy must check it took before deleting.
+func xrRecordsDeletionPolicy(policy string) features.Func {
+	return func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+		t.Helper()
+
+		var got string
+
+		err := wait.For(func(context.Context) (bool, error) {
+			xr := &unstructured.Unstructured{}
+			if err := modernSubject.get(ctx, c, xr); err != nil {
+				return false, err
+			}
+
+			got, _, _ = unstructured.NestedString(xr.Object, "status", "crossplane", "deletionPolicy")
+
+			return got == policy, nil
+		}, wait.WithTimeout(time.Minute), wait.WithInterval(time.Second))
+		if err != nil {
+			t.Fatalf("the XR never recorded the %s deletion policy (recorded %q): %v. Is Crossplane running with --enable-function-controlled-deletion?", policy, got, err)
+		}
+
+		return ctx
+	}
+}
+
+func TestComposedResourceOrderingPipelineDeletionIsOrdered(t *testing.T) {
+	manifests := "test/e2e/manifests/apiextensions/composition/ordering"
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that an XR with the Pipeline deletion policy, whose function drops every composed resource and edge at once when the XR is deleted, still deletes them in the order of the graph persisted on the XR. The graph is the floor under function-controlled deletion.").
+			WithLabel(LabelArea, LabelAreaAPIExtensions).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, SuiteComposedResourceOrdering).
+			WithSetup("PrerequisitesAreCreated", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "setup/*.yaml"),
+				funcs.ResourcesCreatedWithin(30*time.Second, manifests, "setup/*.yaml"),
+				funcs.ResourcesHaveConditionWithin(1*time.Minute, manifests, "setup/definition.yaml", apiextensionsv1.WatchingComposite()),
+				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "setup/functions.yaml", pkgv1.Healthy(), pkgv1.Active()),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "setup/provider.yaml", pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			Assess("UseThePipelinePolicyComposition", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "pipeline-deletion/composition.yaml"),
+				funcs.ResourcesCreatedWithin(30*time.Second, manifests, "pipeline-deletion/composition.yaml"),
+			)).
+			Assess("CreateXR", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "xr.yaml"),
+				funcs.ResourcesCreatedWithin(30*time.Second, manifests, "xr.yaml"),
+			)).
+			Assess("XRIsReady",
+				funcs.ResourcesHaveConditionWithin(1*time.Minute, manifests, "xr.yaml", xpv2.Available()),
+			).
+			Assess("XRRecordsThePipelinePolicy", xrRecordsDeletionPolicy("Pipeline")).
+			Assess("GraphIsPersistedOnTheXR", xrReferencesCarryGraph()).
+			Assess("DeleteXR",
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "xr.yaml", metav1.DeletePropagationBackground),
+			).
+			Assess("OnlyTheLeafIsDeleting",
+				composedStateIs(map[string]bool{"first": false, "second": false, "third": true}),
+			).
+			Assess("ThenSecondIsDeleting",
+				composedStateIs(map[string]bool{"first": false, "second": true}),
+			).
+			Assess("ThenFirstIsDeleting",
+				composedStateIs(map[string]bool{"first": true}),
+			).
+			Assess("XRIsGone",
+				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "xr.yaml"),
+			).
+			WithTeardown("DeleteComposition", funcs.AllOf(
+				funcs.DeleteResources(manifests, "pipeline-deletion/composition.yaml"),
+				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "pipeline-deletion/composition.yaml"),
+			)).
+			WithTeardown("DeletePrerequisites", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "setup/*.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(3*time.Minute, manifests, "setup/*.yaml"),
+			)).
+			Feature(),
+	)
+}
+
+func TestComposedResourceOrderingPipelineDeletionHoldsADependency(t *testing.T) {
+	manifests := "test/e2e/manifests/apiextensions/composition/ordering"
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that when an XR with the Pipeline deletion policy is deleted and its function drops a resource that a still-desired resource depends on, Crossplane holds the dependency back and reports it deadlocked rather than deleting it out of order, and finishes the teardown in order once the function drops the rest.").
+			WithLabel(LabelArea, LabelAreaAPIExtensions).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, SuiteComposedResourceOrdering).
+			WithSetup("PrerequisitesAreCreated", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "setup/*.yaml"),
+				funcs.ResourcesCreatedWithin(30*time.Second, manifests, "setup/*.yaml"),
+				funcs.ResourcesHaveConditionWithin(1*time.Minute, manifests, "setup/definition.yaml", apiextensionsv1.WatchingComposite()),
+				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "setup/functions.yaml", pkgv1.Healthy(), pkgv1.Active()),
+				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "setup/provider.yaml", pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			Assess("UseTheConflictingComposition", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "pipeline-deletion/composition-conflict.yaml"),
+				funcs.ResourcesCreatedWithin(30*time.Second, manifests, "pipeline-deletion/composition-conflict.yaml"),
+			)).
+			Assess("CreateXR", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "xr.yaml"),
+				funcs.ResourcesCreatedWithin(30*time.Second, manifests, "xr.yaml"),
+			)).
+			Assess("XRIsReady",
+				funcs.ResourcesHaveConditionWithin(1*time.Minute, manifests, "xr.yaml", xpv2.Available()),
+			).
+			Assess("XRRecordsThePipelinePolicy", xrRecordsDeletionPolicy("Pipeline")).
+			Assess("GraphIsPersistedOnTheXR", xrReferencesCarryGraph()).
+			Assess("DeleteXR",
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "xr.yaml", metav1.DeletePropagationBackground),
+			).
+			Assess("FirstIsReportedDeadlocked", pendingIs(1*time.Minute, func(pending []map[string]any) string {
+				first := pendingEntry(pending, "first")
+				if first == nil || first["operation"] != "Delete" || first["deadlocked"] != true {
+					return "want first pending deletion and deadlocked"
+				}
+
+				return ""
+			})).
+			Assess("NothingIsDeleted", composedStateStays(15*time.Second, exists("first", "second", "third"))).
+			Assess("TheFunctionDropsTheRest", funcs.ApplyResources(FieldManager, manifests, "pipeline-deletion/composition.yaml")).
+			Assess("OnlyTheLeafIsDeleting",
+				composedStateIs(map[string]bool{"first": false, "second": false, "third": true}),
+			).
+			Assess("ThenSecondIsDeleting",
+				composedStateIs(map[string]bool{"first": false, "second": true}),
+			).
+			Assess("ThenFirstIsDeleting",
+				composedStateIs(map[string]bool{"first": true}),
+			).
+			Assess("XRIsGone",
+				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "xr.yaml"),
+			).
+			WithTeardown("DeleteComposition", funcs.AllOf(
+				funcs.DeleteResources(manifests, "pipeline-deletion/composition.yaml"),
+				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "pipeline-deletion/composition.yaml"),
 			)).
 			WithTeardown("DeletePrerequisites", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "setup/*.yaml", metav1.DeletePropagationForeground),

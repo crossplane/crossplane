@@ -106,6 +106,14 @@ type input struct {
 	// XR is alive.
 	Remove []string `json:"remove"`
 
+	// RemoveWhenDeleting names resources to drop from desired state while the
+	// XR is being deleted, on top of Remove. With the Pipeline deletion policy
+	// the pipeline keeps running while the XR is deleted, and what it drops is
+	// what Crossplane deletes, so this scripts a function-controlled deletion.
+	// Names it doesn't list stay desired, which is how a test makes the
+	// function disagree with the dependency graph.
+	RemoveWhenDeleting []string `json:"removeWhenDeleting"`
+
 	// DropRemovedEdges omits every edge that names a removed resource, the way
 	// a function that emits edges alongside its desired resources would. By
 	// default the function keeps declaring them. With this set, ordering the
@@ -163,6 +171,23 @@ func (i *input) names() []string {
 	return out
 }
 
+// removed returns the names to drop from desired state: Remove, plus
+// RemoveWhenDeleting while the supplied XR is being deleted.
+func (i *input) removed(xr *structpb.Struct) map[string]bool {
+	remove := map[string]bool{}
+	for _, n := range i.Remove {
+		remove[n] = true
+	}
+
+	if _, deleting := xr.GetFields()["metadata"].GetStructValue().GetFields()["deletionTimestamp"]; deleting {
+		for _, n := range i.RemoveWhenDeleting {
+			remove[n] = true
+		}
+	}
+
+	return remove
+}
+
 type function struct {
 	fnv1.UnimplementedFunctionRunnerServiceServer
 
@@ -186,10 +211,7 @@ func (f *function) RunFunction(_ context.Context, req *fnv1.RunFunctionRequest) 
 	xr := req.GetObserved().GetComposite().GetResource()
 	ns := xr.GetFields()["metadata"].GetStructValue().GetFields()["namespace"].GetStringValue()
 
-	remove := map[string]bool{}
-	for _, n := range in.Remove {
-		remove[n] = true
-	}
+	remove := in.removed(xr)
 
 	rsp := &fnv1.RunFunctionResponse{
 		Meta:    &fnv1.ResponseMeta{Tag: req.GetMeta().GetTag(), Ttl: durationpb.New(60_000_000_000)},
@@ -274,7 +296,7 @@ func (f *function) RunFunction(_ context.Context, req *fnv1.RunFunctionRequest) 
 	}
 
 	if in.DropRemovedEdges {
-		rsp.Dependencies.Items = slices.DeleteFunc(rsp.Dependencies.Items, func(d *fnv1.Dependency) bool {
+		rsp.Dependencies.Items = slices.DeleteFunc(rsp.GetDependencies().GetItems(), func(d *fnv1.Dependency) bool {
 			return remove[d.GetResource()] || remove[d.GetComposedResource()]
 		})
 	}
