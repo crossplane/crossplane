@@ -1,5 +1,15 @@
 # Remote e2e results: composed resource ordering
 
+> **History.** This note predates the prototype being squashed onto main with
+> function-controlled deletion
+> ([#8000](https://github.com/crossplane/crossplane/pull/8000)). Its results are
+> from `v2.5.0-ordering` builds and haven't been rerun against the integrated
+> build. The commit hashes it cites are on the prototype's earlier history, kept
+> on
+> [`composed-resource-ordering-prototype-history`](https://github.com/stevendborrelli/crossplane/commits/composed-resource-ordering-prototype-history)
+> and, for the earliest runs,
+> [`composed-resource-ordering-release`](https://github.com/stevendborrelli/crossplane/commits/composed-resource-ordering-release).
+
 This document covers the results of running the prototype graph engine
 against [Modelplane's](https://modelplane.ai) e2e test to validate ordered
 creation and deletion of resources in PR [#7841](https://github.com/crossplane/crossplane/pull/7841).

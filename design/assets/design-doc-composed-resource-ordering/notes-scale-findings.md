@@ -1,5 +1,15 @@
 # Ordering at scale: what paced each run
 
+> **History.** This note predates the prototype being squashed onto main with
+> function-controlled deletion
+> ([#8000](https://github.com/crossplane/crossplane/pull/8000)). Its
+> measurements are from `v2.5.0-ordering` builds. The integration changed
+> deletion, not the creation path these runs paced. The commit hashes it cites
+> are on the prototype's earlier history, kept on
+> [`composed-resource-ordering-prototype-history`](https://github.com/stevendborrelli/crossplane/commits/composed-resource-ordering-prototype-history)
+> and, for the earliest runs,
+> [`composed-resource-ordering-release`](https://github.com/stevendborrelli/crossplane/commits/composed-resource-ordering-release).
+
 This note covers running scale tests against the DAG engine.
 
 The test were run on a 8-vCPU GCE VM running kind, with Crossplane built from this
