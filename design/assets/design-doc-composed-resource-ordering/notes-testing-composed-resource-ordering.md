@@ -201,6 +201,8 @@ Each is a standalone Composition under `$M` - apply one, then apply the XR in
 | `cbd/composition-before.yaml`, then `cbd/composition-after.yaml` | A create-before-destroy replacement: the new resource exists before the old one goes. |
 | `contradiction/composition-before.yaml`, then `contradiction/composition.yaml` | A graph that contradicts desired state, reported as deadlocked rather than left to stall. |
 | `required/composition.yaml`, with `environmentconfig.yaml` | A resource waiting on an EnvironmentConfig the XR requires but doesn't compose. |
+| `pipeline-deletion/composition.yaml` | A `Pipeline` deletion policy whose function drops everything at once when the XR is deleted. The graph still deletes them a wave at a time. Needs function-controlled deletion on. |
+| `pipeline-deletion/composition-conflict.yaml`, then `pipeline-deletion/composition.yaml` | Delete the XR while the first is applied: its function drops the resource the others depend on, which is held back and reported `deadlocked`. Applying the second lets teardown finish in order. Needs function-controlled deletion on. |
 
 The nested graph is the most informative. In one terminal:
 
@@ -461,9 +463,9 @@ render, whatever it did on a cluster.
 ./nix.sh run .#e2e -- --test-suite=composed-resource-ordering
 ```
 
-The suite installs Crossplane with the feature flag set, and pins the function
-and provider by tag, so a change to either needs republishing before the tests
-see it. Each test is built around an assertion that composition *without* a
+The suite installs Crossplane with `--enable-composed-resource-ordering` and
+`--enable-function-controlled-deletion`, and pins the function and provider by
+tag, so a change to either needs republishing before the tests see it. Each test is built around an assertion that composition *without* a
 graph would fail, so they demonstrate ordering rather than merely exercising
 it.
 
@@ -479,12 +481,11 @@ it.
 | `TeardownIsOrderedInNestedXR` | An XR composed by another XR tears down in its own order when the parent deletes it. Crossplane deletes composed resources with background propagation when ordering is on; a foreground delete would have the garbage collector delete all of the child's resources at once. |
 | `WaitsForRequiredResource` | A composed resource that depends on a required resource isn't created until the requirement is satisfied, its dependents wait with it, and `pendingResources` names the requirement. |
 | `ReportsContradiction` | When the pipeline drops a resource another still-desired resource depends on, it isn't deleted: it's reported deadlocked, the XR is held un-ready, and both recover once the pipeline wants it again. |
+| `PipelineDeletionIsOrdered` | An XR with the `Pipeline` deletion policy whose function drops all three resources and their edges when the XR is deleted still loses them a level at a time, leaf first. Nothing the pipeline declares orders that, only the graph persisted on the XR. |
+| `PipelineDeletionHoldsADependency` | When a `Pipeline` function drops the resource everything else depends on before its dependents, that resource is reported deadlocked and nothing is deleted. Once the function drops the rest, teardown finishes in order. |
 
-The nine tests before `RemovalIsOrdered` took about seven minutes on an 8 vCPU
-machine, not counting building Crossplane, with the circuit breaker at its
-defaults. `CreatesInWaves` is the longest, at just under two minutes.
-`RemovalIsOrdered` hasn't been timed yet; its waves are the same as
-`TeardownIsOrdered`'s.
+The suite is part of the CI e2e matrix, where its job takes about 15 minutes
+including cluster setup, with the circuit breaker at its defaults. `CreatesInWaves` is the longest test, at just under two minutes.
 
 ## Rebuilding the function
 
