@@ -23,6 +23,7 @@ import (
 	"math/rand"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -46,6 +47,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/unstructured/claim"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/unstructured/composite"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/unstructured/reference"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
@@ -53,6 +55,7 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/controller/apiextensions/composite/dependency"
 	"github.com/crossplane/crossplane/v2/internal/engine"
 	"github.com/crossplane/crossplane/v2/internal/features"
+	"github.com/crossplane/crossplane/v2/internal/xfn/ordering"
 )
 
 const (
@@ -73,17 +76,19 @@ const (
 	errRemoveFinalizer      = "cannot remove composite resource finalizer"
 	errRecordDeletionPolicy = "cannot record deletion policy"
 	errForegroundDeletion   = "ignoring deletion policy because the composite resource is being deleted with foreground propagation"
-	errSelectComp           = "cannot select Composition"
-	errSelectCompRev        = "cannot select CompositionRevision"
-	errFetchComp            = "cannot fetch Composition"
-	errConfigure            = "cannot configure composite resource"
-	errPublish              = "cannot publish connection details"
-	errWatch                = "cannot watch resource for changes"
-	errCompose              = "cannot compose resources"
-	errInvalidResources     = "some resources were invalid, check events"
-	errSyncResources        = "cannot sync composed resources"
-	errGetClaim             = "cannot get referenced claim"
-	errParseClaimRef        = "cannot parse claim reference"
+
+	errForegroundDeletionOrdering = "ignoring composed resource ordering because the composite resource is being deleted with foreground propagation"
+	errSelectComp                 = "cannot select Composition"
+	errSelectCompRev              = "cannot select CompositionRevision"
+	errFetchComp                  = "cannot fetch Composition"
+	errConfigure                  = "cannot configure composite resource"
+	errPublish                    = "cannot publish connection details"
+	errWatch                      = "cannot watch resource for changes"
+	errCompose                    = "cannot compose resources"
+	errInvalidResources           = "some resources were invalid, check events"
+	errSyncResources              = "cannot sync composed resources"
+	errGetClaim                   = "cannot get referenced claim"
+	errParseClaimRef              = "cannot parse claim reference"
 
 	reconcilePausedMsg    = "Reconciliation (including deletion) is paused via the pause annotation"
 	waitingForPipelineMsg = "Waiting for the function pipeline to delete composed resources"
@@ -246,6 +251,12 @@ type CompositionResult struct {
 
 	// Existing is how many of the XR's composed resources still exist.
 	Existing int
+	// Pending is what the ordering graph is holding back: composed resources
+	// it won't create or delete yet, and why. It goes on the XR's status,
+	// which is the only place a resource held back from creation appears at
+	// all - it has no composed resource reference, because a reference to an
+	// object that doesn't exist reads as an error rather than as waiting.
+	Pending []reference.Pending
 }
 
 // A CompositionTarget is the target of a composition event or condition.
@@ -401,6 +412,25 @@ func WithConnectionPublishers(p ...ConnectionPublisher) ReconcilerOption {
 func WithComposer(c Composer) ReconcilerOption {
 	return func(r *Reconciler) {
 		r.resource = c
+	}
+}
+
+// WithOrderedTeardown specifies how the Reconciler should observe and delete
+// composed resources when an XR is deleted, and enables ordered teardown:
+// rather than dropping its finalizer and letting Kubernetes cascade in no
+// particular order, the Reconciler deletes the XR's composed resources leaves
+// first, using the dependency graph persisted in its references.
+//
+// The persisted graph is the floor under every Composition deletion policy.
+// An XR with the Background or Foreground policy tears down in graph waves. An
+// XR with the Pipeline policy keeps running its pipeline, and the composer
+// won't delete a resource the graph still blocks. It supersedes
+// WithForegroundDeletion.
+func WithOrderedTeardown(o ComposedResourceObserver, gc ComposedResourceGarbageCollector) ReconcilerOption {
+	return func(r *Reconciler) {
+		r.ordering = true
+		r.observer = o
+		r.gc = gc
 	}
 }
 
@@ -562,6 +592,11 @@ type Reconciler struct {
 
 	resource Composer
 
+	// Whether to tear an XR's composed resources down in the dependency order
+	// persisted in its references when the XR is deleted. It uses observer and
+	// gc, below.
+	ordering bool
+
 	// Used to dynamically start watches for the resources an XR depends on.
 	controllerName string
 	engine         WatchStarter
@@ -573,7 +608,8 @@ type Reconciler struct {
 
 	circuit circuit.Breaker
 
-	// Used for the Foreground deletion policy.
+	// Used when the XR deletes its own composed resources: for the Foreground
+	// deletion policy, and for ordered teardown.
 	observer ComposedResourceObserver
 	gc       ComposedResourceGarbageCollector
 
@@ -677,19 +713,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return r.finishDelete(ctx, updateCtx, log, status, xr)
 		}
 
-		// Without deletion policies, defer to Kubernetes garbage collection.
-		if !r.features.Enabled(features.EnableAlphaFunctionControlledDeletion) {
-			return r.finishDelete(ctx, updateCtx, log, status, xr)
+		// Use the policy the XR recorded. Its Composition may have changed or
+		// be gone. Without deletion policies every XR is Background.
+		policy := v1.CompositionDeletionPolicyBackground
+		if r.features.Enabled(features.EnableAlphaFunctionControlledDeletion) {
+			policy = deletionPolicy(xr)
 		}
 
-		// Use the policy the XR recorded. Its Composition may have changed or
-		// be gone.
-		policy := deletionPolicy(xr)
-
 		// With foreground propagation Kubernetes is already deleting the
-		// composed resources. Defer to it rather than fight it.
+		// composed resources, all at once. Defer to it rather than fight it,
+		// but say what that costs.
 		if slices.Contains(xr.GetFinalizers(), metav1.FinalizerDeleteDependents) {
-			if policy != v1.CompositionDeletionPolicyBackground {
+			switch {
+			case r.ordering && len(EdgesFromRefs(xr.GetComposedResourceReferences())) > 0:
+				log.Debug(errForegroundDeletionOrdering, "deletion-policy", policy)
+				r.record.Event(xr, event.Warning(reasonDelete, errors.New(errForegroundDeletionOrdering)))
+			case policy != v1.CompositionDeletionPolicyBackground:
 				log.Debug(errForegroundDeletion, "deletion-policy", policy)
 				r.record.Event(xr, event.Warning(reasonDelete, errors.New(errForegroundDeletion)))
 			}
@@ -697,20 +736,29 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return r.finishDelete(ctx, updateCtx, log, status, xr)
 		}
 
-		switch policy {
-		case v1.CompositionDeletionPolicyForeground:
+		switch {
+		case policy == v1.CompositionDeletionPolicyPipeline:
+			// Keep running the pipeline until it stops desiring composed
+			// resources and they're gone. With ordering the persisted graph
+			// is the floor: the composer won't delete a resource the graph
+			// still blocks, whatever the pipeline desires.
+			log.Debug("Running the function pipeline to delete composed resources")
+			status.MarkConditions(xpv2.Deleting().WithMessage(waitingForPipelineMsg))
+		case policy == v1.CompositionDeletionPolicyForeground, r.ordering:
 			// Delete the composed resources ourselves, rather than deleting
 			// the XR again with foreground propagation and letting Kubernetes
 			// do it. Kubernetes would delete a composed XR with foreground
 			// propagation too, so a nested XR with the Pipeline policy would
-			// skip its pipeline.
-			return r.deleteInForeground(ctx, updateCtx, log, status, xr)
-		case v1.CompositionDeletionPolicyPipeline:
-			// Keep running the pipeline until it stops desiring composed
-			// resources and they're gone.
-			log.Debug("Running the function pipeline to delete composed resources")
-			status.MarkConditions(xpv2.Deleting().WithMessage(waitingForPipelineMsg))
-		case v1.CompositionDeletionPolicyBackground:
+			// skip its pipeline, and a nested XR with a graph would skip its
+			// ordering.
+			//
+			// With ordering this applies to the Background policy too.
+			// Ordering deletes composed resources with background propagation
+			// so a nested XR can order its own teardown, which leaves holding
+			// our finalizer until they're gone as the only thing keeping
+			// deletion bottom up. Without a graph it's one wave.
+			return r.deleteInForeground(ctx, updateCtx, log, status, statusBefore, xr)
+		default:
 			return r.finishDelete(ctx, updateCtx, log, status, xr)
 		}
 	} else if err := r.composite.AddFinalizer(ctx, xr); err != nil {
@@ -965,8 +1013,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		if !cd.Synced {
 			log.Debug("Composed resource is not yet valid", "id", id)
-			unsynced = append(unsynced, id)
-			r.record.Event(xr, event.Normal(reasonCompose, fmt.Sprintf("Composed resource %q is not yet valid", id)))
+			message := fmt.Sprintf("Composed resource %q is not yet valid", id)
+			if cd.Reason != "" {
+				message = fmt.Sprintf("%s: %s", message, cd.Reason)
+				unsynced = append(unsynced, fmt.Sprintf("%s: %s", id, cd.Reason))
+			} else {
+				unsynced = append(unsynced, id)
+			}
+			r.record.Event(xr, event.Normal(reasonCompose, message))
 		}
 
 		if !cd.Ready {
@@ -975,6 +1029,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			r.record.Event(xr, event.Normal(reasonCompose, fmt.Sprintf("Composed resource %q is not yet ready", id)))
 		}
 	}
+
+	// What ordering is holding back, so it can be read off the XR rather than
+	// parsed out of a message. This rides on the status write below, which
+	// only happens when status has actually changed - so an unchanged set
+	// costs nothing.
+	xr.SetPendingResources(res.Pending)
 
 	synced := xpv2.ReconcileSuccess()
 	if len(unsynced) > 0 {
@@ -1027,7 +1087,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 // deleteInForeground deletes the XR's composed resources, and removes its
 // finalizer once they're gone.
-func (r *Reconciler) deleteInForeground(ctx, updateCtx context.Context, log logging.Logger, status conditions.ConditionSet, xr *composite.Unstructured) (reconcile.Result, error) {
+func (r *Reconciler) deleteInForeground(ctx, updateCtx context.Context, log logging.Logger, status conditions.ConditionSet, statusBefore any, xr *composite.Unstructured) (reconcile.Result, error) {
+	if r.ordering {
+		return r.deleteInOrder(ctx, updateCtx, log, status, statusBefore, xr)
+	}
+
 	observed, err := r.observer.ObserveComposedResources(ctx, xr)
 	if err != nil {
 		err = errors.Wrap(err, errGetExistingCDs)
@@ -1089,6 +1153,82 @@ func (r *Reconciler) deleteInForeground(ctx, updateCtx context.Context, log logg
 	}
 
 	return reconcile.Result{RequeueAfter: jitter(r.effectivePollInterval(xr))}, nil
+}
+
+// deleteInOrder deletes an XR's composed resources in the dependency order
+// persisted in its references, one wave per reconcile, and finishes deleting
+// the XR once they're gone. See teardown.
+func (r *Reconciler) deleteInOrder(ctx, updateCtx context.Context, log logging.Logger, status conditions.ConditionSet, statusBefore any, xr *composite.Unstructured) (reconcile.Result, error) {
+	status.MarkConditions(xpv2.Deleting())
+
+	done, err := r.teardown(ctx, xr, status)
+	if err != nil {
+		if kerrors.IsConflict(err) {
+			return reconcile.Result{Requeue: true}, nil
+		}
+
+		r.record.Event(xr, event.Warning(reasonDelete, err))
+		status.MarkConditions(xpv2.ReconcileError(err))
+		_ = r.client.Status().Update(updateCtx, xr)
+
+		return reconcile.Result{}, err
+	}
+
+	if done {
+		return r.finishDelete(ctx, updateCtx, log, status, xr)
+	}
+
+	// If Crossplane restarted while this XR was deleting, it never tracked the
+	// XR's composed resources. Track what its references name, so each one
+	// going wakes the XR for the next wave.
+	refs := xr.GetComposedResourceReferences()
+	deps := make([]dependency.Reference, 0, len(refs))
+	for _, ref := range refs {
+		ns := ref.Namespace
+		if xr.GetNamespace() != "" {
+			ns = xr.GetNamespace()
+		}
+
+		deps = append(deps, dependency.Reference{
+			GVK:       schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind),
+			Namespace: ns,
+			Name:      ref.Name,
+		})
+	}
+	r.tracker.Track(client.ObjectKeyFromObject(xr), deps, nil)
+
+	if err := r.startWatches(ctx, log); err != nil {
+		r.record.Event(xr, event.Warning(reasonDelete, err))
+		status.MarkConditions(xpv2.ReconcileError(err))
+		_ = r.client.Status().Update(updateCtx, xr)
+
+		return reconcile.Result{}, err
+	}
+
+	// Composed resources are still being deleted. A watch on them wakes us as
+	// each one goes, so this is only a backstop for when watches are degraded.
+	//
+	// It must not be zero. Realtime compositions disable polling, so
+	// effectivePollInterval returns zero, and a zero RequeueAfter would never
+	// requeue a teardown whose watches missed an event.
+	wait := r.effectivePollInterval(xr)
+	if wait <= 0 {
+		wait = teardownBackstopInterval
+	}
+
+	// Only write if we have something new to say. A teardown wakes on every
+	// composed resource that goes, and backstops every few seconds besides, so
+	// most passes through here report the wave they reported last time.
+	// Writing that again costs an API call and - because a write to the XR is
+	// a watch event on the XR - a token from the watch circuit breaker, to
+	// tell anyone watching exactly what they already knew.
+	if !cmp.Equal(statusBefore, xr.Object["status"]) {
+		if err := r.client.Status().Update(updateCtx, xr); err != nil {
+			return reconcile.Result{}, errors.Wrap(err, errUpdateStatus)
+		}
+	}
+
+	return reconcile.Result{RequeueAfter: wait}, nil
 }
 
 // startWatches watches every kind this controller's XRs depend on.
@@ -1213,4 +1353,284 @@ func getClaimFromXR(ctx context.Context, c client.Client, xr *composite.Unstruct
 // Jitter the supplied duration by up to +/- 10%.
 func jitter(d time.Duration) time.Duration {
 	return d + time.Duration((rand.Float64()-0.5)*2*(float64(d)*0.1)) //nolint:gosec // No need for secure randomness
+}
+
+// teardownBackstopInterval is how long to wait before looking at a teardown
+// again when nothing else would wake us. Watches on the composed resources
+// normally do, so this only has to be short enough that a degraded watch
+// doesn't stall teardown, and long enough not to spin.
+const teardownBackstopInterval = 5 * time.Second
+
+// teardown deletes the composed resources of an XR that is being deleted, in
+// dependency order, one wave per call. It reports whether teardown is done -
+// i.e. whether the caller may drop the XR's finalizer.
+//
+// The graph comes from the XR's own composed resource references, not from the
+// function pipeline, which does not run during deletion. References record what
+// the pipeline declared on the last reconcile that succeeded, which is a
+// description of what was actually built and so the right order to take it
+// apart in.
+//
+// Teardown blocks rather than giving up. A composed resource that will not
+// delete - a provider that cannot reach its API, an external resource with a
+// dependency Crossplane cannot see - holds the XR until someone intervenes.
+// Abandoning the order and cascading would delete the rest out of order, which
+// is the outcome this feature exists to prevent, so the XR reports what it is
+// waiting on and waits.
+func (r *Reconciler) teardown(ctx context.Context, xr *composite.Unstructured, status conditions.ConditionSet) (bool, error) {
+	log := r.log.WithValues("request", client.ObjectKeyFromObject(xr))
+
+	// Ordered teardown isn't configured, so there's nothing to do. Dropping
+	// the finalizer lets Kubernetes cascade, as it always has.
+	if !r.ordering || r.observer == nil || r.gc == nil {
+		log.Debug("Ordered teardown is not configured; cascading")
+		xr.SetPendingResources(nil)
+
+		return true, nil
+	}
+
+	refs := xr.GetComposedResourceReferences()
+
+	edges := EdgesFromRefs(refs)
+
+	// A reference with no composition resource name can't be placed in the
+	// graph. Counting them is what lets an operator tell an XR whose pipeline
+	// declared no ordering from one whose references predate the fields that
+	// record it - both tear down in a single wave.
+	unnamed := 0
+	for _, ref := range refs {
+		if ref.ResourceName == "" {
+			unnamed++
+		}
+	}
+
+	log.Debug("Rebuilt the dependency graph from the XR's references", "references", len(refs), "edges", len(edges), "references-without-resource-name", unnamed)
+
+	observed, err := r.observer.ObserveComposedResources(ctx, xr)
+	if err != nil {
+		return false, errors.Wrap(err, errGetExistingCDs)
+	}
+
+	// Only what we control counts. The garbage collector refuses to delete a
+	// resource whose controller reference isn't ours, so a resource we don't
+	// control would be nominated by the graph every reconcile and never go -
+	// holding the XR's finalizer on something Kubernetes would never cascade
+	// to anyway. This applies whether or not the references record a graph:
+	// without one, waiting on it would hold the XR forever; with one, the
+	// same resource wedges teardown with an "already asked to delete" message
+	// that no one can act on.
+	observed = controlledBy(xr, observed)
+
+	log.Debug("Observed the composed resources that are left", "observed", len(observed))
+
+	if len(observed) == 0 {
+		xr.SetPendingResources(nil)
+		return true, nil
+	}
+
+	s := ordering.State{Composed: make(map[string]ordering.ComposedState, len(observed))}
+	for name := range observed {
+		// Everything that still exists is observed, and nothing is desired:
+		// the whole composition is going away.
+		s.Composed[string(name)] = ordering.ComposedState{Observed: true}
+	}
+
+	// Edges naming a resource that has already gone cannot hold up what's
+	// left, so drop them before deciding.
+	g, _ := ordering.New(edges...).Prune(s)
+	d := g.Decide(s)
+
+	log.Debug("Decided this teardown wave", "delete", d.Delete, "blocked", len(d.Blocked))
+
+	// Say what teardown is holding back, the same way the apply path does.
+	// The graph is rebuilt from the XR's own references here, so this needs
+	// no function to have run - and without it the field would keep whatever
+	// the last pipeline run left, which on a deleting XR means reporting
+	// resources as waiting to be created while they are being deleted.
+	xr.SetPendingResources(teardownPending(observed, d))
+
+	if len(d.Delete) == 0 {
+		// Nothing is deletable but resources remain. Waiting cannot resolve
+		// this on its own, so say what is stuck and how it is stuck.
+		status.MarkConditions(xpv2.Deleting().WithMessage(teardownBlockedMessage(observed, d)))
+		return false, nil
+	}
+
+	// Hand the garbage collector only this wave, and only the part of it we
+	// have not asked for yet. It deletes observed minus desired, so a
+	// leaf-only observed set and an empty desired set delete exactly the
+	// leaves - and it keeps the controller reference check that stops us
+	// being used to delete resources we don't own.
+	//
+	// The graph nominates the same wave every reconcile until it is gone, so
+	// without the deletion timestamp check we would write to a resource that
+	// is already deleting, over and over. The garbage collector strips the
+	// composition labels before deleting, and that write conflicts with the
+	// provider's own read-modify-write to remove its finalizer. Both sides
+	// retry, both sides keep losing, and the resource never goes: a teardown
+	// that hammers a deleting resource is a teardown that prevents it from
+	// completing.
+	leaves := make(ComposedResourceStates, len(d.Delete))
+
+	for _, name := range d.Delete {
+		cd := observed[ResourceName(name)]
+		if cd.Resource != nil && cd.Resource.GetDeletionTimestamp() != nil {
+			continue
+		}
+
+		leaves[ResourceName(name)] = cd
+	}
+
+	if len(leaves) > 0 {
+		if err := r.gc.GarbageCollectComposedResources(ctx, xr, leaves, ComposedResourceStates{}); err != nil {
+			return false, errors.Wrap(err, errGarbageCollectCDs)
+		}
+	}
+
+	status.MarkConditions(xpv2.Deleting().WithMessage(teardownWaitingMessage(observed, d.Delete)))
+
+	return false, nil
+}
+
+// controlledBy returns the composed resources whose controller reference is
+// the supplied XR.
+func controlledBy(xr metav1.Object, observed ComposedResourceStates) ComposedResourceStates {
+	out := make(ComposedResourceStates, len(observed))
+
+	for name, cd := range observed {
+		if cd.Resource == nil {
+			continue
+		}
+
+		if c := metav1.GetControllerOf(cd.Resource); c != nil && c.UID == xr.GetUID() {
+			out[name] = cd
+		}
+	}
+
+	return out
+}
+
+// teardownPending describes what teardown is holding back, for the XR's
+// status.
+//
+// Every entry is a deletion: teardown desires nothing, so a resource the graph
+// blocks is one that cannot go yet. Edges are left off - the resource still
+// has a composed resource reference, which is where its edges live, and Reason
+// names what is holding it.
+func teardownPending(observed ComposedResourceStates, d ordering.Decisions) []reference.Pending {
+	pending := make([]reference.Pending, 0, len(d.Blocked))
+
+	for name, b := range d.Blocked {
+		if !b.Blocked {
+			continue
+		}
+
+		cd, ok := observed[ResourceName(name)]
+		if !ok {
+			continue
+		}
+
+		gvk := cd.Resource.GetObjectKind().GroupVersionKind()
+		pending = append(pending, reference.Pending{
+			APIVersion:   gvk.GroupVersion().String(),
+			Kind:         gvk.Kind,
+			Name:         cd.Resource.GetName(),
+			Namespace:    cd.Resource.GetNamespace(),
+			ResourceName: name,
+			Operation:    reference.OperationDelete,
+			Reason:       b.Reason,
+			Deadlocked:   b.Deadlocked,
+		})
+	}
+
+	// Stable, so an unchanged teardown produces unchanged status and the
+	// reconciler skips the write.
+	slices.SortFunc(pending, func(a, b reference.Pending) int {
+		return strings.Compare(a.ResourceName, b.ResourceName)
+	})
+
+	return pending
+}
+
+// teardownWaitingMessage describes a teardown that has work to do.
+//
+// It distinguishes resources we are asking to delete from resources we have
+// already asked and which have not gone. The difference matters: the graph
+// keeps nominating the same leaf every reconcile whether the delete is merely
+// slow or will never complete, so without this an XR stuck forever on a
+// resource that refuses to delete reports the same cheerful progress as one
+// that is a second from finishing. Crossplane cannot tell those apart - no one
+// can, in general - but it can say which it is waiting on, so that someone
+// looking at the XR can.
+//
+// Deliberately no elapsed time. This message becomes a condition, and a
+// condition that says "deleting for 3m41s" is a different condition every
+// second: it defeats the check that skips a status write when nothing has
+// changed, so the XR is written - and every watcher woken - to report a
+// counter nobody is watching tick. The Deleting condition's
+// lastTransitionTime already records when this wave began, which is the same
+// information and costs nothing, and it stays put precisely because the
+// message no longer moves.
+func teardownWaitingMessage(observed ComposedResourceStates, deleting []string) string {
+	requested := make([]string, 0, len(deleting))
+	stuck := make([]string, 0, len(deleting))
+
+	for _, n := range deleting {
+		cd, ok := observed[ResourceName(n)]
+		if !ok {
+			continue
+		}
+
+		if cd.Resource.GetDeletionTimestamp() != nil {
+			stuck = append(stuck, n)
+			continue
+		}
+
+		requested = append(requested, n)
+	}
+
+	slices.Sort(requested)
+	slices.Sort(stuck)
+
+	switch {
+	case len(stuck) == 0:
+		return fmt.Sprintf("Deleting %d composed resource(s) in dependency order: %s. %d remaining.",
+			len(requested), strings.Join(requested, ", "), len(observed))
+
+	case len(requested) == 0:
+		// Everything this wave can delete has already been asked and is still
+		// here. Nothing else can start until it goes, so teardown is not
+		// progressing and may need someone to look at it.
+		return fmt.Sprintf("Waiting for %d composed resource(s) already asked to delete: %s. %d remaining; teardown cannot continue until they are gone, and may require manual intervention.",
+			len(stuck), strings.Join(stuck, ", "), len(observed))
+
+	default:
+		return fmt.Sprintf("Deleting %d composed resource(s) in dependency order: %s. Still waiting on: %s. %d remaining.",
+			len(requested), strings.Join(requested, ", "), strings.Join(stuck, ", "), len(observed))
+	}
+}
+
+// teardownBlockedMessage describes a teardown that cannot proceed. It names the
+// deadlocked resources first, since those are what someone has to act on.
+func teardownBlockedMessage(observed ComposedResourceStates, d ordering.Decisions) string {
+	stuck := make([]string, 0, len(observed))
+
+	for name := range observed {
+		b, ok := d.Blocked[string(name)]
+		if !ok {
+			continue
+		}
+
+		reason := b.Reason
+		if b.Deadlocked {
+			reason = "deadlocked: " + reason
+		}
+
+		stuck = append(stuck, fmt.Sprintf("%s (%s)", name, reason))
+	}
+
+	slices.Sort(stuck)
+
+	return fmt.Sprintf("Cannot delete %d remaining composed resource(s) in dependency order; manual intervention is required: %s",
+		len(observed), strings.Join(stuck, "; "))
 }

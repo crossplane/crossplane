@@ -18,12 +18,15 @@ package circuit
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -146,6 +149,145 @@ func TestNewSelfDeleteResetMapFunc(t *testing.T) {
 
 			if diff := cmp.Diff(tc.wantResetTargets, mb.resetTargetCalls); diff != "" {
 				t.Errorf("%s\nNewSelfDeleteResetMapFunc(...) ResetTarget calls: -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+// openBreaker is fully open: it drops every event, and counts what it's asked
+// to record.
+type openBreaker struct {
+	NopBreaker
+	recorded int
+}
+
+func (b *openBreaker) GetState(_ context.Context, _ types.NamespacedName) State {
+	return State{IsOpen: true, NextAllowedAt: time.Now().Add(time.Hour)}
+}
+
+func (b *openBreaker) RecordEvent(_ context.Context, _ types.NamespacedName, _ EventSource, _ EventType) {
+	b.recorded++
+}
+
+func TestNewMapFuncExemption(t *testing.T) {
+	target := types.NamespacedName{Namespace: "default", Name: "xr"}
+	wrapped := func(_ context.Context, _ client.Object) []reconcile.Request {
+		return []reconcile.Request{{NamespacedName: target}}
+	}
+
+	cases := map[string]struct {
+		reason       string
+		opts         []MapFuncOption
+		wantRequests int
+		wantRecorded int
+	}{
+		"NoExemption": {
+			reason:       "With the breaker open and no exemption, the event should be dropped, and recorded as dropped.",
+			wantRequests: 0,
+			wantRecorded: 1,
+		},
+		"Exempt": {
+			reason: "An exempt event should reach its target through an open breaker, and not be recorded, since recording charges it.",
+			opts: []MapFuncOption{WithExemption(func(_ context.Context, _ client.Object, _ types.NamespacedName) Verdict {
+				return Verdict{Exempt: true}
+			})},
+			wantRequests: 1,
+			wantRecorded: 0,
+		},
+		"NotExempt": {
+			reason: "An event the exemption doesn't match should be treated as any other.",
+			opts: []MapFuncOption{WithExemption(func(_ context.Context, _ client.Object, _ types.NamespacedName) Verdict {
+				return Verdict{}
+			})},
+			wantRequests: 0,
+			wantRecorded: 1,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			b := &openBreaker{}
+			got := NewMapFunc(wrapped, b, tc.opts...)(context.Background(), &unstructured.Unstructured{})
+
+			if diff := cmp.Diff(tc.wantRequests, len(got)); diff != "" {
+				t.Errorf("\n%s\nrequests: -want, +got:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.wantRecorded, b.recorded); diff != "" {
+				t.Errorf("\n%s\nevents recorded: -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestNewEventHandlerWakesHeldBackEvents(t *testing.T) {
+	target := types.NamespacedName{Namespace: "default", Name: "xr"}
+	wrapped := func(_ context.Context, _ client.Object) []reconcile.Request {
+		return []reconcile.Request{{NamespacedName: target}}
+	}
+	const after = 50 * time.Millisecond
+
+	cases := map[string]struct {
+		reason  string
+		verdict Verdict
+		breaker Breaker
+		wantNow int
+		wantBy  int
+	}{
+		"Exempt": {
+			reason:  "An exempt event should be enqueued at once, open breaker or not.",
+			verdict: Verdict{Exempt: true},
+			breaker: &openBreaker{},
+			wantNow: 1,
+			wantBy:  1,
+		},
+		"HeldBack": {
+			reason:  "An event the breaker drops whose exemption asked for a wake-up should be delivered after the delay rather than lost.",
+			verdict: Verdict{WakeAfter: after},
+			breaker: &openBreaker{},
+			wantNow: 0,
+			wantBy:  1,
+		},
+		"Dropped": {
+			reason:  "An event the breaker drops with no wake-up asked for is lost, as it would be from a map function.",
+			verdict: Verdict{},
+			breaker: &openBreaker{},
+			wantNow: 0,
+			wantBy:  0,
+		},
+		"BreakerClosed": {
+			reason:  "With the breaker closed the event is enqueued at once, and a wake-up isn't needed.",
+			verdict: Verdict{WakeAfter: after},
+			breaker: &NopBreaker{},
+			wantNow: 1,
+			wantBy:  1,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+			defer q.ShutDown()
+
+			h := NewEventHandler(wrapped, tc.breaker, WithExemption(func(_ context.Context, _ client.Object, _ types.NamespacedName) Verdict {
+				return tc.verdict
+			}))
+
+			// An update maps both its old and new object, as a burst of
+			// updates does many times over. However many wake-ups are asked
+			// for, the target is woken once.
+			h.Update(context.Background(), event.TypedUpdateEvent[client.Object]{
+				ObjectOld: &unstructured.Unstructured{},
+				ObjectNew: &unstructured.Unstructured{},
+			}, q)
+
+			if diff := cmp.Diff(tc.wantNow, q.Len()); diff != "" {
+				t.Errorf("\n%s\nqueued at once: -want, +got:\n%s", tc.reason, diff)
+			}
+
+			time.Sleep(after * 4)
+
+			if diff := cmp.Diff(tc.wantBy, q.Len()); diff != "" {
+				t.Errorf("\n%s\nqueued after the delay: -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}

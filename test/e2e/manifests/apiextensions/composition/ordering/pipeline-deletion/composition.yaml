@@ -1,0 +1,35 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: xorderings.ordering.example.org
+spec:
+  compositeTypeRef:
+    apiVersion: ordering.example.org/v1alpha1
+    kind: XOrdering
+  mode: Pipeline
+  # The pipeline keeps running while the XR is deleted, and Crossplane deletes
+  # what it stops desiring.
+  deletionPolicy: Pipeline
+  pipeline:
+  - step: compose-in-order
+    functionRef:
+      name: function-ordering
+    input:
+      # first <- second <- third, as teardown/composition.yaml. Once the XR is
+      # deleted the function drops all three at once, and their edges with
+      # them, so nothing the pipeline declares orders their exit. The graph
+      # persisted on the XR is the floor: third goes first, then second, then
+      # first.
+      apiVersion: ordering.fn.crossplane.io/v1alpha1
+      kind: Input
+      sequence:
+      - first
+      - second
+      - third
+      readyAfter: 1s
+      deleteAfter: 5s
+      removeWhenDeleting:
+      - first
+      - second
+      - third
+      dropRemovedEdges: true
