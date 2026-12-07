@@ -75,6 +75,8 @@ is only a CRD, with no new controller or code path to gate. It is also purely
 additive, so existing `EnvironmentConfig`s, `Composition`s and XRs are
 unaffected.
 
-As a potential future improvement, introduce both resources in a new API group.
-Following the standard naming convention of prefixing cluster-scoped resources
-with Cluster it would be `ClusterEnvironmentConfig` and `EnvironmentConfig`.
+Another option is to introduce both resources in a new API group, following the
+standard naming convention of prefixing cluster-scoped resources with Cluster:
+`ClusterEnvironmentConfig` and `EnvironmentConfig`. This is not planned, since
+existing users would be expected to migrate to the new kinds over time, and we
+don't want to push this churn on our users at this time.
