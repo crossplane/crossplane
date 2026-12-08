@@ -18,7 +18,10 @@ limitations under the License.
 package controller
 
 import (
+	"time"
+
 	"github.com/crossplane/crossplane-runtime/v2/pkg/controller"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/version"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xpkg"
 )
 
@@ -41,4 +44,22 @@ type Options struct {
 	// MaxConcurrentPackageEstablishers is the maximum number of goroutines to use
 	// for establishing Providers, Configurations and Functions.
 	MaxConcurrentPackageEstablishers int
+
+	// Versioner reports the running Crossplane version. Packages' Crossplane
+	// version constraints are checked against it. Defaults to the version
+	// linked into the binary.
+	Versioner version.Operations
+
+	// ActivationDeadline is how long activating a LockRevision may wait for
+	// a changed package runtime to become ready, from when its handoff
+	// starts, or for any other step to make progress, before it gives up.
+	ActivationDeadline time.Duration
+
+	// ReadyFor is how long a package runtime must stay healthy before the
+	// LockRevision package manager considers it ready.
+	ReadyFor time.Duration
+
+	// MaxConcurrentHandoffs is how many package runtimes the LockRevision
+	// package manager hands over from old revisions to new ones at once.
+	MaxConcurrentHandoffs int
 }

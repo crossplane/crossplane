@@ -2,6 +2,10 @@ apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:
   name: provider-nop-pkg-provider-upgrade
+  annotations:
+    # v0.3.0 removes a field from v0.2.0's schema. The LockRevision package
+    # manager waits for approval of a breaking change.
+    pkg.crossplane.io/approve-breaking-changes: v0.3.0
 spec:
   package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.0
   ignoreCrossplaneConstraints: true

@@ -1,0 +1,8 @@
+# This file is NOT applied by the test. It describes the Provider that the
+# package manager installs as the Configuration's dependency.
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: crossplane-contrib-provider-nop
+spec:
+  package: xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1

@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -57,9 +58,12 @@ func FunctionRevisionForStep(ctx context.Context, c client.Reader, s v1.Pipeline
 	return ActiveFunctionRevision(ctx, c, s.FunctionRef.Name)
 }
 
-// ActiveFunctionRevision returns the name of the active FunctionRevision of the
-// named Function. Only revisions the Function controls - i.e. revisions managed
-// by the package manager - are considered.
+// ActiveFunctionRevision returns the name of the FunctionRevision that should
+// run the named Function. It returns the newest active revision that reports
+// Healthy, or the newest active revision if none does. A Function can have
+// more than one active revision while the package manager hands its runtime
+// over to a new revision. Only revisions the Function controls - i.e.
+// revisions managed by the package manager - are considered.
 func ActiveFunctionRevision(ctx context.Context, c client.Reader, fnName string) (string, error) {
 	fn := &pkgv1.Function{}
 	if err := c.Get(ctx, client.ObjectKey{Name: fnName}, fn); err != nil {
@@ -71,10 +75,10 @@ func ActiveFunctionRevision(ctx context.Context, c client.Reader, fnName string)
 		return "", errors.Wrap(err, errListFunctionRevisions)
 	}
 
-	var active *pkgv1.FunctionRevision
+	var newest, healthy *pkgv1.FunctionRevision
 	for i := range l.Items {
 		rev := &l.Items[i]
-		if rev.GetDesiredState() != pkgv1.PackageRevisionActive {
+		if rev.Spec.DesiredState != pkgv1.PackageRevisionActive {
 			continue
 		}
 
@@ -82,18 +86,28 @@ func ActiveFunctionRevision(ctx context.Context, c client.Reader, fnName string)
 			continue
 		}
 
-		// The package manager only activates one revision at a time, but
-		// prefer the newest just in case, so the result is deterministic.
-		if active == nil || rev.GetRevision() > active.GetRevision() {
-			active = rev
+		if newest == nil || rev.Spec.Revision > newest.Spec.Revision {
+			newest = rev
+		}
+
+		if pkgv1.PackageHealth(rev).Status != corev1.ConditionTrue {
+			continue
+		}
+
+		if healthy == nil || rev.Spec.Revision > healthy.Spec.Revision {
+			healthy = rev
 		}
 	}
 
-	if active == nil {
+	if healthy != nil {
+		return healthy.GetName(), nil
+	}
+
+	if newest == nil {
 		return "", errors.Errorf(errFmtNoActiveFunctionRevision, fnName)
 	}
 
-	return active.GetName(), nil
+	return newest.GetName(), nil
 }
 
 // ExternalFunctionRevision returns the name of the active, externally managed
@@ -111,7 +125,7 @@ func ExternalFunctionRevision(ctx context.Context, c client.Reader, pkg string) 
 		return "", errors.Wrap(err, errGetFunctionRevision)
 	}
 
-	if rev.GetDesiredState() != pkgv1.PackageRevisionActive {
+	if rev.Spec.DesiredState != pkgv1.PackageRevisionActive {
 		return "", errors.Errorf(errFmtNoExternalFunctionRevision, pkg)
 	}
 

@@ -36,6 +36,7 @@ import (
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
 )
 
 func TestFunctionPreHook(t *testing.T) {
@@ -102,7 +103,7 @@ func TestFunctionPreHook(t *testing.T) {
 						},
 					},
 					Status: v1.FunctionRevisionStatus{
-						Endpoint: fmt.Sprintf(ServiceEndpointFmt, "some-service-abcdef", namespace, GRPCPort),
+						Endpoint: fmt.Sprintf(deployment.ServiceEndpointFmt, "some-service-abcdef", namespace, deployment.GRPCPort),
 						PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
 							TLSServerSecretName: new("some-server-secret"),
 						},
@@ -137,7 +138,7 @@ func TestFunctionPreHook(t *testing.T) {
 						PackageRevisionSpec: v1.PackageRevisionSpec{DesiredState: v1.PackageRevisionActive},
 					},
 					Status: v1.FunctionRevisionStatus{
-						Endpoint: fmt.Sprintf(ServiceEndpointFmt, incoming.Name, namespace, GRPCPort),
+						Endpoint: fmt.Sprintf(deployment.ServiceEndpointFmt, incoming.Name, namespace, deployment.GRPCPort),
 					},
 				},
 			},

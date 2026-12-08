@@ -18,13 +18,11 @@ package runtime
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/conditions"
@@ -36,7 +34,7 @@ import (
 	pkgmetav1 "github.com/crossplane/crossplane/apis/v2/pkg/meta/v1"
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
-	"github.com/crossplane/crossplane/v2/internal/controller/pkg/revision"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
 	"github.com/crossplane/crossplane/v2/internal/initializer"
 )
 
@@ -91,7 +89,7 @@ func NewProviderHooks(c client.Client, namespace, coreServiceAccount string, m D
 
 // Pre performs operations meant to happen before establishing objects.
 func (h *ProviderHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig) error {
-	if pr.GetDesiredState() != v1.PackageRevisionActive {
+	if pr.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
 		return nil
 	}
 
@@ -99,13 +97,13 @@ func (h *ProviderHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntim
 	// apply anything, so that a deployment with an outdated selector is deleted
 	// and recreated by the post-establish step. Only the deployment's name and
 	// namespace matter here.
-	sa := h.serviceAccount(pr, rc, nil)
-	if err := h.migrator.MigrateDeploymentSelector(ctx, pr, h.deployment(pr, rc, sa.Name, "", nil, false)); err != nil {
+	sa := deployment.ServiceAccount(pr, rc, h.namespace, nil)
+	if err := h.migrator.MigrateDeploymentSelector(ctx, pr, deployment.ProviderDeployment(pr, rc, h.namespace, sa.Name, "", nil, false)); err != nil {
 		return errors.Wrap(err, errMigrateProviderDeployment)
 	}
 
-	pr.SetObservedTLSServerSecretName(pr.GetTLSServerSecretName())
-	pr.SetObservedTLSClientSecretName(pr.GetTLSClientSecretName())
+	pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName = pr.GetPackageRevisionRuntimeSpec().TLSServerSecretName
+	pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName = pr.GetPackageRevisionRuntimeSpec().TLSClientSecretName
 
 	// Ensure Prerequisites
 	// Note(turkenh): We need certificates have generated when we get to the
@@ -114,13 +112,13 @@ func (h *ProviderHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntim
 	// generating certificates requires the service to be defined. This is why
 	// we're creating the service here but service account and deployment in the
 	// post-establish.
-	svc := h.service(pr, rc)
+	svc := deployment.ProviderService(pr, rc, h.namespace)
 	if err := applySharedRuntimeObject(ctx, h.client.Client, pr, svc); err != nil {
 		return errors.Wrap(err, errApplyProviderService)
 	}
 
-	secClient := h.tlsClientSecret(pr)
-	secServer := h.tlsServerSecret(pr)
+	secClient := deployment.TLSClientSecret(pr, h.namespace)
+	secServer := deployment.TLSServerSecret(pr, h.namespace)
 
 	if secClient == nil || secServer == nil {
 		// We should wait for the provider revision reconciler to set the secret
@@ -149,7 +147,7 @@ func (h *ProviderHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntim
 
 // Post performs operations meant to happen after establishing objects.
 func (h *ProviderHooks) Post(ctx context.Context, pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig) error {
-	if pr.GetDesiredState() != v1.PackageRevisionActive {
+	if pr.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
 		return nil
 	}
 
@@ -170,15 +168,15 @@ func (h *ProviderHooks) Post(ctx context.Context, pr v1.PackageRevisionWithRunti
 
 	awaiting := awaitingActivation(pr, mrds)
 
-	sa := h.serviceAccount(pr, rc, saPullSecrets)
+	sa := deployment.ServiceAccount(pr, rc, h.namespace, saPullSecrets)
 
 	// Determine the provider's image.
-	image, err := name.ParseReference(pr.GetResolvedSource(), name.StrictValidation)
+	image, err := name.ParseReference(pr.GetPackageRevisionStatus().ResolvedPackage, name.StrictValidation)
 	if err != nil {
 		return errors.Wrap(err, errParseProviderImage)
 	}
 
-	d := h.deployment(pr, rc, sa.Name, image.Name(), pullSecrets, awaiting)
+	d := deployment.ProviderDeployment(pr, rc, h.namespace, sa.Name, image.Name(), pullSecrets, awaiting)
 	// Create/Apply the SA only if the deployment references it.
 	// This is to avoid creating a SA that is not used by the deployment when
 	// the SA is managed externally by the user and configured by setting
@@ -218,15 +216,15 @@ func (h *ProviderHooks) Deactivate(ctx context.Context, pr v1.PackageRevisionWit
 	// We're only interested in the name and namespace of the deployment in
 	// order to delete it, so we don't bother resolving the image, the pull
 	// secrets or the replica count here.
-	sa := h.serviceAccount(pr, rc, nil)
-	if err := deleteRuntimeObjectControlledBy(ctx, h.client.Client, pr, h.deployment(pr, rc, sa.Name, "", nil, false)); err != nil {
+	sa := deployment.ServiceAccount(pr, rc, h.namespace, nil)
+	if err := deleteRuntimeObjectControlledBy(ctx, h.client.Client, pr, deployment.ProviderDeployment(pr, rc, h.namespace, sa.Name, "", nil, false)); err != nil {
 		return errors.Wrap(err, errDeleteProviderDeployment)
 	}
 
 	// TODO(phisco): only added to cleanup the service we were previously
 	// 	deploying for each provider revision, remove in a future release.
 	// 	Only the name and namespace matter in order to delete it.
-	svc := h.service(pr, rc)
+	svc := deployment.ProviderService(pr, rc, h.namespace)
 	svc.SetName(pr.GetName())
 
 	if err := h.client.Delete(ctx, svc); resource.IgnoreNotFound(err) != nil {
@@ -249,278 +247,10 @@ func (h *ProviderHooks) Deactivate(ctx context.Context, pr v1.PackageRevisionWit
 	return nil
 }
 
-// serviceAccount builds the ServiceAccount of a provider revision's runtime.
-// The supplied pull secrets are appended to the revision's own.
-func (h *ProviderHooks) serviceAccount(pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig, pullSecrets []corev1.LocalObjectReference) *corev1.ServiceAccount {
-	sa := &corev1.ServiceAccount{}
-	if rc != nil {
-		sa = serviceAccountFromRuntimeConfig(rc.Spec.ServiceAccountTemplate)
-	}
-
-	sa.TypeMeta = metav1.TypeMeta{
-		APIVersion: corev1.SchemeGroupVersion.String(),
-		Kind:       "ServiceAccount",
-	}
-
-	for _, o := range []ServiceAccountOverride{
-		// Optional defaults, will be used only if the runtime config does not
-		// specify them.
-		ServiceAccountWithOptionalName(pr.GetName()),
-
-		// Overrides that we are opinionated about.
-		ServiceAccountWithNamespace(h.namespace),
-		ServiceAccountWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		ServiceAccountWithAdditionalPullSecrets(append(pr.GetPackagePullSecrets(), pullSecrets...)),
-	} {
-		o(sa)
-	}
-
-	return sa
-}
-
-// deployment builds the Deployment of a provider revision's runtime.
-func (h *ProviderHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig, serviceAccount, image string, pullSecrets []string, awaitingActivation bool) *appsv1.Deployment {
-	d := &appsv1.Deployment{}
-	if rc != nil {
-		d = deploymentFromRuntimeConfig(rc.Spec.DeploymentTemplate)
-	}
-
-	overrides := []DeploymentOverride{
-		// This will ensure that the runtime container exists and always the
-		// first one.
-		DeploymentWithRuntimeContainer(),
-
-		// Optional defaults, will be used only if the runtime config does not
-		// specify them.
-		DeploymentWithOptionalName(pr.GetName()),
-		DeploymentWithOptionalReplicas(1),
-		DeploymentWithOptionalPodSecurityContext(&corev1.PodSecurityContext{
-			RunAsNonRoot: &RunAsNonRoot,
-			RunAsUser:    &RunAsUser,
-			RunAsGroup:   &RunAsGroup,
-		}),
-		DeploymentRuntimeWithOptionalImagePullPolicy(corev1.PullIfNotPresent),
-		DeploymentRuntimeWithOptionalSecurityContext(&corev1.SecurityContext{
-			RunAsUser:                &RunAsUser,
-			RunAsGroup:               &RunAsGroup,
-			AllowPrivilegeEscalation: &AllowPrivilegeEscalation,
-			Privileged:               &Privileged,
-			RunAsNonRoot:             &RunAsNonRoot,
-		}),
-		DeploymentWithOptionalServiceAccount(serviceAccount),
-
-		// Overrides that we are opinionated about.
-		DeploymentWithNamespace(h.namespace),
-		DeploymentWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		DeploymentWithSelectors(h.podSelectors(pr)),
-		DeploymentWithImagePullSecrets(pr.GetPackagePullSecrets()),
-		DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
-			{
-				Name:          MetricsPortName,
-				ContainerPort: MetricsPortNumber,
-			},
-		}),
-	}
-
-	if awaitingActivation {
-		// Scale the runtime to zero while awaiting activation, overriding any
-		// replica count from the deployment runtime config. A provider only
-		// asks for multiple replicas for leader-election standby or webhook
-		// redundancy, neither of which matters while none of its managed
-		// resources are being reconciled.
-		overrides = append(overrides, DeploymentWithReplicas(0))
-	}
-
-	for _, s := range pullSecrets {
-		overrides = append(overrides, DeploymentWithAdditionalPullSecret(corev1.LocalObjectReference{Name: s}))
-	}
-
-	if pr.GetPackagePullPolicy() != nil {
-		// If the package pull policy is set, it will override the default
-		// or whatever is set in the runtime config.
-		overrides = append(overrides, DeploymentRuntimeWithImagePullPolicy(*pr.GetPackagePullPolicy()))
-	}
-
-	if pr.GetObservedTLSClientSecretName() != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSClientSecret(*pr.GetObservedTLSClientSecretName()))
-	}
-
-	if pr.GetObservedTLSServerSecretName() != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSServerSecret(*pr.GetObservedTLSServerSecretName()))
-	}
-
-	// Provider specific overrides. They go last so that they win.
-	overrides = append(overrides,
-		DeploymentRuntimeWithAdditionalEnvironments([]corev1.EnvVar{
-			{
-				// NOTE(turkenh): POD_NAMESPACE is needed to
-				// set a default scope/namespace of the
-				// default StoreConfig, similar to init
-				// container of Core Crossplane.
-				Name: "POD_NAMESPACE",
-				ValueFrom: &corev1.EnvVarSource{
-					FieldRef: &corev1.ObjectFieldSelector{
-						FieldPath: "metadata.namespace",
-					},
-				},
-			},
-			{
-				Name: "PROVIDER_NAME",
-				ValueFrom: &corev1.EnvVarSource{
-					FieldRef: &corev1.ObjectFieldSelector{
-						FieldPath: fmt.Sprintf("metadata.labels['%s']", v1.LabelProvider),
-					},
-				},
-			},
-			{
-				Name: "REVISION_NAME",
-				ValueFrom: &corev1.EnvVarSource{
-					FieldRef: &corev1.ObjectFieldSelector{
-						FieldPath: fmt.Sprintf("metadata.labels['%s']", v1.LabelRevision),
-					},
-				},
-			},
-			{
-				Name:  "REVISION_UID",
-				Value: string(pr.GetUID()),
-			},
-		}),
-
-		// Add optional scrape annotations to the deployment. It is possible to
-		// disable the scraping by setting the annotation "prometheus.io/scrape"
-		// as "false" in the DeploymentRuntimeConfig.
-		DeploymentWithOptionalPodScrapeAnnotations(),
-
-		DeploymentRuntimeWithOptionalImage(image),
-	)
-
-	if pr.GetObservedTLSServerSecretName() != nil {
-		overrides = append(overrides, DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
-			{
-				Name:          WebhookPortName,
-				ContainerPort: revision.ServicePort,
-			},
-		}), DeploymentRuntimeWithAdditionalEnvironments([]corev1.EnvVar{
-			// for backward compatibility with existing providers, we set the
-			// environment variable WEBHOOK_TLS_CERT_DIR to the same value as
-			// TLS_SERVER_CERTS_DIR to ease the transition to the new certificates.
-			{
-				Name:  WebhookTLSCertDirEnvVar,
-				Value: fmt.Sprintf("$(%s)", TLSServerCertDirEnvVar),
-			},
-		}))
-	}
-
-	for _, o := range overrides {
-		o(d)
-	}
-
-	d.TypeMeta = metav1.TypeMeta{
-		APIVersion: appsv1.SchemeGroupVersion.String(),
-		Kind:       "Deployment",
-	}
-
-	return d
-}
-
-// service builds the Service of a provider revision's runtime. It is shared by
-// all revisions of a provider.
-func (h *ProviderHooks) service(pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig) *corev1.Service {
-	svc := &corev1.Service{}
-	if rc != nil {
-		svc = serviceFromRuntimeConfig(rc.Spec.ServiceTemplate)
-	}
-
-	svc.TypeMeta = metav1.TypeMeta{
-		APIVersion: corev1.SchemeGroupVersion.String(),
-		Kind:       "Service",
-	}
-
-	for _, o := range []ServiceOverride{
-		// Optional defaults, will be used only if the runtime config does not
-		// specify them.
-		ServiceWithOptionalName(h.packageName(pr)),
-
-		// Overrides that we are opinionated about.
-		ServiceWithNamespace(h.namespace),
-		ServiceWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		ServiceWithSelectors(h.podSelectors(pr)),
-
-		// Provider specific overrides. They go last so that they win.
-		ServiceWithAdditionalPorts([]corev1.ServicePort{
-			{
-				Name:       WebhookPortName,
-				Protocol:   corev1.ProtocolTCP,
-				Port:       revision.ServicePort,
-				TargetPort: intstr.FromString(WebhookPortName),
-			},
-		}),
-	} {
-		o(svc)
-	}
-
-	return svc
-}
-
-// tlsClientSecret builds the Secret holding a provider revision's TLS client
-// certificate. It returns nil until the package manager has named the secret.
-func (h *ProviderHooks) tlsClientSecret(pr v1.PackageRevisionWithRuntime) *corev1.Secret {
-	if pr.GetObservedTLSClientSecretName() == nil {
-		return nil
-	}
-
-	return &corev1.Secret{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: corev1.SchemeGroupVersion.String(),
-			Kind:       "Secret",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            *pr.GetObservedTLSClientSecretName(),
-			Namespace:       h.namespace,
-			OwnerReferences: []metav1.OwnerReference{h.owner(pr)},
-		},
-	}
-}
-
-// tlsServerSecret builds the Secret holding a provider revision's TLS server
-// certificate. It returns nil until the package manager has named the secret.
-func (h *ProviderHooks) tlsServerSecret(pr v1.PackageRevisionWithRuntime) *corev1.Secret {
-	if pr.GetObservedTLSServerSecretName() == nil {
-		return nil
-	}
-
-	return &corev1.Secret{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: corev1.SchemeGroupVersion.String(),
-			Kind:       "Secret",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            *pr.GetObservedTLSServerSecretName(),
-			Namespace:       h.namespace,
-			OwnerReferences: []metav1.OwnerReference{h.owner(pr)},
-		},
-	}
-}
-
-func (h *ProviderHooks) owner(pr v1.PackageRevisionWithRuntime) metav1.OwnerReference {
-	return meta.AsController(meta.TypedReferenceTo(pr, pr.GetObjectKind().GroupVersionKind()))
-}
-
-func (h *ProviderHooks) podSelectors(pr v1.PackageRevisionWithRuntime) map[string]string {
-	return map[string]string{
-		v1.LabelRevision: pr.GetName(),
-		v1.LabelProvider: h.packageName(pr),
-	}
-}
-
-func (h *ProviderHooks) packageName(pr v1.PackageRevisionWithRuntime) string {
-	return pr.GetLabels()[v1.LabelParentPackage]
-}
-
 // ownedMRDs returns the ManagedResourceDefinitions controlled by pr. It returns
 // nil without listing if pr does not have the safe-start capability.
 func (h *ProviderHooks) ownedMRDs(ctx context.Context, pr v1.PackageRevisionWithRuntime) ([]extv1alpha1.ManagedResourceDefinition, error) {
-	if !pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetCapabilities(), pkgmetav1.ProviderCapabilitySafeStart) {
+	if !pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetPackageRevisionStatus().Capabilities, pkgmetav1.ProviderCapabilitySafeStart) {
 		return nil, nil
 	}
 
@@ -545,7 +275,7 @@ func (h *ProviderHooks) ownedMRDs(ctx context.Context, pr v1.PackageRevisionWith
 // ManagedResourceDefinition, none of which is active. Its runtime is scaled to
 // zero until the first one is activated.
 func awaitingActivation(pr v1.PackageRevisionWithRuntime, mrds []extv1alpha1.ManagedResourceDefinition) bool {
-	if !pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetCapabilities(), pkgmetav1.ProviderCapabilitySafeStart) {
+	if !pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetPackageRevisionStatus().Capabilities, pkgmetav1.ProviderCapabilitySafeStart) {
 		return false
 	}
 

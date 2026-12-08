@@ -1,0 +1,645 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: lockrevisions.pkg.crossplane.io
+spec:
+  group: pkg.crossplane.io
+  names:
+    categories:
+    - crossplane
+    - pkg
+    kind: LockRevision
+    listKind: LockRevisionList
+    plural: lockrevisions
+    singular: lockrevision
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.revision
+      name: REVISION
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Active')].status
+      name: ACTIVE
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Active')].reason
+      name: STATE
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: AGE
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          A LockRevision is an immutable record of the packages a control plane should
+          run, each pinned to a digest. The package manager plans a LockRevision when
+          packages change, then activates it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              LockRevisionSpec specifies the packages a control plane should run, and
+              how they change the packages it ran before. The package manager writes it
+              when it creates the LockRevision. Only desiredState changes afterwards.
+            properties:
+              base:
+                description: |-
+                  Base is the name of the LockRevision whose packages this one's changes
+                  are relative to: the one that was active when it was planned, or the
+                  one that activates before it. A LockRevision only activates on top of
+                  its base, so it never activates on top of one that failed. It's empty
+                  if no LockRevision was active.
+                maxLength: 253
+                type: string
+                x-kubernetes-validations:
+                - message: base is immutable
+                  rule: self == oldSelf
+              changes:
+                description: |-
+                  Changes this LockRevision makes relative to its base. They're the
+                  plan a user approves.
+                items:
+                  description: A PackageChange is a change a LockRevision makes relative
+                    to its base.
+                  properties:
+                    from:
+                      description: |-
+                        From is the package reference the package changes from. It's empty
+                        for a new package.
+                      maxLength: 1024
+                      type: string
+                    kind:
+                      description: Kind of the package.
+                      enum:
+                      - Provider
+                      - Configuration
+                      - Function
+                      type: string
+                    name:
+                      description: Name of the package.
+                      maxLength: 253
+                      type: string
+                    needsApproval:
+                      description: NeedsApproval is why the change needs approval,
+                        if it does.
+                      enum:
+                      - ManualActivationPolicy
+                      - BreakingSchemaChange
+                      type: string
+                    omittedSchemaChanges:
+                      description: OmittedSchemaChanges is how many schema changes
+                        schemaChanges omits.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    replacedBy:
+                      description: ReplacedBy is the name of the package that replaces
+                        this one.
+                      maxLength: 253
+                      type: string
+                    replaces:
+                      description: Replaces is the name of the package this package
+                        replaces.
+                      maxLength: 253
+                      type: string
+                    schema:
+                      description: Schema summarises the change's schema changes.
+                      enum:
+                      - Unchanged
+                      - Compatible
+                      - Breaking
+                      type: string
+                    schemaChanges:
+                      description: |-
+                        SchemaChanges are the changes to the schemas of the APIs the package
+                        defines. A large upgrade can change thousands of fields, so a change
+                        lists at most 16, and a LockRevision at most 256 across all its
+                        changes, breaking changes first. omittedSchemaChanges counts the rest.
+                      items:
+                        description: A SchemaChange is a change to the schema of an
+                          API a package defines.
+                        properties:
+                          api:
+                            description: API that changes, as the name of its CRD.
+                            maxLength: 253
+                            type: string
+                          field:
+                            description: Field that changes, as a path like spec.forProvider.region.
+                            maxLength: 1024
+                            type: string
+                          type:
+                            description: Type of change.
+                            enum:
+                            - FieldAdded
+                            - FieldRemoved
+                            - FieldTypeChanged
+                            - ValidationChanged
+                            - VersionAdded
+                            - VersionRemoved
+                            - StorageVersionChanged
+                            - APIAdded
+                            - APIRemoved
+                            type: string
+                          version:
+                            description: Version of the API that changes, if the change
+                              is to one version.
+                            maxLength: 63
+                            type: string
+                        required:
+                        - api
+                        - type
+                        type: object
+                      maxItems: 16
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    to:
+                      description: |-
+                        To is the package reference the package changes to. It's empty for a
+                        package the LockRevision removes.
+                      maxLength: 1024
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  type: object
+                maxItems: 1024
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: changes is immutable
+                  rule: self == oldSelf
+              desiredState:
+                description: |-
+                  DesiredState of the LockRevision. A LockRevision that needs approval is
+                  created Inactive. Set it to Active to approve it.
+                enum:
+                - Active
+                - Inactive
+                type: string
+              origin:
+                default: Planned
+                description: Origin is how the package manager came to create the
+                  LockRevision.
+                enum:
+                - Planned
+                - Adopted
+                type: string
+                x-kubernetes-validations:
+                - message: origin is immutable
+                  rule: self == oldSelf
+              packages:
+                description: |-
+                  Packages the control plane should run: every root package, and every
+                  package they depend on, directly or transitively.
+                items:
+                  description: A LockedPackage is a package a LockRevision installs,
+                    pinned to a digest.
+                  properties:
+                    apiVersion:
+                      description: APIVersion of the package.
+                      maxLength: 128
+                      type: string
+                    apis:
+                      description: |-
+                        APIs the package defines: the names of the CRDs its CRDs, MRDs, and
+                        XRDs define. Planning reads them to match dependencies by API, and
+                        to find conflicts, without fetching the package again.
+                      items:
+                        maxLength: 253
+                        type: string
+                      maxItems: 4096
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    dependencies:
+                      description: Dependencies of the package, and the packages that
+                        satisfy them.
+                      items:
+                        description: |-
+                          A LockedDependency is a dependency of a locked package, and the package that
+                          satisfies it.
+                        properties:
+                          apiVersion:
+                            description: APIVersion of the dependency, as the dependent
+                              declares it.
+                            maxLength: 128
+                            type: string
+                          constraintCheck:
+                            description: |-
+                              ConstraintCheck is whether the package that satisfies the dependency
+                              was checked against its constraints.
+                            enum:
+                            - Satisfied
+                            - Unchecked
+                            type: string
+                          constraints:
+                            description: |-
+                              Constraints is a semantic version range or a digest the dependency
+                              must satisfy.
+                            maxLength: 256
+                            type: string
+                          kind:
+                            description: Kind of the dependency, as the dependent
+                              declares it.
+                            maxLength: 63
+                            type: string
+                          matchedBy:
+                            description: MatchedBy is how the package that satisfies
+                              the dependency matched it.
+                            enum:
+                            - Repository
+                            - API
+                            type: string
+                          package:
+                            description: |-
+                              Package is the OCI repository of the dependency, without a tag or
+                              digest, as the dependent declares it.
+                            maxLength: 512
+                            type: string
+                          satisfiedBy:
+                            description: |-
+                              SatisfiedBy is the name of the locked package that satisfies the
+                              dependency. It's empty if the dependent skips dependency resolution.
+                            maxLength: 253
+                            type: string
+                          type:
+                            description: |-
+                              Type of the dependency, if the dependent declares it in the
+                              deprecated form that names the kind of package as a field.
+                            enum:
+                            - Configuration
+                            - Provider
+                            - Function
+                            type: string
+                        required:
+                        - constraints
+                        - package
+                        type: object
+                      maxItems: 256
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    digest:
+                      description: Digest the package manager pinned the package to.
+                      maxLength: 128
+                      type: string
+                    installedBy:
+                      description: InstalledBy is who installed the package.
+                      enum:
+                      - User
+                      - PackageManager
+                      type: string
+                    kind:
+                      description: Kind of the package.
+                      enum:
+                      - Provider
+                      - Configuration
+                      - Function
+                      type: string
+                    name:
+                      description: Name of the package.
+                      maxLength: 253
+                      type: string
+                    revision:
+                      description: |-
+                        Revision is the name of the PackageRevision that installs the package
+                        at its digest, with its settings.
+                      maxLength: 253
+                      type: string
+                    settings:
+                      description: Settings the package's revision copies.
+                      properties:
+                        commonAnnotations:
+                          additionalProperties:
+                            type: string
+                          description: CommonAnnotations added to the objects the
+                            package installs.
+                          maxProperties: 256
+                          type: object
+                        commonLabels:
+                          additionalProperties:
+                            type: string
+                          description: CommonLabels added to the objects the package
+                            installs.
+                          maxProperties: 256
+                          type: object
+                        ignoreCrossplaneConstraints:
+                          description: |-
+                            IgnoreCrossplaneConstraints is true if the package installs whatever
+                            Crossplane version its metadata says it needs.
+                          type: boolean
+                        packagePullPolicy:
+                          description: PackagePullPolicy is when the package is pulled.
+                          enum:
+                          - Always
+                          - IfNotPresent
+                          - Never
+                          type: string
+                        packagePullSecrets:
+                          description: |-
+                            PackagePullSecrets are the names of the Secrets, in Crossplane's
+                            namespace, the package is pulled with.
+                          items:
+                            maxLength: 253
+                            type: string
+                          maxItems: 64
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        runtimeConfigName:
+                          description: |-
+                            RuntimeConfigName is the name of the DeploymentRuntimeConfig the
+                            package's runtime uses. It's empty for a Configuration, which has no
+                            runtime.
+                          maxLength: 253
+                          type: string
+                        skipDependencyResolution:
+                          description: |-
+                            SkipDependencyResolution is true if the package manager neither
+                            installs nor checks the package's dependencies.
+                          type: boolean
+                      required:
+                      - packagePullPolicy
+                      type: object
+                    source:
+                      description: Source is the OCI repository of the package, without
+                        a tag or digest.
+                      maxLength: 512
+                      type: string
+                    version:
+                      description: Version is the tag or digest the package was installed
+                        at.
+                      maxLength: 256
+                      type: string
+                  required:
+                  - apiVersion
+                  - digest
+                  - installedBy
+                  - kind
+                  - name
+                  - revision
+                  - settings
+                  - source
+                  - version
+                  type: object
+                maxItems: 1024
+                type: array
+                x-kubernetes-list-map-keys:
+                - kind
+                - name
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: packages is immutable
+                  rule: self == oldSelf
+              revision:
+                description: |-
+                  Revision number. The LockRevision with the highest revision is the
+                  newest.
+                format: int64
+                minimum: 1
+                type: integer
+                x-kubernetes-validations:
+                - message: revision is immutable
+                  rule: self == oldSelf
+            required:
+            - desiredState
+            - revision
+            type: object
+            x-kubernetes-validations:
+            - message: base is immutable
+              rule: has(self.base) == has(oldSelf.base)
+            - message: packages is immutable
+              rule: has(self.packages) == has(oldSelf.packages)
+            - message: changes is immutable
+              rule: has(self.changes) == has(oldSelf.changes)
+          status:
+            description: LockRevisionStatus is the observed state of a LockRevision.
+            properties:
+              conditions:
+                description: Conditions of the resource.
+                items:
+                  description: A Condition that may apply to a resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        LastTransitionTime is the last time this condition transitioned from one
+                        status to another.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        A Message containing details about this condition's last transition from
+                        one status to another, if any.
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        ObservedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      type: integer
+                    reason:
+                      description: A Reason for this condition's last transition from
+                        one status to another.
+                      type: string
+                    status:
+                      description: Status of this condition; is it currently True,
+                        False, or Unknown?
+                      type: string
+                    type:
+                      description: |-
+                        Type of this condition. At most one of each condition type may apply to
+                        a resource at any point in time.
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              failures:
+                description: |-
+                  Failures are the packages that failed to become ready, if the
+                  LockRevision failed or is degraded.
+                items:
+                  description: |-
+                    A PackageFailure is a package that failed to become ready while a
+                    LockRevision activated.
+                  properties:
+                    kind:
+                      description: |-
+                        Kind of the package. A failure of kind LockRevision isn't any one
+                        package's, for example because the LockRevision was deleted while it
+                        activated, and blames every root the LockRevision changes.
+                      enum:
+                      - Provider
+                      - Configuration
+                      - Function
+                      - LockRevision
+                      type: string
+                    message:
+                      description: Message says why the package failed.
+                      maxLength: 4096
+                      type: string
+                    name:
+                      description: Name of the package, or of the LockRevision.
+                      maxLength: 253
+                      type: string
+                  required:
+                  - kind
+                  - message
+                  - name
+                  type: object
+                maxItems: 1024
+                type: array
+                x-kubernetes-list-type: atomic
+              handOffs:
+                description: |-
+                  HandOffs are how each package the LockRevision changes hands over
+                  from the revision that ran it before. Activation records them when it
+                  starts.
+                items:
+                  description: |-
+                    A HandOff is how a package a LockRevision changes hands over from the
+                    revision that ran it before: its runtime, and control of the objects it
+                    installs. Activation records a hand-off for every package the LockRevision
+                    changes when it starts, so it never needs to read the LockRevision that was
+                    active before.
+                  properties:
+                    finishTime:
+                      description: |-
+                        FinishTime is when activation finished handing the package's runtime
+                        over: when the new runtime became ready, or, if activation rolls
+                        forward, when it started the new runtime.
+                      format: date-time
+                      type: string
+                    from:
+                      description: |-
+                        From is the revision the package hands over from. It's unset for a
+                        package nothing ran before.
+                      properties:
+                        package:
+                          description: |-
+                            Package is the name of the package that controls the revision. It's
+                            another package's name when this package replaces it.
+                          maxLength: 253
+                          type: string
+                        revision:
+                          description: Revision is the name of the revision.
+                          maxLength: 253
+                          type: string
+                      required:
+                      - package
+                      - revision
+                      type: object
+                    kind:
+                      description: Kind of the package that changes.
+                      enum:
+                      - Provider
+                      - Configuration
+                      - Function
+                      type: string
+                    name:
+                      description: Name of the package that changes.
+                      maxLength: 253
+                      type: string
+                    startTime:
+                      description: |-
+                        StartTime is when activation started handing the package's runtime
+                        over. The activation deadline bounds how long the runtime may take to
+                        become ready from then. It's unset until activation starts the
+                        hand-off, and for a configuration, which has no runtime.
+                      format: date-time
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  type: object
+                maxItems: 1024
+                type: array
+                x-kubernetes-list-map-keys:
+                - kind
+                - name
+                x-kubernetes-list-type: map
+              migration:
+                description: |-
+                  Migration is how far activation has migrated stored objects while it
+                  contracts schemas.
+                properties:
+                  api:
+                    description: |-
+                      API is the name of the CustomResourceDefinition whose objects
+                      activation is migrating.
+                    maxLength: 253
+                    type: string
+                  continue:
+                    description: |-
+                      Continue is the continue token of the next page of objects to
+                      migrate.
+                    maxLength: 4096
+                    type: string
+                required:
+                - api
+                - continue
+                type: object
+              onFailure:
+                description: |-
+                  OnFailure is what activation does if the LockRevision fails before it
+                  commits. Activation decides when it starts, and changes it to
+                  RollForward once restoring the runtimes that ran before would do more
+                  harm than the failure: when expanding schemas adds fields, which an
+                  old runtime would drop, and once it promotes schemas.
+                enum:
+                - Abort
+                - RollForward
+                type: string
+              phase:
+                description: |-
+                  Phase is the furthest phase activation has reached. Activation never
+                  returns to an earlier phase. Aborting leaves the phase where it was.
+                enum:
+                - Expand
+                - HandOff
+                - Promote
+                - Compose
+                - Commit
+                - Contract
+                - Done
+                type: string
+              progressTime:
+                description: |-
+                  ProgressTime is when activation last made progress: when it started
+                  its current phase, started to abort or roll forward, or migrated a
+                  page of stored objects while it contracted schemas. Activation gives
+                  up waiting for anything but a runtime once it has made no progress
+                  for the activation deadline.
+                format: date-time
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

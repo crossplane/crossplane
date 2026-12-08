@@ -1,0 +1,45 @@
+/*
+Copyright 2026 The Crossplane Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package history
+
+import (
+	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/lockrevision/plan"
+)
+
+// Digest returns the digest a package revision installs. That's the digest a
+// LockRevision that locks the revision pins, or, for a revision no
+// LockRevision locks, the digest its package reference pins. It returns an
+// empty string if neither pins one. Every LockRevision that locks a revision
+// pins the same digest: planning names a revision after a hash of its digest,
+// and adopting a revision pins the digest it already runs.
+//
+// A LockRevision's packages can't change, so the digest it pins is the record
+// of what a revision installs. Anyone who can update a revision can change
+// what it says.
+func Digest(lrs []v1alpha1.LockRevision, rev v1.PackageRevision) string {
+	kind := plan.KindOf(rev)
+	for _, lr := range lrs {
+		for _, p := range lr.Spec.Packages {
+			if p.Kind == kind && p.Revision == rev.GetName() {
+				return p.Digest
+			}
+		}
+	}
+	return plan.PinnedDigest(rev.GetPackageRevisionSpec().Package)
+}

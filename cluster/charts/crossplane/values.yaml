@@ -98,6 +98,10 @@ usages:
   # -- Enable support for deletion ordering and resource protection with Usages (beta, enabled by default). When disabled, the Usage deletion protection webhook is not installed.
   enabled: true
 
+lockRevisions:
+  # -- Enable the alpha LockRevision package manager, which plans and activates package changes as immutable LockRevisions. Passes `--enable-lock-revisions` to both the Crossplane and RBAC Manager pods.
+  enabled: false
+
 rbacManager:
   # -- Deploy the RBAC Manager pod and its required roles.
   deploy: true

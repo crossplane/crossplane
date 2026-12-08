@@ -24,7 +24,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/conditions"
@@ -34,6 +33,7 @@ import (
 
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
+	"github.com/crossplane/crossplane/v2/internal/controller/pkg/deployment"
 	"github.com/crossplane/crossplane/v2/internal/initializer"
 )
 
@@ -78,12 +78,12 @@ func NewFunctionHooks(c client.Client, namespace, coreServiceAccount string) *Fu
 
 // Pre performs operations meant to happen before establishing objects.
 func (h *FunctionHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig) error {
-	if pr.GetDesiredState() != v1.PackageRevisionActive {
+	if pr.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
 		return nil
 	}
 
-	pr.SetObservedTLSServerSecretName(pr.GetTLSServerSecretName())
-	pr.SetObservedTLSClientSecretName(pr.GetTLSClientSecretName())
+	pr.GetPackageRevisionRuntimeStatus().TLSServerSecretName = pr.GetPackageRevisionRuntimeSpec().TLSServerSecretName
+	pr.GetPackageRevisionRuntimeStatus().TLSClientSecretName = pr.GetPackageRevisionRuntimeSpec().TLSClientSecretName
 
 	// Ensure Prerequisites
 	// Note(turkenh): We need certificates have generated when we get to the
@@ -92,7 +92,7 @@ func (h *FunctionHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntim
 	// generating certificates requires the service to be defined. This is why
 	// we're creating the service here but service account and deployment in the
 	// post-establish.
-	svc := h.service(pr, rc)
+	svc := deployment.FunctionService(pr, rc, h.namespace)
 	if err := applySharedRuntimeObject(ctx, h.client.Client, pr, svc); err != nil {
 		return errors.Wrap(err, errApplyFunctionService)
 	}
@@ -103,9 +103,9 @@ func (h *FunctionHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntim
 		return errors.Errorf("cannot apply function package hooks to %T", pr)
 	}
 
-	fRev.Status.Endpoint = fmt.Sprintf(ServiceEndpointFmt, svc.Name, svc.Namespace, GRPCPort)
+	fRev.Status.Endpoint = fmt.Sprintf(deployment.ServiceEndpointFmt, svc.Name, svc.Namespace, deployment.GRPCPort)
 
-	secServer := h.tlsServerSecret(pr)
+	secServer := deployment.TLSServerSecret(pr, h.namespace)
 
 	if secServer == nil {
 		// We should wait for the package manager to set the secret name on the
@@ -129,7 +129,7 @@ func (h *FunctionHooks) Pre(ctx context.Context, pr v1.PackageRevisionWithRuntim
 
 // Post performs operations meant to happen after establishing objects.
 func (h *FunctionHooks) Post(ctx context.Context, pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig) error {
-	if pr.GetDesiredState() != v1.PackageRevisionActive {
+	if pr.GetPackageRevisionSpec().DesiredState != v1.PackageRevisionActive {
 		return nil
 	}
 
@@ -143,15 +143,15 @@ func (h *FunctionHooks) Post(ctx context.Context, pr v1.PackageRevisionWithRunti
 		return err
 	}
 
-	sa := h.serviceAccount(pr, rc, saPullSecrets)
+	sa := deployment.ServiceAccount(pr, rc, h.namespace, saPullSecrets)
 
 	// Determine the function's image.
-	image, err := name.ParseReference(pr.GetResolvedSource(), name.StrictValidation)
+	image, err := name.ParseReference(pr.GetPackageRevisionStatus().ResolvedPackage, name.StrictValidation)
 	if err != nil {
 		return errors.Wrap(err, errParseFunctionImage)
 	}
 
-	d := h.deployment(pr, rc, sa.Name, image.Name(), pullSecrets)
+	d := deployment.FunctionDeployment(pr, rc, h.namespace, sa.Name, image.Name(), pullSecrets)
 	// Create/Apply the SA only if the deployment references it.
 	// This is to avoid creating a SA that is NOT used by the deployment when
 	// the SA is managed externally by the user and configured by setting
@@ -187,12 +187,12 @@ func (h *FunctionHooks) Deactivate(ctx context.Context, pr v1.PackageRevisionWit
 	// We're only interested in the name and namespace of the deployment in
 	// order to delete it, so we don't bother resolving the image or the pull
 	// secrets here.
-	sa := h.serviceAccount(pr, rc, nil)
-	if err := deleteRuntimeObjectControlledBy(ctx, h.client.Client, pr, h.deployment(pr, rc, sa.Name, "", nil)); err != nil {
+	sa := deployment.ServiceAccount(pr, rc, h.namespace, nil)
+	if err := deleteRuntimeObjectControlledBy(ctx, h.client.Client, pr, deployment.FunctionDeployment(pr, rc, h.namespace, sa.Name, "", nil)); err != nil {
 		return errors.Wrap(err, errDeleteFunctionDeployment)
 	}
 
-	svc := h.service(pr, rc)
+	svc := deployment.FunctionService(pr, rc, h.namespace)
 	if err := deleteRuntimeObjectControlledBy(ctx, h.client.Client, pr, svc); err != nil {
 		return errors.Wrapf(err, errFmtDeleteFunctionService, svc.Name)
 	}
@@ -210,14 +210,14 @@ func (h *FunctionHooks) Deactivate(ctx context.Context, pr v1.PackageRevisionWit
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: h.namespace,
-			Name:      h.packageName(pr),
+			Name:      pr.GetLabels()[v1.LabelParentPackage],
 		},
 	}
 	if err := deleteRuntimeObjectControlledBy(ctx, h.client.Client, pr, fnSvc); err != nil {
 		return errors.Wrapf(err, errFmtDeleteFunctionService, fnSvc.Name)
 	}
 
-	secServer := h.tlsServerSecret(pr)
+	secServer := deployment.TLSServerSecret(pr, h.namespace)
 	if secServer != nil {
 		if err := deleteRuntimeObjectControlledBy(ctx, h.client.Client, pr, secServer); err != nil {
 			return errors.Wrap(err, errDeleteFunctionSecret)
@@ -235,223 +235,4 @@ func (h *FunctionHooks) Deactivate(ctx context.Context, pr v1.PackageRevisionWit
 	// included. The revision taking over demotes us as part of claiming them, which keeps the
 	// handover to a single writer.
 	return nil
-}
-
-// serviceAccount builds the ServiceAccount of a function revision's runtime.
-// The supplied pull secrets are appended to the revision's own.
-func (h *FunctionHooks) serviceAccount(pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig, pullSecrets []corev1.LocalObjectReference) *corev1.ServiceAccount {
-	sa := &corev1.ServiceAccount{}
-	if rc != nil {
-		sa = serviceAccountFromRuntimeConfig(rc.Spec.ServiceAccountTemplate)
-	}
-
-	sa.TypeMeta = metav1.TypeMeta{
-		APIVersion: corev1.SchemeGroupVersion.String(),
-		Kind:       "ServiceAccount",
-	}
-
-	for _, o := range []ServiceAccountOverride{
-		// Optional defaults, will be used only if the runtime config does not
-		// specify them.
-		ServiceAccountWithOptionalName(pr.GetName()),
-
-		// Overrides that we are opinionated about.
-		ServiceAccountWithNamespace(h.namespace),
-		ServiceAccountWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		ServiceAccountWithAdditionalPullSecrets(append(pr.GetPackagePullSecrets(), pullSecrets...)),
-	} {
-		o(sa)
-	}
-
-	return sa
-}
-
-// deployment builds the Deployment of a function revision's runtime.
-func (h *FunctionHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig, serviceAccount, image string, pullSecrets []string) *appsv1.Deployment {
-	d := &appsv1.Deployment{}
-	if rc != nil {
-		d = deploymentFromRuntimeConfig(rc.Spec.DeploymentTemplate)
-	}
-
-	overrides := []DeploymentOverride{
-		// This will ensure that the runtime container exists and always the
-		// first one.
-		DeploymentWithRuntimeContainer(),
-
-		// Optional defaults, will be used only if the runtime config does not
-		// specify them.
-		DeploymentWithOptionalName(pr.GetName()),
-		DeploymentWithOptionalReplicas(1),
-		DeploymentWithOptionalPodSecurityContext(&corev1.PodSecurityContext{
-			RunAsNonRoot: &RunAsNonRoot,
-			RunAsUser:    &RunAsUser,
-			RunAsGroup:   &RunAsGroup,
-		}),
-		DeploymentRuntimeWithOptionalImagePullPolicy(corev1.PullIfNotPresent),
-		DeploymentRuntimeWithOptionalSecurityContext(&corev1.SecurityContext{
-			RunAsUser:                &RunAsUser,
-			RunAsGroup:               &RunAsGroup,
-			AllowPrivilegeEscalation: &AllowPrivilegeEscalation,
-			Privileged:               &Privileged,
-			RunAsNonRoot:             &RunAsNonRoot,
-		}),
-		DeploymentWithOptionalServiceAccount(serviceAccount),
-
-		// Overrides that we are opinionated about.
-		DeploymentWithNamespace(h.namespace),
-		DeploymentWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		DeploymentWithSelectors(h.podSelectors(pr)),
-		DeploymentWithImagePullSecrets(pr.GetPackagePullSecrets()),
-		DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
-			{
-				Name:          MetricsPortName,
-				ContainerPort: MetricsPortNumber,
-			},
-		}),
-	}
-
-	for _, s := range pullSecrets {
-		overrides = append(overrides, DeploymentWithAdditionalPullSecret(corev1.LocalObjectReference{Name: s}))
-	}
-
-	if pr.GetPackagePullPolicy() != nil {
-		// If the package pull policy is set, it will override the default
-		// or whatever is set in the runtime config.
-		overrides = append(overrides, DeploymentRuntimeWithImagePullPolicy(*pr.GetPackagePullPolicy()))
-	}
-
-	// NOTE(negz): We never build a TLS client secret for a function, but the
-	// package manager still names one on the revision, and functions have
-	// always mounted it.
-	if pr.GetObservedTLSClientSecretName() != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSClientSecret(*pr.GetObservedTLSClientSecretName()))
-	}
-
-	if pr.GetObservedTLSServerSecretName() != nil {
-		overrides = append(overrides, DeploymentRuntimeWithTLSServerSecret(*pr.GetObservedTLSServerSecretName()))
-	}
-
-	// Function specific overrides. They go last so that they win.
-	overrides = append(overrides,
-		DeploymentRuntimeWithAdditionalPorts([]corev1.ContainerPort{
-			{
-				Name:          GRPCPortName,
-				ContainerPort: GRPCPort,
-			},
-		}),
-		DeploymentRuntimeWithAdditionalEnvironments([]corev1.EnvVar{
-			{
-				Name: "FUNCTION_NAME",
-				ValueFrom: &corev1.EnvVarSource{
-					FieldRef: &corev1.ObjectFieldSelector{
-						FieldPath: fmt.Sprintf("metadata.labels['%s']", v1.LabelFunction),
-					},
-				},
-			},
-			{
-				Name: "REVISION_NAME",
-				ValueFrom: &corev1.EnvVarSource{
-					FieldRef: &corev1.ObjectFieldSelector{
-						FieldPath: fmt.Sprintf("metadata.labels['%s']", v1.LabelRevision),
-					},
-				},
-			},
-			{
-				Name:  "REVISION_UID",
-				Value: string(pr.GetUID()),
-			},
-		}),
-		DeploymentRuntimeWithOptionalImage(image),
-	)
-
-	for _, o := range overrides {
-		o(d)
-	}
-
-	d.TypeMeta = metav1.TypeMeta{
-		APIVersion: appsv1.SchemeGroupVersion.String(),
-		Kind:       "Deployment",
-	}
-
-	return d
-}
-
-// service builds the Service of a function revision's runtime. It is shared by
-// all revisions of a function.
-func (h *FunctionHooks) service(pr v1.PackageRevisionWithRuntime, rc *v1beta1.DeploymentRuntimeConfig) *corev1.Service {
-	svc := &corev1.Service{}
-	if rc != nil {
-		svc = serviceFromRuntimeConfig(rc.Spec.ServiceTemplate)
-	}
-
-	svc.TypeMeta = metav1.TypeMeta{
-		APIVersion: corev1.SchemeGroupVersion.String(),
-		Kind:       "Service",
-	}
-
-	for _, o := range []ServiceOverride{
-		// Optional defaults, will be used only if the runtime config does not
-		// specify them.
-		ServiceWithOptionalName(pr.GetName()),
-
-		// Overrides that we are opinionated about.
-		ServiceWithNamespace(h.namespace),
-		ServiceWithOwnerReferences([]metav1.OwnerReference{h.owner(pr)}),
-		ServiceWithSelectors(h.podSelectors(pr)),
-
-		// Function specific overrides. They go last so that they win.
-
-		// We want a headless service so that our gRPC client (i.e. the Crossplane
-		// FunctionComposer) can load balance across the endpoints.
-		// https://kubernetes.io/docs/concepts/services-networking/service/#headless-services
-		ServiceWithClusterIP(corev1.ClusterIPNone),
-		ServiceWithAdditionalPorts([]corev1.ServicePort{
-			{
-				Name:        GRPCPortName,
-				Protocol:    corev1.ProtocolTCP,
-				Port:        GRPCPort,
-				TargetPort:  intstr.FromString(GRPCPortName),
-				AppProtocol: &AppProtocolTLS,
-			},
-		}),
-	} {
-		o(svc)
-	}
-
-	return svc
-}
-
-// tlsServerSecret builds the Secret holding a function revision's TLS server
-// certificate. It returns nil until the package manager has named the secret.
-func (h *FunctionHooks) tlsServerSecret(pr v1.PackageRevisionWithRuntime) *corev1.Secret {
-	if pr.GetObservedTLSServerSecretName() == nil {
-		return nil
-	}
-
-	return &corev1.Secret{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: corev1.SchemeGroupVersion.String(),
-			Kind:       "Secret",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            *pr.GetObservedTLSServerSecretName(),
-			Namespace:       h.namespace,
-			OwnerReferences: []metav1.OwnerReference{h.owner(pr)},
-		},
-	}
-}
-
-func (h *FunctionHooks) owner(pr v1.PackageRevisionWithRuntime) metav1.OwnerReference {
-	return meta.AsController(meta.TypedReferenceTo(pr, pr.GetObjectKind().GroupVersionKind()))
-}
-
-func (h *FunctionHooks) podSelectors(pr v1.PackageRevisionWithRuntime) map[string]string {
-	return map[string]string{
-		v1.LabelRevision: pr.GetName(),
-		v1.LabelFunction: h.packageName(pr),
-	}
-}
-
-func (h *FunctionHooks) packageName(pr v1.PackageRevisionWithRuntime) string {
-	return pr.GetLabels()[v1.LabelParentPackage]
 }

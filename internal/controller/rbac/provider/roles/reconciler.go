@@ -20,6 +20,7 @@ package roles
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -42,6 +44,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1alpha1"
 	"github.com/crossplane/crossplane/v2/internal/controller/rbac/controller"
 	"github.com/crossplane/crossplane/v2/internal/controller/rbac/grant"
 )
@@ -56,7 +59,8 @@ const (
 
 // Event reasons.
 const (
-	reasonApplyRoles event.Reason = "ApplyClusterRoles"
+	reasonApplyRoles        event.Reason = "ApplyClusterRoles"
+	reasonGrantDependencies event.Reason = "GrantDependencyAccess"
 )
 
 // A ClusterRoleRenderer renders ClusterRoles for the given resources.
@@ -80,33 +84,33 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 	name := "rbac-roles/" + strings.ToLower(v1.ProviderRevisionGroupKind)
 	sfh := &EnqueueRequestForAllRevisionsInFamily{client: mgr.GetClient()}
 
-	if o.AllowClusterRole == "" {
-		r := NewReconciler(mgr,
-			WithLogger(o.Logger.WithValues("controller", name)),
-			WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)))
-
-		return ctrl.NewControllerManagedBy(mgr).
-			Named(name).
-			For(&v1.ProviderRevision{}).
-			Owns(&rbacv1.ClusterRole{}).
-			Watches(grant.CRDMetadata(), handler.EnqueueRequestsFromMapFunc(sfh.ForCRD)).
-			Watches(&v1.ProviderRevision{}, sfh).
-			WithOptions(o.ForControllerRuntime()).
-			Complete(errors.WithSilentRequeueOnConflict(r))
-	}
-
-	r := NewReconciler(mgr,
+	opts := []ReconcilerOption{
 		WithLogger(o.Logger.WithValues("controller", name)),
 		WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name), o.EventFilterFunctions...)),
-		WithOrgDiffer(OrgDiffer{}))
+	}
+	if o.LockRevisions {
+		opts = append(opts, WithLockRevisions())
+	}
+	r := NewReconciler(mgr, opts...)
 
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		Named(name).
 		For(&v1.ProviderRevision{}).
 		Owns(&rbacv1.ClusterRole{}).
 		Watches(grant.CRDMetadata(), handler.EnqueueRequestsFromMapFunc(sfh.ForCRD)).
-		Watches(&v1.ProviderRevision{}, sfh).
-		WithOptions(o.ForControllerRuntime()).
+		Watches(&v1.ProviderRevision{}, sfh)
+
+	// A revision a LockRevision locks may use the APIs of the providers
+	// the LockRevision says it depends on, or shares a dependency with. A
+	// revision no LockRevision locks still uses its family's.
+	if o.LockRevisions {
+		users := &EnqueueRequestForUsers{client: mgr.GetClient()}
+		b = b.Watches(grant.CRDMetadata(), handler.EnqueueRequestsFromMapFunc(users.ForCRD)).
+			Watches(&v1.ProviderRevision{}, handler.EnqueueRequestsFromMapFunc(users.ForProviderRevision)).
+			Watches(&v1alpha1.LockRevision{}, handler.EnqueueRequestsFromMapFunc(users.ForLockRevision))
+	}
+
+	return b.WithOptions(o.ForControllerRuntime()).
 		Complete(errors.WithSilentRequeueOnConflict(r))
 }
 
@@ -135,20 +139,21 @@ func WithClientApplicator(ca resource.ClientApplicator) ReconcilerOption {
 	}
 }
 
+// WithLockRevisions grants each provider revision a LockRevision locks the
+// resources of the providers it depends on, and read access to those of the
+// providers it shares a dependency with, rather than those of its provider
+// family.
+func WithLockRevisions() ReconcilerOption {
+	return func(r *Reconciler) {
+		r.lockRevisions = true
+	}
+}
+
 // WithClusterRoleRenderer specifies how the Reconciler should render RBAC
 // ClusterRoles.
 func WithClusterRoleRenderer(rr ClusterRoleRenderer) ReconcilerOption {
 	return func(r *Reconciler) {
 		r.rbac.ClusterRoleRenderer = rr
-	}
-}
-
-// WithOrgDiffer specifies how the Reconciler should diff OCI orgs. It does this
-// to ensure that two providers may only be part of the same family if they're
-// in the same OCI org.
-func WithOrgDiffer(d OrgDiffer) ReconcilerOption {
-	return func(r *Reconciler) {
-		r.org = d
 	}
 }
 
@@ -185,6 +190,11 @@ type Reconciler struct {
 	client resource.ClientApplicator
 	rbac   rbac
 	org    OrgDiffer
+
+	// lockRevisions grants access to the APIs of the providers a revision
+	// depends on or shares a dependency with, rather than to those of its
+	// family.
+	lockRevisions bool
 
 	log    logging.Logger
 	record event.Recorder
@@ -277,17 +287,62 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// TODO(negz): Add a condition that indicates the RBAC manager is
 	// managing cluster roles for this ProviderRevision?
 
-	// There's no need to requeue explicitly - we're watching all PRs.
+	// There's no need to requeue explicitly. We watch everything that
+	// changes which resources a revision may use.
 	return reconcile.Result{Requeue: false}, nil
 }
 
-// definedResources discovers the CRDs owned by this revision and its family.
+// definedResources discovers the CRDs owned by this revision, and by its family
+// or the providers whose APIs it may use.
 func (r *Reconciler) definedResources(ctx context.Context, pr *v1.ProviderRevision) ([]Resource, error) {
 	crds, err := grant.OwnedCRDs(ctx, r.client, pr, v1.ProviderRevisionGroupVersionKind.GroupKind())
 	if err != nil {
 		return nil, err
 	}
 	resources := DefinedResources(crds)
+
+	if r.lockRevisions {
+		lrs := &v1alpha1.LockRevisionList{}
+		if err := r.client.List(ctx, lrs); err != nil {
+			return nil, errors.Wrap(err, "cannot list LockRevisions")
+		}
+
+		// A revision no running LockRevision locks falls back to its
+		// family's APIs below. This happens while the package manager
+		// adopts the revisions it finds when LockRevisions turn on, and
+		// when core Crossplane doesn't use LockRevisions. So does one
+		// that depends on a provider no running LockRevision locks, for
+		// example because adoption couldn't fetch it. Without LockRevisions
+		// it could use its family's APIs, and it would lose them for as
+		// long as the dependency stays unresolved.
+		//
+		// TODO(negz): Delete the family code below with the old package
+		// manager.
+		running := Running(lrs.Items)
+
+		// A revision may use the APIs the running LockRevisions say it
+		// defines, as well as those it owns. Activation makes a new
+		// revision the controller of the APIs it shares with the old
+		// one before the old runtime hands over, so the old one may own
+		// none of them.
+		defines := Defines(running)
+		own, err := r.definedBy(ctx, defines[pr.GetName()])
+		if err != nil {
+			return nil, err
+		}
+		resources = append(resources, own...)
+
+		if a, ok := Accesses(running)[pr.GetName()]; ok {
+			others, err := r.accessibleResources(ctx, pr, a, defines)
+			if err != nil {
+				return nil, err
+			}
+			resources = append(resources, others...)
+			if !a.Unresolved {
+				return resources, nil
+			}
+		}
+	}
 
 	// If this revision is part of a provider family we consider it to 'own' all
 	// of the family's CRDs (despite it not actually being an owner reference).
@@ -334,6 +389,77 @@ func (r *Reconciler) definedResources(ctx context.Context, pr *v1.ProviderRevisi
 	}
 
 	return resources, nil
+}
+
+// accessibleResources returns the resources of the other providers a revision
+// may use, as LockRevisions record them. It may only read some of them.
+func (r *Reconciler) accessibleResources(ctx context.Context, pr *v1.ProviderRevision, a Access, defines map[string][]string) ([]Resource, error) {
+	// Planning can satisfy a dependency with a provider from another
+	// registry. Without an event the provider would only see Forbidden
+	// errors when it uses its APIs.
+	if len(a.Excluded) > 0 {
+		r.record.Event(pr, event.Warning(reasonGrantDependencies, errors.Errorf("cannot grant access to the APIs of dependencies from another registry or org: %s", strings.Join(a.Excluded, ", "))))
+	}
+	write, err := r.revisionResources(ctx, a.Write, defines)
+	if err != nil {
+		return nil, err
+	}
+	read, err := r.revisionResources(ctx, a.Read, defines)
+	if err != nil {
+		return nil, err
+	}
+	for i := range read {
+		read[i].ReadOnly = true
+	}
+	return slices.Concat(write, read), nil
+}
+
+// revisionResources returns the resources defined by the CRDs the named
+// provider revisions own, or that LockRevisions say they define. A revision
+// that doesn't exist owns nothing, but the CRDs a LockRevision says it defines
+// may. For example another package manager may have replaced the revision
+// while LockRevisions were off. Watching ProviderRevisions reconciles a
+// revision again once one that doesn't exist yet does.
+func (r *Reconciler) revisionResources(ctx context.Context, names []string, defines map[string][]string) ([]Resource, error) {
+	var out []Resource
+	for _, name := range names {
+		defined, err := r.definedBy(ctx, defines[name])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, defined...)
+
+		pr := &v1.ProviderRevision{}
+		if err := r.client.Get(ctx, types.NamespacedName{Name: name}, pr); err != nil {
+			if kerrors.IsNotFound(err) {
+				continue
+			}
+			return nil, errors.Wrap(err, errGetPR)
+		}
+		crds, err := grant.OwnedCRDs(ctx, r.client, pr, v1.ProviderRevisionGroupVersionKind.GroupKind())
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, DefinedResources(crds)...)
+	}
+	return out, nil
+}
+
+// definedBy returns the resources the named CRDs define, if they exist. A
+// provider's MRD that isn't active yet defines no CRD.
+func (r *Reconciler) definedBy(ctx context.Context, apis []string) ([]Resource, error) {
+	crds := make([]metav1.PartialObjectMetadata, 0, len(apis))
+	for _, api := range apis {
+		crd := grant.CRDMetadata()
+		if err := r.client.Get(ctx, types.NamespacedName{Name: api}, crd); err != nil {
+			if kerrors.IsNotFound(err) {
+				continue
+			}
+			return nil, errors.Wrapf(err, "cannot get CustomResourceDefinition %s", api)
+		}
+		crds = append(crds, *crd)
+	}
+	return DefinedResources(crds), nil
 }
 
 // DefinedResources returns the resources defined by existing CRDs. Kubernetes

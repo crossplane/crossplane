@@ -1,0 +1,8 @@
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: e2e-paused-package
+  annotations:
+    crossplane.io/paused: "true"
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-nop:v0.4.0

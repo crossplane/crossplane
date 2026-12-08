@@ -31,20 +31,26 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/json"
 	apimachinerywait "k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/cli-runtime/pkg/printers"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	kubectlevents "k8s.io/kubectl/pkg/cmd/events"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/e2e-framework/klient/decoder"
 	"sigs.k8s.io/e2e-framework/klient/k8s"
 	"sigs.k8s.io/e2e-framework/klient/k8s/resources"
@@ -60,6 +66,8 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/unstructured/composite"
 
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
+	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
+	"github.com/crossplane/crossplane/apis/v2/pkg/v1beta1"
 )
 
 // DefaultPollInterval is the suggested poll interval for wait.For.
@@ -135,6 +143,57 @@ func DeploymentBecomesAvailableWithin(d time.Duration, namespace, name string) f
 		}
 
 		t.Logf("Deployment %s/%s is Available after %s", dp.GetNamespace(), dp.GetName(), since(start))
+
+		return ctx
+	}
+}
+
+// RestartDeploymentWithin restarts the supplied Deployment's pods the way
+// kubectl rollout restart does, and fails a test if the rollout doesn't
+// complete within the supplied duration.
+func RestartDeploymentWithin(d time.Duration, namespace, name string) features.Func {
+	return func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+		t.Helper()
+
+		dp := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := c.Client().Resources().Get(ctx, name, namespace, dp); err != nil {
+				return err
+			}
+
+			if dp.Spec.Template.Annotations == nil {
+				dp.Spec.Template.Annotations = map[string]string{}
+			}
+
+			dp.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"] = time.Now().Format(time.RFC3339)
+
+			return c.Client().Resources().Update(ctx, dp)
+		}); err != nil {
+			t.Fatalf("cannot restart deployment %s/%s: %v", namespace, name, err)
+			return ctx
+		}
+
+		t.Logf("Waiting %s for deployment %s/%s to finish restarting...", d, namespace, name)
+
+		start := time.Now()
+
+		rolledOut := func(o k8s.Object) bool {
+			dp := o.(*appsv1.Deployment) //nolint:forcetypeassert // We passed a Deployment.
+			want := ptr.Deref(dp.Spec.Replicas, 1)
+
+			return dp.Status.ObservedGeneration >= dp.GetGeneration() &&
+				dp.Status.UpdatedReplicas == want &&
+				dp.Status.Replicas == want &&
+				dp.Status.AvailableReplicas == want
+		}
+
+		if err := wait.For(conditions.New(c.Client().Resources()).ResourceMatch(dp, rolledOut), wait.WithTimeout(d), wait.WithInterval(DefaultPollInterval)); err != nil {
+			t.Fatalf("deployment %s/%s didn't finish restarting: %v", namespace, name, err)
+			return ctx
+		}
+
+		t.Logf("Deployment %s/%s finished restarting after %s", namespace, name, since(start))
 
 		return ctx
 	}
@@ -319,7 +378,7 @@ func ResourcesDeletedWithin(d time.Duration, dir, pattern string, options ...dec
 
 		start := time.Now()
 
-		if err := wait.For(conditions.New(c.Client().Resources()).ResourcesDeleted(list), wait.WithTimeout(d), wait.WithInterval(DefaultPollInterval)); err != nil {
+		if err := wait.For(resourcesDeleted(c, list), wait.WithTimeout(d), wait.WithInterval(DefaultPollInterval)); err != nil {
 			objs := itemsToObjects(list.Items)
 			related, _ := RelatedObjects(ctx, t, c.Client().RESTConfig(), objs...)
 			events := valueOrError(eventString(ctx, c.Client().RESTConfig(), append(objs, related...)...))
@@ -332,6 +391,26 @@ func ResourcesDeletedWithin(d time.Duration, dir, pattern string, options ...dec
 		t.Logf("%d resources deleted after %s", len(rs), since(start))
 
 		return ctx
+	}
+}
+
+// resourcesDeleted returns a condition that's true once none of the listed
+// objects exist. An object whose kind the API server no longer serves, for
+// example because its CRD was deleted too, doesn't exist.
+func resourcesDeleted(c *envconf.Config, list *unstructured.UnstructuredList) apimachinerywait.ConditionWithContextFunc {
+	return func(ctx context.Context) (bool, error) {
+		for i := range list.Items {
+			o := list.Items[i].DeepCopy()
+			err := c.Client().Resources().Get(ctx, o.GetName(), o.GetNamespace(), o)
+			if kerrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+		return true, nil
 	}
 }
 
@@ -1291,6 +1370,7 @@ func ListedResourcesDeletedWithin(d time.Duration, list k8s.ObjectList, listOpti
 		t.Helper()
 
 		if err := c.Client().Resources().List(ctx, list, listOptions...); err != nil {
+			t.Errorf("cannot list resources: %v", err)
 			return ctx
 		}
 
@@ -1302,6 +1382,160 @@ func ListedResourcesDeletedWithin(d time.Duration, list k8s.ObjectList, listOpti
 		}
 
 		t.Log("resources deleted")
+
+		return ctx
+	}
+}
+
+// PackageRevisionsDeletedWithin fails a test if the revisions of the named
+// package aren't deleted within the supplied duration. The supplied list sets
+// the kind of revision, for example a ProviderRevisionList. Revisions are
+// found by their parent package label, because the package manager derives
+// their names.
+func PackageRevisionsDeletedWithin(d time.Duration, list k8s.ObjectList, pkg string) features.Func {
+	return ListedResourcesDeletedWithin(d, list, resources.WithLabelSelector(pkgv1.LabelParentPackage+"="+pkg))
+}
+
+// PackageRevisionObjects returns the revisions of the named package, the
+// objects they installed, and the Deployments, Services, Secrets and
+// ServiceAccounts in the supplied namespace that they or the package own. The
+// supplied list sets the kind of revision, for example a ProviderRevisionList.
+func PackageRevisionObjects(ctx context.Context, c *envconf.Config, list pkgv1.PackageRevisionList, pkg, namespace string) ([]k8s.Object, error) {
+	if err := c.Client().Resources().List(ctx, list, resources.WithLabelSelector(pkgv1.LabelParentPackage+"="+pkg)); err != nil {
+		return nil, errors.Wrapf(err, "cannot list revisions of package %s", pkg)
+	}
+
+	var objs []k8s.Object
+
+	owner := map[types.UID]bool{}
+
+	for _, rev := range list.GetRevisions() {
+		objs = append(objs, rev)
+		owner[rev.GetUID()] = true
+
+		// A package may own runtime objects its revisions share, like a
+		// provider's Service.
+		for _, ref := range rev.GetOwnerReferences() {
+			if ref.Controller != nil && *ref.Controller {
+				owner[ref.UID] = true
+			}
+		}
+
+		for _, ref := range rev.GetPackageRevisionStatus().ObjectRefs {
+			u := &unstructured.Unstructured{}
+			u.SetAPIVersion(ref.APIVersion)
+			u.SetKind(ref.Kind)
+			u.SetName(ref.Name)
+			objs = append(objs, u)
+		}
+	}
+
+	lists := []k8s.ObjectList{&appsv1.DeploymentList{}, &corev1.ServiceList{}, &corev1.SecretList{}, &corev1.ServiceAccountList{}}
+	for _, l := range lists {
+		if err := c.Client().Resources(namespace).List(ctx, l); err != nil {
+			return nil, errors.Wrap(err, "cannot list runtime objects")
+		}
+
+		items, err := meta.ExtractList(l)
+		if err != nil {
+			return nil, errors.Wrap(err, "cannot extract list")
+		}
+
+		for _, item := range items {
+			o := item.(k8s.Object) //nolint:forcetypeassert // Every item in these lists is an object.
+			for _, ref := range o.GetOwnerReferences() {
+				if owner[ref.UID] {
+					objs = append(objs, o)
+					break
+				}
+			}
+		}
+	}
+
+	// Typed list items don't have their kind set. Set it, so callers can
+	// tell what each object is.
+	for _, o := range objs {
+		gvk, err := apiutil.GVKForObject(o, c.Client().Resources().GetScheme())
+		if err != nil {
+			return nil, errors.Wrap(err, "cannot determine object kind")
+		}
+
+		o.GetObjectKind().SetGroupVersionKind(gvk)
+	}
+
+	return objs, nil
+}
+
+// GetLock returns the Lock. It reads the Lock as an unstructured object,
+// because registering the pkg v1beta1 types with the client-go scheme that
+// the E2E tests share would change how manifests that use them are decoded and
+// applied.
+func GetLock(ctx context.Context, c *envconf.Config) (*v1beta1.Lock, error) {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(v1beta1.LockGroupVersionKind)
+
+	if err := c.Client().Resources().Get(ctx, "lock", "", u); err != nil {
+		return nil, errors.Wrap(err, "cannot get lock")
+	}
+
+	l := &v1beta1.Lock{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, l); err != nil {
+		return nil, errors.Wrap(err, "cannot convert lock")
+	}
+
+	return l, nil
+}
+
+// LockHasPackagesWithin fails a test if the Lock's packages don't match the
+// packages returned by want within the supplied duration. Order doesn't
+// matter. LockHasPackagesWithin calls want each time it checks the Lock, so
+// want can derive expected values, like revision names, from the cluster.
+func LockHasPackagesWithin(d time.Duration, want func(ctx context.Context, c *envconf.Config) ([]v1beta1.LockPackage, error)) features.Func {
+	return func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+		t.Helper()
+
+		t.Logf("Waiting %s for the Lock to have the expected packages...", d)
+
+		byNameAndSource := cmpopts.SortSlices(func(a, b v1beta1.LockPackage) bool {
+			return a.Name+a.Source < b.Name+b.Source
+		})
+
+		var diff string
+
+		match := func(ctx context.Context) (bool, error) {
+			// Keep the last diff rather than reporting a check the deadline
+			// cut short.
+			w, err := want(ctx, c)
+			if err != nil {
+				if ctx.Err() == nil {
+					diff = err.Error()
+				}
+
+				return false, nil
+			}
+
+			l, err := GetLock(ctx, c)
+			if err != nil {
+				if ctx.Err() == nil {
+					diff = err.Error()
+				}
+
+				return false, nil
+			}
+
+			diff = cmp.Diff(w, l.Packages, byNameAndSource, cmpopts.EquateEmpty())
+
+			return diff == "", nil
+		}
+
+		start := time.Now()
+
+		if err := wait.For(match, wait.WithTimeout(d), wait.WithInterval(DefaultPollInterval)); err != nil {
+			t.Errorf("Lock didn't have the expected packages: %v: -want, +got:\n%s", err, diff)
+			return ctx
+		}
+
+		t.Logf("Lock has the expected packages after %s", since(start))
 
 		return ctx
 	}

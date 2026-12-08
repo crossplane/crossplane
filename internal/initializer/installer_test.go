@@ -258,22 +258,22 @@ func TestInstaller(t *testing.T) {
 							if o.GetName() != p1Existing {
 								t.Errorf(errFmtPatchProvider, o.GetName(), p1Existing)
 							}
-							if o.GetSource() != p1 {
-								t.Errorf(errFmtPatchProviderSource, o.GetSource(), p1)
+							if o.Spec.Package != p1 {
+								t.Errorf(errFmtPatchProviderSource, o.Spec.Package, p1)
 							}
 						case *v1.Configuration:
 							if o.GetName() != c1Existing {
 								t.Errorf(errFmtPatchConfiguration, o.GetName(), c1Existing)
 							}
-							if o.GetSource() != c1 {
-								t.Errorf(errFmtPatchConfigurationSource, o.GetSource(), c1)
+							if o.Spec.Package != c1 {
+								t.Errorf(errFmtPatchConfigurationSource, o.Spec.Package, c1)
 							}
 						case *v1.Function:
 							if o.GetName() != f1Existing {
 								t.Errorf(errFmtPatchFunction, o.GetName(), f1Existing)
 							}
-							if o.GetSource() != f1 {
-								t.Errorf(errFmtPatchFunctionSource, o.GetSource(), f1)
+							if o.Spec.Package != f1 {
+								t.Errorf(errFmtPatchFunctionSource, o.Spec.Package, f1)
 							}
 						default:
 							t.Errorf("unexpected type")

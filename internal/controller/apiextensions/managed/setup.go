@@ -50,13 +50,16 @@ func Setup(mgr ctrl.Manager, o apiextensionscontroller.Options) error {
 		)),
 	}
 
-	if o.Features.Enabled(features.EnableAlphaProviderDeletionProtection) &&
-		o.Features.Enabled(features.EnableBetaUsages) {
+	// The LockRevision package manager makes deleting a package wait until
+	// its APIs hold no objects, so it doesn't use deletion protection.
+	protect := o.Features.Enabled(features.EnableAlphaProviderDeletionProtection) && !o.Features.Enabled(features.EnableAlphaLockRevisions)
+	switch {
+	case protect && o.Features.Enabled(features.EnableBetaUsages):
 		opts = append(opts,
 			WithControllerEngine(o.ControllerEngine),
 			WithFeatures(o.Features),
 		)
-	} else if o.Features.Enabled(features.EnableAlphaProviderDeletionProtection) {
+	case protect:
 		return errors.New("provider deletion protection requires usages to be enabled (--enable-usages)")
 	}
 

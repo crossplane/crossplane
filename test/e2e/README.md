@@ -246,6 +246,14 @@ may be used to filter which tests are run. Common labels include:
 
 * `area`: The area of Crossplane being tested - `pkg`, `apiextensions`, etc.
 * `size`: `small` if the test completes in under a minute, otherwise `large`.
+* `package-manager`: `current` or `lock-revisions`, for a package manager
+  feature that only one of Crossplane's two package managers should pass.
+  Features without it should pass against both. A feature whose
+  classification depends on an open question carries a NOTE saying what
+  needs deciding, and stays unlabelled until someone decides. No suite runs
+  the LockRevision package manager yet, so every suite skips features
+  labelled `lock-revisions`. Pass `-skip-labels package-manager=none` to run
+  them anyway, such as to watch a known divergence fail.
 
 If you add a new `area` label, be sure to add it to the matrix strategy of the
 e2e-tests job in the [CI GitHub workflow]. We run E2E tests for each area

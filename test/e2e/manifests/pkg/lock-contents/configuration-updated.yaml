@@ -1,0 +1,8 @@
+# This package depends on xpkg.upbound.io/crossplane-contrib/provider-nop. See
+# test/e2e/manifests/pkg/dependency-upgrade/version/package.
+apiVersion: pkg.crossplane.io/v1
+kind: Configuration
+metadata:
+  name: e2e-lock-contents
+spec:
+  package: xpkg.crossplane.io/crossplane/e2e-upgrade-dependency-version:v0.3.1

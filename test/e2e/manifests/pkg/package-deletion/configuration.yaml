@@ -1,0 +1,7 @@
+# This package installs an XRD and a Composition, and has no dependencies.
+apiVersion: pkg.crossplane.io/v1
+kind: Configuration
+metadata:
+  name: e2e-package-deletion
+spec:
+  package: xpkg.crossplane.io/crossplane/e2e-activation:v0.1.0

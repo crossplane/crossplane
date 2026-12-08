@@ -29,6 +29,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	pkgv1 "github.com/crossplane/crossplane/apis/v2/pkg/v1"
 )
 
@@ -54,8 +55,8 @@ func TestFunctionRevisionForStep(t *testing.T) {
 		}}
 	}
 
-	revision := func(name string, state pkgv1.PackageRevisionDesiredState, pkg string, rev int64, owners []metav1.OwnerReference) pkgv1.FunctionRevision {
-		return pkgv1.FunctionRevision{
+	revision := func(name string, state pkgv1.PackageRevisionDesiredState, pkg string, rev int64, owners []metav1.OwnerReference, conds ...xpv2.Condition) pkgv1.FunctionRevision {
+		r := pkgv1.FunctionRevision{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:            name,
 				Labels:          map[string]string{pkgv1.LabelParentPackage: "function-cool"},
@@ -69,6 +70,8 @@ func TestFunctionRevisionForStep(t *testing.T) {
 				},
 			},
 		}
+		r.SetConditions(conds...)
+		return r
 	}
 
 	const tagged = "xpkg.crossplane.io/example/function-cool:v1.0.0"
@@ -166,6 +169,39 @@ func TestFunctionRevisionForStep(t *testing.T) {
 					MockList: listRevisions(
 						revision("function-cool-new", pkgv1.PackageRevisionActive, "xpkg.crossplane.io/example/function-cool:v1.0.0", 3, controlledBy(fn)),
 						revision("function-cool-old", pkgv1.PackageRevisionActive, "xpkg.crossplane.io/example/function-cool:v0.9.0", 2, controlledBy(fn)),
+					),
+				},
+				s: v1.PipelineStep{FunctionRef: &v1.FunctionReference{Name: "function-cool"}},
+			},
+			want: want{
+				rev: "function-cool-new",
+			},
+		},
+		"FunctionRefNewestHealthyRevision": {
+			reason: "We should return the newest active controlled revision that reports Healthy, even if a newer active revision isn't healthy yet.",
+			args: args{
+				c: &test.MockClient{
+					MockGet: getFunction,
+					MockList: listRevisions(
+						revision("function-cool-newer", pkgv1.PackageRevisionActive, "xpkg.crossplane.io/example/function-cool:v1.1.0", 4, controlledBy(fn), pkgv1.RevisionHealthy(), pkgv1.RuntimeUnhealthy()),
+						revision("function-cool-new", pkgv1.PackageRevisionActive, "xpkg.crossplane.io/example/function-cool:v1.0.0", 3, controlledBy(fn), pkgv1.RevisionHealthy(), pkgv1.RuntimeHealthy()),
+						revision("function-cool-old", pkgv1.PackageRevisionActive, "xpkg.crossplane.io/example/function-cool:v0.9.0", 2, controlledBy(fn), pkgv1.RevisionHealthy(), pkgv1.RuntimeHealthy()),
+					),
+				},
+				s: v1.PipelineStep{FunctionRef: &v1.FunctionReference{Name: "function-cool"}},
+			},
+			want: want{
+				rev: "function-cool-new",
+			},
+		},
+		"FunctionRefNoHealthyRevision": {
+			reason: "We should return the newest active controlled revision if none reports Healthy.",
+			args: args{
+				c: &test.MockClient{
+					MockGet: getFunction,
+					MockList: listRevisions(
+						revision("function-cool-old", pkgv1.PackageRevisionActive, "xpkg.crossplane.io/example/function-cool:v0.9.0", 2, controlledBy(fn), pkgv1.RevisionUnhealthy()),
+						revision("function-cool-new", pkgv1.PackageRevisionActive, "xpkg.crossplane.io/example/function-cool:v1.0.0", 3, controlledBy(fn), pkgv1.RevisionHealthy(), pkgv1.RuntimeUnhealthy()),
 					),
 				},
 				s: v1.PipelineStep{FunctionRef: &v1.FunctionReference{Name: "function-cool"}},

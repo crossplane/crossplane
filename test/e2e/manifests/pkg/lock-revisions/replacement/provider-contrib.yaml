@@ -1,0 +1,8 @@
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: e2e-lock-revisions-aws-account
+spec:
+  ignoreCrossplaneConstraints: true
+  # Depends on xpkg.crossplane.io/crossplane-contrib/provider-family-aws.
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-account:v2.9.0

@@ -40,8 +40,9 @@ import (
 	"github.com/crossplane/crossplane/v2/internal/ssa"
 )
 
-// newMRDEnvtestClient starts an isolated API server for opt-in local regressions.
-// CI does not currently provide KUBEBUILDER_ASSETS.
+// newMRDEnvtestClient starts an isolated API server for regressions that need
+// one. It skips unless KUBEBUILDER_ASSETS points at kube-apiserver and etcd, as
+// it does in the development shell and in nix flake check on Linux.
 func newMRDEnvtestClient(t *testing.T) client.Client {
 	t.Helper()
 	assets := os.Getenv("KUBEBUILDER_ASSETS")
@@ -52,6 +53,9 @@ func newMRDEnvtestClient(t *testing.T) client.Client {
 		UseExistingCluster: new(false), BinaryAssetsDirectory: assets,
 		CRDDirectoryPaths: []string{"../../../../cluster/crds/apiextensions.crossplane.io_managedresourcedefinitions.yaml"}, ErrorIfCRDPathMissing: true,
 	}
+	// Without an advertise address the API server derives one from the
+	// default route, which the Nix build sandbox doesn't have.
+	env.ControlPlane.GetAPIServer().Configure().Set("advertise-address", "127.0.0.1")
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)
