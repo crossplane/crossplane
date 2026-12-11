@@ -3,4 +3,4 @@ kind: Configuration
 metadata:
   name: e2e-composition-function-upgrade
 spec:
-  package: xpkg.crossplane.io/crossplane/e2e-composition-function-upgrade:v0.1.0
+  package: xpkg.crossplane.io/crossplane/e2e-composition-function-upgrade:v0.2.0
