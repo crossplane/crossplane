@@ -102,27 +102,41 @@ func TestEstablishConvertedCRDOwnership(t *testing.T) {
 			}
 			patches := 0
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithIndex(grant.CRDMetadata(), grant.IndexOwnerUID, grant.OwnerUIDs).WithInterceptorFuncs(interceptor.Funcs{
-				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-					if len((&client.CreateOptions{}).ApplyOptions(opts).DryRun) == 0 {
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if obj.GetObjectKind().GroupVersionKind().Kind == "CustomResourceDefinition" {
+						patches++
+						if tc.race {
+							changed := &extv1.CustomResourceDefinition{}
+							if err := c.Get(ctx, client.ObjectKeyFromObject(obj), changed); err != nil {
+								return err
+							}
+							changed.OwnerReferences = []metav1.OwnerReference{foreignUID}
+							if err := c.Update(ctx, changed); err != nil {
+								return err
+							}
+						}
+						return c.Patch(ctx, obj, patch, opts...)
+					}
+					if len((&client.PatchOptions{}).ApplyOptions(opts).DryRun) == 0 {
 						if tc.failCreate {
 							return kerrors.NewAlreadyExists(schema.GroupResource{}, obj.GetName())
 						}
+						if err := c.Patch(ctx, obj, patch, opts...); err != nil {
+							return err
+						}
 						// The fake client does not allocate UIDs like the API server.
-						obj.SetUID("mrd-uid")
-					}
-					return c.Create(ctx, obj, opts...)
-				},
-				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-					patches++
-					if tc.race {
-						changed := &extv1.CustomResourceDefinition{}
-						if err := c.Get(ctx, client.ObjectKeyFromObject(obj), changed); err != nil {
-							return err
+						if obj.GetUID() == "" {
+							stored := &v1alpha1.ManagedResourceDefinition{}
+							if err := c.Get(ctx, client.ObjectKeyFromObject(obj), stored); err != nil {
+								return err
+							}
+							stored.SetUID("mrd-uid")
+							if err := c.Update(ctx, stored); err != nil {
+								return err
+							}
+							obj.SetUID("mrd-uid")
 						}
-						changed.OwnerReferences = []metav1.OwnerReference{foreignUID}
-						if err := c.Update(ctx, changed); err != nil {
-							return err
-						}
+						return nil
 					}
 					return c.Patch(ctx, obj, patch, opts...)
 				},
@@ -217,12 +231,25 @@ func TestEstablishSkipsUnlinkableCRD(t *testing.T) {
 	foreign.OwnerReferences = []metav1.OwnerReference{{APIVersion: "pkg.crossplane.io/v1", Kind: "Provider", Name: "other", UID: "other-uid"}}
 	tls := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tls", Namespace: "crossplane-system"}, Data: map[string][]byte{"tls.crt": []byte("test-ca")}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tls, foreign.DeepCopy()).WithInterceptorFuncs(interceptor.Funcs{
-		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-			if len((&client.CreateOptions{}).ApplyOptions(opts).DryRun) == 0 {
-				// The fake client does not allocate UIDs like the API server.
-				obj.SetUID(types.UID(obj.GetName() + "-uid"))
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if err := c.Patch(ctx, obj, patch, opts...); err != nil {
+				return err
 			}
-			return c.Create(ctx, obj, opts...)
+			if obj.GetObjectKind().GroupVersionKind().Kind == v1alpha1.ManagedResourceDefinitionKind &&
+				len((&client.PatchOptions{}).ApplyOptions(opts).DryRun) == 0 && obj.GetUID() == "" {
+				// The fake client does not allocate UIDs like the API server.
+				uid := types.UID(obj.GetName() + "-uid")
+				stored := &v1alpha1.ManagedResourceDefinition{}
+				if err := c.Get(ctx, client.ObjectKeyFromObject(obj), stored); err != nil {
+					return err
+				}
+				stored.SetUID(uid)
+				if err := c.Update(ctx, stored); err != nil {
+					return err
+				}
+				obj.SetUID(uid)
+			}
+			return nil
 		},
 	}).Build()
 
