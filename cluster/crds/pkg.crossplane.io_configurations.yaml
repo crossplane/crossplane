@@ -153,7 +153,7 @@ spec:
             type: object
             x-kubernetes-validations:
             - message: package is required
-              rule: has(self.package) && self.package != ""
+              rule: has(self.__package__) && self.__package__ != ""
           status:
             description: ConfigurationStatus represents the observed state of a Configuration.
             properties:
