@@ -25,6 +25,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -2627,6 +2628,116 @@ func TestFunctionCompose(t *testing.T) {
 			// returned in random order.
 			if diff := cmp.Diff(tc.want.res, res, cmpopts.EquateEmpty(), cmpopts.SortSlices(func(i, j ComposedResource) bool { return i.ResourceName < j.ResourceName })); diff != "" {
 				t.Errorf("\n%s\nCompose(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestFunctionComposeRequestTags(t *testing.T) {
+	cases := map[string]struct {
+		reason  string
+		o       []FunctionComposerOption
+		wantTag bool
+	}{
+		"DisabledByDefault": {
+			reason:  "The composer should not tag requests unless asked to, since computing a tag marshals and hashes the whole request.",
+			wantTag: false,
+		},
+		"Disabled": {
+			reason:  "The composer should not tag requests when tagging is explicitly disabled.",
+			o:       []FunctionComposerOption{WithRequestTags(false)},
+			wantTag: false,
+		},
+		"Enabled": {
+			reason:  "The composer should tag requests when tagging is enabled.",
+			o:       []FunctionComposerOption{WithRequestTags(true)},
+			wantTag: true,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var got *fnv1.RunFunctionRequest
+
+			r := FunctionRunnerFn(func(_ context.Context, _ string, req *fnv1.RunFunctionRequest) (*fnv1.RunFunctionResponse, error) {
+				got = req
+				return &fnv1.RunFunctionResponse{}, nil
+			})
+
+			o := []FunctionComposerOption{
+				WithCompositeConnectionDetailsFetcher(ConnectionDetailsFetcherFn(func(_ context.Context, _ ConnectionSecretOwner) (managed.ConnectionDetails, error) {
+					return nil, nil
+				})),
+				WithComposedResourceObserver(ComposedResourceObserverFn(func(_ context.Context, _ resource.Composite) (ComposedResourceStates, error) {
+					return ComposedResourceStates{}, nil
+				})),
+				WithComposedResourceGarbageCollector(ComposedResourceGarbageCollectorFn(func(_ context.Context, _ metav1.Object, _, _ ComposedResourceStates) error {
+					return nil
+				})),
+			}
+			o = append(o, tc.o...)
+
+			c := NewFunctionComposer(&test.MockClient{
+				MockList:        mockListFunctionRevisions(),
+				MockGet:         mockGetFunction(test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{Resource: "Deployment"}, ""))),
+				MockPatch:       test.NewMockPatchFn(nil),
+				MockStatusPatch: test.NewMockSubResourcePatchFn(nil),
+			}, &test.MockClient{
+				MockGet: test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, "")),
+			}, r, o...)
+
+			xr := composite.New(composite.WithGroupVersionKind(schema.GroupVersionKind{
+				Group:   "test.crossplane.io",
+				Version: "v1",
+				Kind:    "CoolComposite",
+			}))
+			xr.SetLabels(map[string]string{xcrd.LabelKeyNamePrefixForComposed: "parent-xr"})
+			xr.SetUID("75e4a668-035f-4ce8-8c45-f4d3ac850155")
+
+			_, err := c.Compose(context.Background(), xr, CompositionRequest{
+				Revision: &v1.CompositionRevision{
+					Spec: v1.CompositionRevisionSpec{
+						Pipeline: []v1.PipelineStep{{
+							Step:        "run-cool-function",
+							FunctionRef: &v1.FunctionReference{Name: "cool-function"},
+						}},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("\n%s\nCompose(...): unexpected error: %v", tc.reason, err)
+			}
+
+			if got == nil {
+				t.Fatalf("\n%s\nCompose(...): function was not called", tc.reason)
+			}
+
+			if diff := cmp.Diff(xfn.SupportedCapabilities(), got.GetMeta().GetCapabilities()); diff != "" {
+				t.Errorf("\n%s\nCompose(...): -want capabilities, +got capabilities:\n%s", tc.reason, diff)
+			}
+
+			if !tc.wantTag {
+				if diff := cmp.Diff("", got.GetMeta().GetTag()); diff != "" {
+					t.Errorf("\n%s\nCompose(...): -want tag, +got tag:\n%s", tc.reason, diff)
+				}
+
+				return
+			}
+
+			// The tag is a hash of the request before its metadata is set.
+			want, ok := proto.Clone(got).(*fnv1.RunFunctionRequest)
+			if !ok {
+				t.Fatalf("\n%s\nCompose(...): cannot clone request", tc.reason)
+			}
+
+			want.Meta = nil
+
+			if diff := cmp.Diff(Tag(want), got.GetMeta().GetTag()); diff != "" {
+				t.Errorf("\n%s\nCompose(...): -want tag, +got tag:\n%s", tc.reason, diff)
+			}
+
+			if got.GetMeta().GetTag() == "" {
+				t.Errorf("\n%s\nCompose(...): want a non-empty tag", tc.reason)
 			}
 		})
 	}
