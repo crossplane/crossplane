@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 func TestChildName(t *testing.T) {
@@ -132,6 +133,69 @@ func TestChildName(t *testing.T) {
 			got := ChildName(tc.args.parentName, tc.args.parentUID, tc.args.childName)
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("\n%s\nChildName(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestRootNamePrefix(t *testing.T) {
+	cases := map[string]struct {
+		reason string
+		name   string
+		want   string
+	}{
+		"ShortName": {
+			reason: "A name that fits in a label value should be returned as is",
+			name:   "my-composite",
+			want:   "my-composite",
+		},
+		"LongestLabelValue": {
+			reason: "A name that is as long as a label value may be should be returned as is",
+			name:   "my-composite-resource-for-the-platform-team-in-production-alpha",
+			want:   "my-composite-resource-for-the-platform-team-in-production-alpha",
+		},
+		"LongName": {
+			reason: "A name that is too long to be a label value should be truncated and followed by a hash of the full name",
+			name:   "my-composite-resource-for-the-platform-team-in-production-alpha1",
+			want:   "my-composite-resource-for-the-platform-team-in-pro-7b635c4008d0",
+		},
+		"LongNameSameStart": {
+			reason: "Long names that start the same should not get the same prefix",
+			name:   "my-composite-resource-for-the-platform-team-in-production-alpha2",
+			want:   "my-composite-resource-for-the-platform-team-in-pro-6c7b60dbcda9",
+		},
+		"TruncatedAtHyphen": {
+			reason: "A truncated name should not end with a hyphen",
+			name:   "my-composite-resource-for-the-platform-team-alpha-in-production-1",
+			want:   "my-composite-resource-for-the-platform-team-alpha-c222d8708b48",
+		},
+		"TruncatedAtPeriod": {
+			reason: "A truncated name should not end with a period",
+			name:   "my-composite-resource-for-the-platform-team-alpha.example.org.xyz",
+			want:   "my-composite-resource-for-the-platform-team-alpha-c4ef42d3aff5",
+		},
+		"LongestName": {
+			reason: "The longest name the API server accepts should get a prefix that fits in a label value",
+			name:   strings.Repeat("a", 253),
+			want:   strings.Repeat("a", 50) + "-32859a3ab65a",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := RootNamePrefix(tc.name)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("\n%s\nRootNamePrefix(...): -want, +got:\n%s", tc.reason, diff)
+			}
+
+			if errs := validation.IsValidLabelValue(got); len(errs) > 0 {
+				t.Errorf("\n%s\nRootNamePrefix(...): %q is not a valid label value: %v", tc.reason, got, errs)
+			}
+
+			// The prefix must also work as the start of a generated name.
+			child := ChildName(got+"-", "75e4a668-035f-4ce8-8c45-f4d3ac850155", "database")
+			if errs := validation.IsDNS1123Subdomain(child); len(errs) > 0 {
+				t.Errorf("\n%s\nChildName(...): %q is not a valid name: %v", tc.reason, child, errs)
 			}
 		})
 	}

@@ -22,6 +22,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -64,4 +66,26 @@ func ChildName(parentName, parentUID, childName string) string {
 
 	truncatedParent := parentName[:maxParentLen]
 	return truncatedParent + suffix
+}
+
+// RootNamePrefix returns the root name prefix of a composite resource with the
+// supplied name. Crossplane stores the prefix as a label value, and prepends it
+// to the names it generates for composed resources. The prefix is the supplied
+// name if it fits in a label value. A longer name is truncated and followed by
+// a hash of the full name, so that names that start the same don't end up with
+// the same prefix.
+func RootNamePrefix(name string) string {
+	if len(name) <= validation.LabelValueMaxLength {
+		return name
+	}
+
+	h := sha256.Sum256([]byte(name))
+	suffix := hex.EncodeToString(h[:])[:hashLength]
+
+	// Leave room for a hyphen and the hash. Don't let the truncated name end
+	// with a period: a period followed by a hyphen isn't valid in a name
+	// generated from the prefix. A trailing hyphen is valid, but ugly.
+	truncated := strings.TrimRight(name[:validation.LabelValueMaxLength-hashLength-1], "-.")
+
+	return truncated + "-" + suffix
 }

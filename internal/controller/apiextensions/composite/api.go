@@ -39,6 +39,7 @@ import (
 
 	v1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
+	"github.com/crossplane/crossplane/v2/internal/names"
 )
 
 // Error strings.
@@ -458,7 +459,9 @@ func (c *APINamingConfigurator) Configure(ctx context.Context, cp resource.Compo
 		return nil
 	}
 
-	meta.AddLabels(cp, map[string]string{xcrd.LabelKeyNamePrefixForComposed: cp.GetName()})
+	// The name of an XR is its root name prefix, unless it's too long to be a
+	// label value. Only a modern XR can have a name that long.
+	meta.AddLabels(cp, map[string]string{xcrd.LabelKeyNamePrefixForComposed: names.RootNamePrefix(cp.GetName())})
 
 	return errors.Wrap(c.client.Update(ctx, cp), errUpdateComposite)
 }
