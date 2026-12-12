@@ -12,8 +12,8 @@
 # by hand.)
 {
   # Root module: github.com/crossplane/crossplane/v2
-  root = "sha256-rlC82G0aNHBM3ZM5iCjt7KpxjLRjvYYSHsU+Bt1nLrA=";
+  root = "sha256-M84tjZVno4vnAw/FKHaRNCp4nKSZ1Kx0yTYYvLgOnA0=";
 
   # apis module: github.com/crossplane/crossplane/apis/v2
-  apis = "sha256-xsLd1qA5r2yHiR+A51Z3gg8ZO1jm6RHEqgvogoc4MgM=";
+  apis = "sha256-d87o9t8J9SwT3oqPzIIpnqE+JuUPjyaih8qgXldUkek=";
 }
