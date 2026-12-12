@@ -24,6 +24,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	"github.com/crossplane/crossplane/apis/v2/ops/v1alpha1"
@@ -230,6 +231,94 @@ func TestLatestSucceededTransitionTime(t *testing.T) {
 			got := LatestSucceededTransitionTime(tc.args.ops...)
 			if diff := cmp.Diff(tc.want.latest, got); diff != "" {
 				t.Errorf("\n%s\nLatestSucceededTransitionTime(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestControlledBy(t *testing.T) {
+	co := &v1alpha1.CronOperation{ObjectMeta: metav1.ObjectMeta{Name: "cool-cron", UID: types.UID("cool-cron-uid")}}
+
+	av, k := v1alpha1.CronOperationGroupVersionKind.ToAPIVersionAndKind()
+	ours := metav1.OwnerReference{APIVersion: av, Kind: k, Name: "cool-cron", UID: types.UID("cool-cron-uid"), Controller: new(true)}
+	theirs := metav1.OwnerReference{APIVersion: av, Kind: k, Name: "evil-cron", UID: types.UID("evil-cron-uid"), Controller: new(true)}
+
+	type args struct {
+		owner metav1.Object
+		ops   []v1alpha1.Operation
+	}
+	type want struct {
+		filtered []v1alpha1.Operation
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"EmptySlice": {
+			reason: "Should return an empty slice for empty input",
+			args: args{
+				owner: co,
+				ops:   []v1alpha1.Operation{},
+			},
+			want: want{
+				filtered: []v1alpha1.Operation{},
+			},
+		},
+		"ControlledByAnotherOwner": {
+			reason: "Should drop an Operation that another owner controls, even though it has our label",
+			args: args{
+				owner: co,
+				ops: []v1alpha1.Operation{
+					{ObjectMeta: metav1.ObjectMeta{
+						Name:            "theirs",
+						Labels:          map[string]string{v1alpha1.LabelCronOperationName: "cool-cron"},
+						OwnerReferences: []metav1.OwnerReference{theirs},
+					}},
+				},
+			},
+			want: want{
+				filtered: []v1alpha1.Operation{},
+			},
+		},
+		"NoController": {
+			reason: "Should drop an Operation that nobody controls",
+			args: args{
+				owner: co,
+				ops: []v1alpha1.Operation{
+					{ObjectMeta: metav1.ObjectMeta{
+						Name:   "orphan",
+						Labels: map[string]string{v1alpha1.LabelCronOperationName: "cool-cron"},
+					}},
+				},
+			},
+			want: want{
+				filtered: []v1alpha1.Operation{},
+			},
+		},
+		"OnlyOurs": {
+			reason: "Should return only the Operations we control",
+			args: args{
+				owner: co,
+				ops: []v1alpha1.Operation{
+					{ObjectMeta: metav1.ObjectMeta{Name: "ours", OwnerReferences: []metav1.OwnerReference{ours}}},
+					{ObjectMeta: metav1.ObjectMeta{Name: "theirs", OwnerReferences: []metav1.OwnerReference{theirs}}},
+				},
+			},
+			want: want{
+				filtered: []v1alpha1.Operation{
+					{ObjectMeta: metav1.ObjectMeta{Name: "ours", OwnerReferences: []metav1.OwnerReference{ours}}},
+				},
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := ControlledBy(tc.args.owner, tc.args.ops...)
+			if diff := cmp.Diff(tc.want.filtered, got); diff != "" {
+				t.Errorf("\n%s\nControlledBy(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}

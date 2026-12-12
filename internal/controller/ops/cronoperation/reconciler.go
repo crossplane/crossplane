@@ -112,9 +112,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
+	// The label we list by is just a label. Whoever writes a CronOperation or a
+	// WatchOperation picks the labels of the Operations it templates, so another
+	// owner's Operations can carry ours. Only act on the ones we control.
+	ops := lifecycle.ControlledBy(co, ol.Items...)
+
 	// Derive our last scheduled time from the last time we created an
 	// Operation.
-	if t := lifecycle.LatestCreateTime(ol.Items...); !t.IsZero() {
+	if t := lifecycle.LatestCreateTime(ops...); !t.IsZero() {
 		co.Status.LastScheduleTime = &metav1.Time{Time: t}
 	}
 
@@ -123,19 +128,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	last := ptr.Deref(co.Status.LastScheduleTime, co.GetCreationTimestamp()).Time
 
 	// Record the last time an Operation succeeded, if any.
-	if t := lifecycle.LatestSucceededTransitionTime(lifecycle.WithReason(v1alpha1.ReasonPipelineSuccess, ol.Items...)...); !t.IsZero() {
+	if t := lifecycle.LatestSucceededTransitionTime(lifecycle.WithReason(v1alpha1.ReasonPipelineSuccess, ops...)...); !t.IsZero() {
 		co.Status.LastSuccessfulTime = &metav1.Time{Time: t}
 	}
 
 	// Record all running Operations.
 	running := make(map[string]bool)
-	for _, op := range lifecycle.WithReason(v1alpha1.ReasonPipelineRunning, ol.Items...) {
+	for _, op := range lifecycle.WithReason(v1alpha1.ReasonPipelineRunning, ops...) {
 		running[op.GetName()] = true
 	}
 	co.Status.RunningOperationRefs = lifecycle.RunningOperationRefs(slices.Sorted(maps.Keys(running)))
 
 	// Garbage collect Operations older than the history limits.
-	for _, op := range lifecycle.MarkGarbage(ptr.Deref(co.Spec.SuccessfulHistoryLimit, 3), ptr.Deref(co.Spec.FailedHistoryLimit, 1), ol.Items...) {
+	for _, op := range lifecycle.MarkGarbage(ptr.Deref(co.Spec.SuccessfulHistoryLimit, 3), ptr.Deref(co.Spec.FailedHistoryLimit, 1), ops...) {
 		if err := r.client.Delete(ctx, &op); resource.IgnoreNotFound(err) != nil {
 			log.Debug("Cannot garbage collect Operation", "error", err, "operation", op.GetName())
 			err = errors.Wrapf(err, "cannot garbage collect Operation %q", op.GetName())
@@ -195,7 +200,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 		case v1alpha1.ConcurrencyPolicyReplace:
 			r.log.Debug("Concurrency policy requires deleting other running Operations", "policy", p, "running", len(running))
-			for _, op := range ol.Items {
+			for _, op := range ops {
 				if !running[op.GetName()] {
 					continue
 				}

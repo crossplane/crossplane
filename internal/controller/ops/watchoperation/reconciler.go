@@ -147,13 +147,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
+	// The label we list by is just a label. Whoever writes a CronOperation or a
+	// WatchOperation picks the labels of the Operations it templates, so another
+	// owner's Operations can carry ours. Only act on the ones we control.
+	ops := lifecycle.ControlledBy(wo, ol.Items...)
+
 	// Update LastScheduleTime from the latest Operation creation time.
-	if t := lifecycle.LatestCreateTime(ol.Items...); !t.IsZero() {
+	if t := lifecycle.LatestCreateTime(ops...); !t.IsZero() {
 		wo.Status.LastScheduleTime = &metav1.Time{Time: t}
 	}
 
 	// Update LastSuccessfulTime from the latest successful Operation.
-	if t := lifecycle.LatestSucceededTransitionTime(lifecycle.WithReason(v1alpha1.ReasonPipelineSuccess, ol.Items...)...); !t.IsZero() {
+	if t := lifecycle.LatestSucceededTransitionTime(lifecycle.WithReason(v1alpha1.ReasonPipelineSuccess, ops...)...); !t.IsZero() {
 		wo.Status.LastSuccessfulTime = &metav1.Time{Time: t}
 	}
 
@@ -166,7 +171,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// Garbage collect Operations older than the history limits.
-	for _, op := range lifecycle.MarkGarbage(ptr.Deref(wo.Spec.SuccessfulHistoryLimit, 3), ptr.Deref(wo.Spec.FailedHistoryLimit, 1), ol.Items...) {
+	for _, op := range lifecycle.MarkGarbage(ptr.Deref(wo.Spec.SuccessfulHistoryLimit, 3), ptr.Deref(wo.Spec.FailedHistoryLimit, 1), ops...) {
 		if err := r.client.Delete(ctx, &op); resource.IgnoreNotFound(err) != nil {
 			log.Debug("Cannot garbage collect Operation", "error", err, "operation", op.GetName())
 			err = errors.Wrapf(err, "cannot garbage collect Operation %q", op.GetName())
@@ -179,7 +184,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// Update status with running operations.
 	running := make([]string, 0)
-	for _, op := range ol.Items {
+	for _, op := range ops {
 		if op.GetCondition(v1alpha1.TypeSucceeded).Reason == v1alpha1.ReasonPipelineRunning {
 			running = append(running, op.GetName())
 		}
