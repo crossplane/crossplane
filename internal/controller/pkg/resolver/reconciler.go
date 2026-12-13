@@ -83,6 +83,7 @@ const (
 	errUpdateDependency       = "cannot update dependency package"
 	errFmtDiffConstraintTypes = "a dependency package has different types of parent constraints (%v)"
 	errFmtDiffDigests         = "a dependency package has different digests in parent constraints (%v)"
+	errFmtInstalledNotSemver  = "installed version %q of dependency %s is not a semantic version, so it cannot be upgraded to satisfy semver constraints %v; reinstall it with a semantic version tag or pin the dependency by digest"
 	errCannotUpdateStatus     = "cannot update status"
 )
 
@@ -548,6 +549,16 @@ func (r *Reconciler) findDependencyVersionToUpdate(ctx context.Context, ref name
 		return digest, nil
 	}
 
+	// The parent constraints are semver ranges, so we can only compare them
+	// against an installed semantic version. The installed package may
+	// instead be pinned by digest or use a non-semver tag (e.g. "latest"),
+	// in which case there's no meaningful upgrade to select - and we must
+	// not silently replace a digest the user pinned with a semver tag.
+	currentVersion, err := semver.NewVersion(insVer)
+	if err != nil {
+		return "", errors.Errorf(errFmtInstalledNotSemver, insVer, dep.Identifier(), dep.GetParentConstraints())
+	}
+
 	// ListVersions handles ImageConfig path rewriting and pull secrets.
 	versions, err := r.pkg.ListVersions(ctx, ref.String())
 	if err != nil {
@@ -586,7 +597,6 @@ func (r *Reconciler) findDependencyVersionToUpdate(ctx context.Context, ref name
 	}
 
 	sort.Sort(semver.Collection(availableVersions))
-	currentVersion := semver.MustParse(insVer)
 
 	var targetVersion *semver.Version
 
