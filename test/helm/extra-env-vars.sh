@@ -120,7 +120,7 @@ expect_failure \
 
 expect_failure \
 	"cannot resolve namespace from environment variable RUNTIME_NAMESPACE" \
-	--set-string 'args[0]=--namespace=$(RUNTIME_NAMESPACE)' \
+	--set-string "args[0]=--namespace=\$(RUNTIME_NAMESPACE)" \
 	--set-json 'extraEnvVarsCrossplane.RUNTIME_NAMESPACE={"valueFrom":{"configMapKeyRef":{"name":"runtime-config","key":"namespace"}}}'
 
 echo "PASS: Unresolvable dynamic namespaces rejected"
