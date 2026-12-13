@@ -141,7 +141,6 @@ in
         touch $out/.lint-passed
       '';
 
-
   # Verify generated code matches committed code
   generate =
     { version }:
