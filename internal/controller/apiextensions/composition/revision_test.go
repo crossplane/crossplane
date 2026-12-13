@@ -94,3 +94,27 @@ func TestNewCompositionRevisionPropagatesLabelsAndAnnotations(t *testing.T) {
 		t.Errorf("NewCompositionRevision() labels: -want, +got:\n%s", diff)
 	}
 }
+
+func TestNewCompositionRevisionSystemLabelsWin(t *testing.T) {
+	comp := &v1.Composition{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "coolcomp",
+			Labels: map[string]string{
+				"baz":                   "qux",
+				v1.LabelCompositionName: "someothercomp",
+				v1.LabelCompositionHash: "not-the-hash",
+			},
+		},
+	}
+
+	got := NewCompositionRevision(comp, 1)
+
+	want := map[string]string{
+		"baz":                   "qux",
+		v1.LabelCompositionName: "coolcomp",
+		v1.LabelCompositionHash: comp.Hash()[0:63],
+	}
+	if diff := cmp.Diff(want, got.GetLabels()); diff != "" {
+		t.Errorf("NewCompositionRevision() labels: -want, +got:\n%s", diff)
+	}
+}
