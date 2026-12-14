@@ -17,6 +17,7 @@ limitations under the License.
 package composite
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -49,7 +50,7 @@ var ignoreTimestamps = cmp.FilterPath(func(p cmp.Path) bool {
 		if !ok {
 			continue
 		}
-		k, ok := mi.Key().Interface().(string)
+		k, ok := reflect.TypeAssert[string](mi.Key())
 		if ok && k == "lastTransitionTime" {
 			return true
 		}
