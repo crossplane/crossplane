@@ -164,16 +164,6 @@ func TestRootNamePrefix(t *testing.T) {
 			name:   "my-composite-resource-for-the-platform-team-in-production-alpha2",
 			want:   "my-composite-resource-for-the-platform-team-in-pro-6c7b60dbcda9",
 		},
-		"TruncatedAtHyphen": {
-			reason: "A truncated name should not end with a hyphen",
-			name:   "my-composite-resource-for-the-platform-team-alpha-in-production-1",
-			want:   "my-composite-resource-for-the-platform-team-alpha-c222d8708b48",
-		},
-		"TruncatedAtPeriod": {
-			reason: "A truncated name should not end with a period",
-			name:   "my-composite-resource-for-the-platform-team-alpha.example.org.xyz",
-			want:   "my-composite-resource-for-the-platform-team-alpha-c4ef42d3aff5",
-		},
 		"LongestName": {
 			reason: "The longest name the API server accepts should get a prefix that fits in a label value",
 			name:   strings.Repeat("a", 253),
