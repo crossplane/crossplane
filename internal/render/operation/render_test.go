@@ -17,6 +17,7 @@ limitations under the License.
 package operation
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -42,7 +43,7 @@ var ignoreTimestamps = cmp.FilterPath(func(p cmp.Path) bool {
 		if !ok {
 			continue
 		}
-		k, ok := mi.Key().Interface().(string)
+		k, ok := reflect.TypeAssert[string](mi.Key())
 		if ok && k == "lastTransitionTime" {
 			return true
 		}

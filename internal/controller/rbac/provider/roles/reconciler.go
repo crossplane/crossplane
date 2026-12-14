@@ -397,8 +397,8 @@ func (d OrgDiffer) Differs(a, b string) bool {
 		return true
 	}
 
-	oa := strings.Split(ca.RepositoryStr(), "/")[0]
-	ob := strings.Split(cb.RepositoryStr(), "/")[0]
+	oa, _, _ := strings.Cut(ca.RepositoryStr(), "/")
+	ob, _, _ := strings.Cut(cb.RepositoryStr(), "/")
 
 	return oa != ob
 }
