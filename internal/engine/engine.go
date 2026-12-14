@@ -562,6 +562,11 @@ func (e *ControllerEngine) StartWatches(ctx context.Context, name string, ws ...
 			return errors.Wrapf(err, "cannot start %q watch for %q", wid.Type, wid.GVK)
 		}
 
+		// The informer is now active. Record that so we don't add a second
+		// watch for this GVK if the caller passes the same WatchID again in
+		// this call, which would leak the source we just registered.
+		activeInformer[wid.GVK] = true
+
 		// Record that we're now running this source.
 		c.sources[wid] = src
 

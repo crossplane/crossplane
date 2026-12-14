@@ -691,6 +691,83 @@ func TestStartWatches(t *testing.T) {
 	}
 }
 
+func TestStartWatchesDuplicateWatchIDs(t *testing.T) {
+	// A caller can pass the same WatchID twice in one StartWatches call - an XR
+	// that composes several resources of the same kind does. If the GVK's
+	// informer isn't active yet, the first watch activates it. The second
+	// mustn't register a duplicate watch, which would leak the first source and
+	// deliver every event twice.
+	e := New(
+		&MockManager{
+			MockElected: func() <-chan struct{} {
+				e := make(chan struct{})
+				close(e)
+				return e
+			},
+			MockGetScheme: runtime.NewScheme,
+		},
+		&MockTrackingInformers{
+			MockActiveInformers: func() []schema.GroupVersionKind {
+				return nil
+			},
+			MockGetInformer: func(_ context.Context, _ client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
+				return nil, nil
+			},
+		},
+		nil,
+		nil,
+	)
+
+	watched := 0
+	err := e.Start("cool-controller", WithNewControllerFn(func(_ string, _ kcontroller.Options) (kcontroller.Controller, error) {
+		return &MockController{
+			MockStart: func(ctx context.Context) error {
+				<-ctx.Done()
+				return nil
+			},
+			MockWatch: func(_ source.Source) error {
+				watched++
+				return nil
+			},
+		}, nil
+	}))
+	if err != nil {
+		t.Fatalf("e.Start(...): unexpected error: %v", err)
+	}
+
+	u := &unstructured.Unstructured{}
+	u.SetAPIVersion("test.crossplane.io/v1")
+	u.SetKind("Resource")
+
+	err = e.StartWatches(context.Background(), "cool-controller",
+		WatchFor(u, WatchTypeDependency, nil),
+		WatchFor(u, WatchTypeDependency, nil),
+	)
+	if err != nil {
+		t.Fatalf("e.StartWatches(...): unexpected error: %v", err)
+	}
+
+	if diff := cmp.Diff(1, watched); diff != "" {
+		t.Errorf("e.StartWatches(...) with a duplicate WatchID: -want watches, +got watches:\n%s", diff)
+	}
+
+	watches, err := e.GetWatches("cool-controller")
+	if err != nil {
+		t.Fatalf("e.GetWatches(...): unexpected error: %v", err)
+	}
+
+	if diff := cmp.Diff(1, len(watches)); diff != "" {
+		t.Errorf("e.GetWatches(...): -want watches, +got watches:\n%s", diff)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := e.Stop(ctx, "cool-controller"); err != nil {
+		t.Errorf("e.Stop(...): unexpected error: %v", err)
+	}
+}
+
 func TestStopWatches(t *testing.T) {
 	type params struct {
 		mgr  manager.Manager
