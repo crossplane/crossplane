@@ -127,7 +127,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"GetCompositeResourceDefinitionError": {
@@ -299,7 +299,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"DeleteAllCustomResourcesError": {
@@ -409,7 +409,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: true},
+				r: reconcile.Result{Requeue: true}, //nolint:staticcheck // TODO(adamwg): Requeue is deprecated. Replace it with RequeueAfter plus our own backoff before controller-runtime removes it.
 			},
 		},
 		"StopControllerError": {
@@ -532,7 +532,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: true},
+				r: reconcile.Result{Requeue: true}, //nolint:staticcheck // TODO(adamwg): Requeue is deprecated. Replace it with RequeueAfter plus our own backoff before controller-runtime removes it.
 			},
 		},
 		"AddFinalizerError": {
@@ -601,7 +601,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: true},
+				r: reconcile.Result{Requeue: true}, //nolint:staticcheck // TODO(adamwg): Requeue is deprecated. Replace it with RequeueAfter plus our own backoff before controller-runtime removes it.
 			},
 		},
 		"VersionChangedStopControllerError": {
@@ -801,7 +801,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"SuccessfulUpdateControllerVersion": {
@@ -861,7 +861,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"NotRestartingWithoutVersionChange": {
@@ -916,7 +916,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 	}
