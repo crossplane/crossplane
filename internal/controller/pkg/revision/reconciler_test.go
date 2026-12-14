@@ -195,7 +195,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"ErrGetPackageRevision": {
@@ -295,7 +295,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"ErrAddFinalizer": {
@@ -453,7 +453,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"ErrOneMeta": {
@@ -654,7 +654,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"SuccessfulActiveRevisionMetadataUnchanged": {
@@ -704,7 +704,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"SuccessfulActiveRevisionIgnoreConstraints": {
@@ -765,7 +765,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"ErrEstablishActiveRevision": {
@@ -959,7 +959,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"PauseReconcile": {
@@ -998,7 +998,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 	}

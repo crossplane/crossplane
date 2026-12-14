@@ -188,7 +188,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"GetMRAPError": {
@@ -226,7 +226,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: true},
+				r: reconcile.Result{RequeueAfter: time.Second},
 			},
 		},
 		"MRAPDeletionStatusUpdateErrorNonConflict": {

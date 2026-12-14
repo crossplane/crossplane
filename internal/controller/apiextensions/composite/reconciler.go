@@ -715,7 +715,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 	} else if err := r.composite.AddFinalizer(ctx, xr); err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		err = errors.Wrap(err, errAddFinalizer)
@@ -729,7 +729,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	orig := xr.GetCompositionReference()
 	if err := r.composite.SelectComposition(ctx, xr); err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		err = errors.Wrap(err, errSelectComp)
@@ -747,7 +747,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	origCompRev := xr.GetCompositionRevisionReference()
 	if err := r.composite.SelectCompositionRevision(ctx, xr); err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 		err = errors.Wrap(err, errSelectCompRev)
 		r.record.Event(xr, event.Warning(reasonResolve, err))
@@ -769,7 +769,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		log.Debug(errFetchComp, "error", err)
 
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		err = errors.Wrap(err, errFetchComp)
@@ -801,7 +801,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			if err := r.client.Status().Update(updateCtx, xr); err != nil {
 				if kerrors.IsConflict(err) {
-					return reconcile.Result{Requeue: true}, nil
+					return reconcile.Result{RequeueAfter: time.Second}, nil
 				}
 
 				err = errors.Wrap(err, errRecordDeletionPolicy)
@@ -811,7 +811,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			}
 
 			if deleting {
-				return reconcile.Result{Requeue: true}, nil
+				return reconcile.Result{Requeue: true}, nil //nolint:staticcheck // TODO(adamwg): Requeue is deprecated. Replace it with RequeueAfter plus our own backoff before controller-runtime removes it.
 			}
 		}
 	}
@@ -837,7 +837,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		log.Debug(errConfigure, "error", err)
 
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		err = errors.Wrap(err, errConfigure)
@@ -853,7 +853,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		log.Debug(errCompose, "error", err)
 
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 		err = errors.Wrap(err, errCompose)
 		r.record.Event(xr, event.Warning(reasonCompose, err))
@@ -922,7 +922,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			log.Debug(errPublish, "error", err)
 
 			if kerrors.IsConflict(err) {
-				return reconcile.Result{Requeue: true}, nil
+				return reconcile.Result{RequeueAfter: time.Second}, nil
 			}
 
 			err = errors.Wrap(err, errPublish)
@@ -1011,7 +1011,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// Realtime compositions isn't enabled, and one of our composed
 		// resources is unsynced or unready. Requeue immediately
 		// (subject to backoff) while we wait for them.
-		result = reconcile.Result{Requeue: true}
+		result = reconcile.Result{Requeue: true} //nolint:staticcheck // TODO(adamwg): Requeue is deprecated. Replace it with RequeueAfter plus our own backoff before controller-runtime removes it.
 	case r.features.Enabled(features.EnableBetaRealtimeCompositions) && res.TTL > 0:
 		// The composer (e.g. the function pipeline) explicitly returned
 		// a TTL for the composition result. Requeue after the TTL
@@ -1050,7 +1050,7 @@ func (r *Reconciler) deleteInForeground(ctx, updateCtx context.Context, log logg
 
 	if err := r.gc.GarbageCollectComposedResources(ctx, xr, observed, ComposedResourceStates{}); err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		err = errors.Wrap(err, errGarbageCollectCDs)
@@ -1113,7 +1113,7 @@ func (r *Reconciler) finishDelete(ctx, updateCtx context.Context, log logging.Lo
 
 	if err := r.composite.RemoveFinalizer(ctx, xr); err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		err = errors.Wrap(err, errRemoveFinalizer)
@@ -1131,7 +1131,7 @@ func (r *Reconciler) finishDelete(ctx, updateCtx context.Context, log logging.Lo
 	log.Debug("Successfully deleted composite resource")
 	status.MarkConditions(xpv2.ReconcileSuccess())
 
-	return reconcile.Result{Requeue: false}, errors.Wrap(r.client.Status().Update(updateCtx, xr), errUpdateStatus)
+	return reconcile.Result{}, errors.Wrap(r.client.Status().Update(updateCtx, xr), errUpdateStatus)
 }
 
 type compositionResultMeta struct {
