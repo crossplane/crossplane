@@ -188,6 +188,44 @@ func TestFindUsageOf(t *testing.T) {
 	}
 }
 
+func TestIndexNamespacedUsageOfClusterScopedResource(t *testing.T) {
+	// A namespaced Usage that protects a cluster-scoped resource must be
+	// findable by the empty namespace the webhook queries with on DELETE.
+	// Otherwise the Usage is silently ineffective: the in-use label is set,
+	// but the deletion is allowed. See crossplane/crossplane#7249.
+	var index client.IndexerFunc
+	fi := IndexFieldFn(func(_ context.Context, obj client.Object, _ string, extractValue client.IndexerFunc) error {
+		if _, ok := obj.(*v1beta1.Usage); ok {
+			index = extractValue
+		}
+		return nil
+	})
+
+	if _, err := NewFinder(&test.MockClient{}, fi); err != nil {
+		t.Fatal(err)
+	}
+	if index == nil {
+		t.Fatal("expected an index function for Usages")
+	}
+
+	u := &v1beta1.Usage{
+		ObjectMeta: metav1.ObjectMeta{Name: "usage", Namespace: "foo"},
+	}
+	u.Spec.Of = v1beta1.NamespacedResource{
+		APIVersion: "example.org/v1",
+		Kind:       "ClusterKind",
+		ResourceRef: &v1beta1.NamespacedResourceRef{
+			Name: "bar",
+		},
+	}
+
+	got := index(u)
+	want := []string{"example.org/ClusterKind/bar/foo", "example.org/ClusterKind/bar/"}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("index(usage): -want keys, +got keys:\n%s", diff)
+	}
+}
+
 func TestIndexVal(t *testing.T) {
 	type args struct {
 		apiVersion string

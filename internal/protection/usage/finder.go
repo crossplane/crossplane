@@ -79,7 +79,15 @@ func NewFinder(r client.Reader, fi client.FieldIndexer) (*Finder, error) {
 		if u.Spec.Of.ResourceRef == nil || u.Spec.Of.ResourceRef.Name == "" {
 			return []string{}
 		}
-		return []string{indexVal(u.Spec.Of.APIVersion, u.Spec.Of.Kind, u.Spec.Of.ResourceRef.Name, ptr.Deref(u.Spec.Of.ResourceRef.Namespace, u.GetNamespace()))}
+		keys := []string{indexVal(u.Spec.Of.APIVersion, u.Spec.Of.Kind, u.Spec.Of.ResourceRef.Name, ptr.Deref(u.Spec.Of.ResourceRef.Namespace, u.GetNamespace()))}
+		if u.Spec.Of.ResourceRef.Namespace == nil {
+			// The referent may be cluster-scoped, in which case the webhook
+			// looks it up with an empty namespace. A kind is either namespaced
+			// or cluster-scoped, so this key can't match a namespaced resource.
+			// Without it, this Usage is silently ineffective. See #7249.
+			keys = append(keys, indexVal(u.Spec.Of.APIVersion, u.Spec.Of.Kind, u.Spec.Of.ResourceRef.Name, ""))
+		}
+		return keys
 	}); err != nil {
 		return nil, err
 	}
