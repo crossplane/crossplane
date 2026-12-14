@@ -224,7 +224,7 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 			},
 		},
 
-		EventBroadcaster: eb,
+		EventBroadcaster: eb, //nolint:staticcheck // TODO(adamwg): This is deprecated but replacement is non-trivial.
 
 		Metrics: metricsserver.Options{
 			BindAddress: fmt.Sprintf(":%d", c.MetricsPort),
