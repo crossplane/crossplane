@@ -126,13 +126,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// Don't reconcile the operation if it's being deleted.
 	if meta.WasDeleted(op) {
-		return reconcile.Result{Requeue: false}, nil
+		return reconcile.Result{}, nil
 	}
 
 	// We only want to run this Operation to completion once.
 	if op.IsComplete() {
 		log.Debug("Operation is already complete. Nothing to do.")
-		return reconcile.Result{Requeue: false}, nil
+		return reconcile.Result{}, nil
 	}
 
 	// Don't run if we're at the configured failure limit.

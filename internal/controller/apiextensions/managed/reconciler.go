@@ -157,7 +157,7 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 	// client-side apply, but should now be managed using server-side apply.
 	if err := r.managedFields.Upgrade(ctx, crd); err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 		log.Debug("cannot upgrade managed fields", "error", err)
 		r.record.Event(mrd, event.Warning(reasonReconcile, err))
@@ -204,7 +204,7 @@ func (r *Reconciler) Reconcile(ogctx context.Context, req reconcile.Request) (re
 		// Cached reads may trail CRD status updates or concurrent creation.
 		// Retry without replacing healthy conditions or emitting warnings.
 		if kerrors.IsConflict(err) || kerrors.IsAlreadyExists(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 		log.Debug("cannot apply CustomResourceDefinition", "error", err)
 		r.record.Event(mrd, event.Warning(reasonApplyCRD, err))
