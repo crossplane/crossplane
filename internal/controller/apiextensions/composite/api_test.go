@@ -1148,6 +1148,18 @@ func TestAPINamingConfigurator(t *testing.T) {
 				cp: &fake.Composite{ObjectMeta: metav1.ObjectMeta{Name: "cp", Labels: map[string]string{xcrd.LabelKeyNamePrefixForComposed: "cp"}}},
 			},
 		},
+		"AssignedLongestLabelValue": {
+			reason: "A name that is as long as a label value may be should be used as name prefix as is",
+			args: args{
+				kube: &test.MockClient{
+					MockUpdate: test.NewMockUpdateFn(nil),
+				},
+				cp: &fake.Composite{ObjectMeta: metav1.ObjectMeta{Name: "my-composite-resource-for-the-platform-team-in-production-alpha"}},
+			},
+			want: want{
+				cp: &fake.Composite{ObjectMeta: metav1.ObjectMeta{Name: "my-composite-resource-for-the-platform-team-in-production-alpha", Labels: map[string]string{xcrd.LabelKeyNamePrefixForComposed: "my-composite-resource-for-the-platform-team-in-production-alpha"}}},
+			},
+		},
 		"AssignedLongName": {
 			reason: "A name that is too long to be a label value should be shortened to be used as name prefix",
 			args: args{

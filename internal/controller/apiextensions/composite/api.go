@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -460,8 +461,15 @@ func (c *APINamingConfigurator) Configure(ctx context.Context, cp resource.Compo
 	}
 
 	// The name of an XR is its root name prefix, unless it's too long to be a
-	// label value. Only a modern XR can have a name that long.
-	meta.AddLabels(cp, map[string]string{xcrd.LabelKeyNamePrefixForComposed: names.RootNamePrefix(cp.GetName())})
+	// label value. Only a modern XR can have a name that long. Shorten it the
+	// way ChildName shortens the name of a composed resource, but hash the
+	// name instead of a UID, so that the prefix only depends on the name.
+	prefix := cp.GetName()
+	if len(prefix) > validation.LabelValueMaxLength {
+		prefix = names.ChildName(prefix, prefix, "")
+	}
+
+	meta.AddLabels(cp, map[string]string{xcrd.LabelKeyNamePrefixForComposed: prefix})
 
 	return errors.Wrap(c.client.Update(ctx, cp), errUpdateComposite)
 }
