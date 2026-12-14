@@ -205,7 +205,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			log.Debug(errUpdateRevSpec, "error", err)
 
 			if kerrors.IsConflict(err) {
-				return reconcile.Result{Requeue: true}, nil
+				return reconcile.Result{RequeueAfter: time.Second}, nil
 			}
 
 			r.record.Event(comp, event.Warning(reasonUpdateRev, err))

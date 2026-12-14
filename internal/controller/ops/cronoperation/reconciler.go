@@ -91,14 +91,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// Don't reconcile if the CronOperation is being deleted.
 	if meta.WasDeleted(co) {
-		return reconcile.Result{Requeue: false}, nil
+		return reconcile.Result{}, nil
 	}
 
 	// Don't reconcile if the CronOperation is paused.
 	if meta.IsPaused(co) {
 		log.Debug("CronOperation is paused")
 		status.MarkConditions(v1alpha1.SchedulePaused(), xpv2.ReconcilePaused())
-		return reconcile.Result{Requeue: false}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
+		return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 	}
 
 	ol := &v1alpha1.OperationList{}
