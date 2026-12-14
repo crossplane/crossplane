@@ -44,7 +44,7 @@ const statusField = "status"
 // optimistic lock, so a stale reconcile cannot overwrite newer status.
 func (r *Reconciler) writeCompositionStatus(ctx context.Context, xr *composite.Unstructured, res CompositionResult, statusBefore any) error {
 	err := r.applyCompositionStatus(ctx, xr, res, statusBefore)
-	if err == nil || res.DesiredStatus == nil || isTransientStatusError(err) {
+	if err == nil || res.DesiredStatus == nil || skipsStatusFallback(err) {
 		return err
 	}
 	// SSA type errors can precede CRD validation. Report failures with valid
@@ -91,8 +91,11 @@ func (r *Reconciler) writeCompositionStatus(ctx context.Context, xr *composite.U
 	return err
 }
 
-func isTransientStatusError(err error) bool {
-	return kerrors.IsConflict(err) || kerrors.IsServiceUnavailable(err) ||
+// skipsStatusFallback reports whether a failed status apply should be returned
+// without reporting it on the XR: the apply may succeed on retry, or the XR is
+// gone.
+func skipsStatusFallback(err error) bool {
+	return kerrors.IsConflict(err) || kerrors.IsNotFound(err) || kerrors.IsServiceUnavailable(err) ||
 		kerrors.IsTimeout(err) || kerrors.IsServerTimeout(err) || kerrors.IsTooManyRequests(err) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
@@ -154,7 +157,10 @@ func (r *Reconciler) applyCompositionStatus(ctx context.Context, xr *composite.U
 	// leaving it out of this apply would delete it.
 	intent.SetDeletionPolicy(xr.GetDeletionPolicy())
 
-	// Keep this list in sync with the reconciler's status setters.
+	// The reconciler also sets these status fields. The apply must include
+	// them even when unchanged, or SSA removes them. When adding a status
+	// setter to the reconciler, add its field here and a case to
+	// TestApplyCompositionStatusReconcilerFields.
 	for _, path := range [][]string{
 		{statusField, "lastHandledReconcileAt"},
 		{statusField, "connectionDetails", "lastPublishedTime"},
@@ -241,28 +247,28 @@ func compositionConditions(xr *composite.Unstructured, res CompositionResult, st
 		}
 	}
 
-	// An older status Update may still own optional fields. Include a
-	// replacement value if an existing field needs to be cleared with SSA.
-	previous, _, _ := kunstructured.NestedSlice(map[string]any{statusField: statusBefore}, statusField, "conditions")
-	previousByType := make(map[string]map[string]any, len(previous))
-	for _, item := range previous {
-		if condition, ok := item.(map[string]any); ok {
-			if t, ok := condition["type"].(string); ok {
-				previousByType[t] = condition
-			}
-		}
-	}
+	return encodeConditions(final.Conditions, statusBefore)
+}
 
-	conditions := make([]any, 0, len(final.Conditions))
-	for _, c := range final.Conditions {
+// encodeConditions converts conditions for the status apply. An older status
+// Update may still own optional fields, so it includes a replacement value if
+// an existing field needs to be cleared with SSA.
+func encodeConditions(final []xpv2.Condition, statusBefore any) ([]any, error) {
+	prior := &composite.Unstructured{Unstructured: kunstructured.Unstructured{Object: map[string]any{statusField: statusBefore}}}
+
+	conditions := make([]any, 0, len(final))
+	for _, c := range final {
 		value, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&c)
 		if err != nil {
 			return nil, err
 		}
-		if _, found := previousByType[string(c.Type)]["message"]; found {
+		// Once a zero value is sent, this controller owns the field, so
+		// omitting it from the next apply removes it.
+		p := prior.GetCondition(c.Type)
+		if p.Message != "" {
 			value["message"] = c.Message
 		}
-		if _, found := previousByType[string(c.Type)]["observedGeneration"]; found {
+		if p.ObservedGeneration != 0 {
 			value["observedGeneration"] = c.ObservedGeneration
 		}
 		conditions = append(conditions, value)

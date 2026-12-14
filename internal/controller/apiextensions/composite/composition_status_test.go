@@ -117,6 +117,96 @@ func TestWriteCompositionStatus(t *testing.T) {
 	}
 }
 
+func TestApplyCompositionStatusReconcilerFields(t *testing.T) {
+	published := metav1.NewTime(time.Unix(100, 0).UTC())
+
+	type args struct {
+		schema composite.Schema
+		set    func(xr *composite.Unstructured)
+	}
+	type want struct {
+		get func(xr *composite.Unstructured) any
+		val any
+	}
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"LastHandledReconcileAt": {
+			reason: "The handled reconcile token should be applied even when unchanged.",
+			args: args{
+				schema: composite.SchemaModern,
+				set:    func(xr *composite.Unstructured) { xr.SetLastHandledReconcileAt("token") },
+			},
+			want: want{
+				get: func(xr *composite.Unstructured) any { return xr.GetLastHandledReconcileAt() },
+				val: "token",
+			},
+		},
+		"ConnectionDetailsLastPublishedTime": {
+			reason: "The connection details publication time should be applied even when unchanged.",
+			args: args{
+				schema: composite.SchemaLegacy,
+				set:    func(xr *composite.Unstructured) { xr.SetConnectionDetailsLastPublishedTime(&published) },
+			},
+			want: want{
+				get: func(xr *composite.Unstructured) any { return xr.GetConnectionDetailsLastPublishedTime() },
+				val: &published,
+			},
+		},
+		"ClaimConditionTypes": {
+			reason: "Claim condition types should be applied even when unchanged.",
+			args: args{
+				schema: composite.SchemaLegacy,
+				set:    func(xr *composite.Unstructured) { _ = xr.SetClaimConditionTypes("Pipeline") },
+			},
+			want: want{
+				get: func(xr *composite.Unstructured) any { return xr.GetClaimConditionTypes() },
+				val: []xpv2.ConditionType{"Pipeline"},
+			},
+		},
+		"DeletionPolicy": {
+			reason: "The recorded deletion policy should be applied even when unchanged.",
+			args: args{
+				schema: composite.SchemaModern,
+				set:    func(xr *composite.Unstructured) { xr.SetDeletionPolicy(v1.CompositionDeletionPolicyForeground) },
+			},
+			want: want{
+				get: func(xr *composite.Unstructured) any { return xr.GetDeletionPolicy() },
+				val: v1.CompositionDeletionPolicyForeground,
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			xr := composite.New(composite.WithSchema(tc.args.schema),
+				composite.WithGroupVersionKind(schema.GroupVersionKind{Group: "test.crossplane.io", Version: "v1", Kind: "XWidget"}))
+			xr.SetName("widget")
+			tc.args.set(xr)
+			// The field was already persisted before this reconcile.
+			statusBefore, _, _ := kunstructured.NestedFieldCopy(xr.Object, statusField)
+
+			var got any
+			c := &test.MockClient{
+				MockStatusPatch: test.NewMockSubResourcePatchFn(nil, func(o client.Object) error {
+					got = tc.want.get(o.(*composite.Unstructured))
+					return nil
+				}),
+			}
+			r := NewReconciler(c, xr.GroupVersionKind())
+			err := r.applyCompositionStatus(t.Context(), xr, CompositionResult{DesiredStatus: map[string]any{}}, statusBefore)
+			if diff := cmp.Diff(nil, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\napplyCompositionStatus(...): -want err, +got err:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.val, got); diff != "" {
+				t.Errorf("\n%s\napplied field: -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
 func TestWriteCompositionStatusTransientErrors(t *testing.T) {
 	gr := schema.GroupResource{Group: "test.crossplane.io", Resource: "xwidgets"}
 
@@ -149,6 +239,7 @@ func TestWriteCompositionStatusTransientErrors(t *testing.T) {
 		"TooManyRequests":    newCase("TooManyRequests errors should return without fallback writes or events.", kerrors.NewTooManyRequests("rate limited", 1)),
 		"DeadlineExceeded":   newCase("DeadlineExceeded errors should return without fallback writes or events.", context.DeadlineExceeded),
 		"Canceled":           newCase("Canceled errors should return without fallback writes or events.", context.Canceled),
+		"NotFound":           newCase("NotFound errors should return without fallback writes or events because the XR is gone.", kerrors.NewNotFound(gr, "widget")),
 	}
 
 	for name, tc := range cases {
@@ -512,11 +603,27 @@ func TestCompositionStatusApply(t *testing.T) {
 
 	// Cross the timestamp's one-second precision.
 	time.Sleep(time.Second)
+
+	// The values that cleared stale fields are owned by this controller now,
+	// so omitting them removes the keys once.
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	settled := read()
+	for _, item := range settled.Object["status"].(map[string]any)["conditions"].([]any) {
+		c := item.(map[string]any)
+		if m, found := c["message"]; found && m == "" {
+			t.Errorf("condition %s kept an empty message", c["type"])
+		}
+		if g, found := c["observedGeneration"]; found && g == int64(0) {
+			t.Errorf("condition %s kept a zero observedGeneration", c["type"])
+		}
+	}
 	for range 3 {
 		if _, err := r.Reconcile(ctx, req); err != nil {
 			t.Fatal(err)
 		}
-		assertUnchangedComposite(t, concurrent, read())
+		assertUnchangedComposite(t, settled, read())
 	}
 
 	setStatusField = false
