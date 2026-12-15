@@ -117,7 +117,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, err
 		}
 
-		return reconcile.Result{Requeue: false}, nil
+		return reconcile.Result{}, nil
 	}
 
 	if err := r.finalizer.AddFinalizer(ctx, wo); err != nil {
@@ -133,7 +133,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if meta.IsPaused(wo) {
 		log.Debug("WatchOperation is paused")
 		status.MarkConditions(v1alpha1.WatchPaused(), xpv2.ReconcilePaused())
-		return reconcile.Result{Requeue: false}, errors.Wrap(r.client.Status().Update(ctx, wo), "cannot update status of WatchOperation")
+		return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, wo), "cannot update status of WatchOperation")
 	}
 
 	// List Operations to update status.
@@ -222,7 +222,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	log.Debug("Started watched resource controller")
 
 	status.MarkConditions(v1alpha1.WatchActive(), xpv2.ReconcileSuccess())
-	return reconcile.Result{Requeue: false}, errors.Wrap(r.client.Status().Update(ctx, wo), "cannot update status of WatchOperation")
+	return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, wo), "cannot update status of WatchOperation")
 }
 
 // WatchedControllerName returns the recommended name for controllers that watch
