@@ -691,156 +691,129 @@ func TestStartWatches(t *testing.T) {
 	}
 }
 
-func TestStartWatchesDuplicateWatchIDs(t *testing.T) {
-	// A caller can pass the same WatchID twice in one StartWatches call - an XR
-	// that composes several resources of the same kind does. If the GVK's
-	// informer isn't active yet, the first watch activates it. The second
-	// mustn't register a duplicate watch, which would leak the first source and
-	// deliver every event twice.
-	e := New(
-		&MockManager{
-			MockElected: func() <-chan struct{} {
-				e := make(chan struct{})
-				close(e)
-				return e
-			},
-			MockGetScheme: runtime.NewScheme,
-		},
-		&MockTrackingInformers{
-			MockActiveInformers: func() []schema.GroupVersionKind {
-				return nil
-			},
-			MockGetInformer: func(_ context.Context, _ client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
-				return nil, nil
-			},
-		},
-		nil,
-		nil,
-	)
-
-	watched := 0
-	err := e.Start("cool-controller", WithNewControllerFn(func(_ string, _ kcontroller.Options) (kcontroller.Controller, error) {
-		return &MockController{
-			MockStart: func(ctx context.Context) error {
-				<-ctx.Done()
-				return nil
-			},
-			MockWatch: func(_ source.Source) error {
-				watched++
-				return nil
-			},
-		}, nil
-	}))
-	if err != nil {
-		t.Fatalf("e.Start(...): unexpected error: %v", err)
+func TestStartWatchesSameGVKInOneCall(t *testing.T) {
+	// An XR that composes several resources of the same kind can pass the same
+	// WatchID twice in one StartWatches call. If the GVK's informer isn't active
+	// yet, the first watch activates it; a repeat of the same WatchID mustn't
+	// register a duplicate watch, which would leak the first source and deliver
+	// every event twice. Distinct watch types for the same GVK are not
+	// duplicates and must both be registered.
+	type args struct {
+		ws []Watch
 	}
 
-	u := &unstructured.Unstructured{}
-	u.SetAPIVersion("test.crossplane.io/v1")
-	u.SetKind("Resource")
-
-	err = e.StartWatches(context.Background(), "cool-controller",
-		WatchFor(u, WatchTypeDependency, nil),
-		WatchFor(u, WatchTypeDependency, nil),
-	)
-	if err != nil {
-		t.Fatalf("e.StartWatches(...): unexpected error: %v", err)
+	type want struct {
+		err     error
+		watched int
+		watches int
 	}
 
-	if diff := cmp.Diff(1, watched); diff != "" {
-		t.Errorf("e.StartWatches(...) with a duplicate WatchID: -want watches, +got watches:\n%s", diff)
+	newResource := func() *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("test.crossplane.io/v1")
+		u.SetKind("Resource")
+		return u
 	}
 
-	watches, err := e.GetWatches("cool-controller")
-	if err != nil {
-		t.Fatalf("e.GetWatches(...): unexpected error: %v", err)
-	}
-
-	if diff := cmp.Diff(1, len(watches)); diff != "" {
-		t.Errorf("e.GetWatches(...): -want watches, +got watches:\n%s", diff)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	if err := e.Stop(ctx, "cool-controller"); err != nil {
-		t.Errorf("e.Stop(...): unexpected error: %v", err)
-	}
-}
-
-func TestStartWatchesDistinctWatchTypesSameGVK(t *testing.T) {
-	// A caller can pass two WatchIDs with different types for the same GVK in
-	// one StartWatches call. Both must be registered even though the first
-	// activates the GVK's informer: only a repeat of the same WatchID is a
-	// duplicate.
-	e := New(
-		&MockManager{
-			MockElected: func() <-chan struct{} {
-				e := make(chan struct{})
-				close(e)
-				return e
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"DuplicateWatchID": {
+			reason: "StartWatches should register a duplicate WatchID only once.",
+			args: args{
+				ws: []Watch{
+					WatchFor(newResource(), WatchTypeDependency, nil),
+					WatchFor(newResource(), WatchTypeDependency, nil),
+				},
 			},
-			MockGetScheme: runtime.NewScheme,
-		},
-		&MockTrackingInformers{
-			MockActiveInformers: func() []schema.GroupVersionKind {
-				return nil
-			},
-			MockGetInformer: func(_ context.Context, _ client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
-				return nil, nil
+			want: want{
+				watched: 1,
+				watches: 1,
 			},
 		},
-		nil,
-		nil,
-	)
-
-	watched := 0
-	err := e.Start("cool-controller", WithNewControllerFn(func(_ string, _ kcontroller.Options) (kcontroller.Controller, error) {
-		return &MockController{
-			MockStart: func(ctx context.Context) error {
-				<-ctx.Done()
-				return nil
+		"DistinctWatchTypesSameGVK": {
+			reason: "StartWatches should register distinct watch types for the same GVK.",
+			args: args{
+				ws: []Watch{
+					WatchFor(newResource(), WatchTypeDependency, nil),
+					WatchFor(newResource(), WatchTypeCompositeResource, nil),
+				},
 			},
-			MockWatch: func(_ source.Source) error {
-				watched++
-				return nil
+			want: want{
+				watched: 2,
+				watches: 2,
 			},
-		}, nil
-	}))
-	if err != nil {
-		t.Fatalf("e.Start(...): unexpected error: %v", err)
+		},
 	}
 
-	u := &unstructured.Unstructured{}
-	u.SetAPIVersion("test.crossplane.io/v1")
-	u.SetKind("Resource")
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := New(
+				&MockManager{
+					MockElected: func() <-chan struct{} {
+						e := make(chan struct{})
+						close(e)
+						return e
+					},
+					MockGetScheme: runtime.NewScheme,
+				},
+				&MockTrackingInformers{
+					MockActiveInformers: func() []schema.GroupVersionKind {
+						return nil
+					},
+					MockGetInformer: func(_ context.Context, _ client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
+						return nil, nil
+					},
+				},
+				nil,
+				nil,
+			)
 
-	err = e.StartWatches(context.Background(), "cool-controller",
-		WatchFor(u, WatchTypeDependency, nil),
-		WatchFor(u, WatchTypeCompositeResource, nil),
-	)
-	if err != nil {
-		t.Fatalf("e.StartWatches(...): unexpected error: %v", err)
-	}
+			watched := 0
+			err := e.Start("cool-controller", WithNewControllerFn(func(_ string, _ kcontroller.Options) (kcontroller.Controller, error) {
+				return &MockController{
+					MockStart: func(ctx context.Context) error {
+						<-ctx.Done()
+						return nil
+					},
+					MockWatch: func(_ source.Source) error {
+						watched++
+						return nil
+					},
+				}, nil
+			}))
+			if diff := cmp.Diff(nil, err, cmpopts.EquateErrors()); diff != "" {
+				t.Fatalf("\n%s\ne.Start(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
 
-	if diff := cmp.Diff(2, watched); diff != "" {
-		t.Errorf("e.StartWatches(...) with two watch types for one GVK: -want watches, +got watches:\n%s", diff)
-	}
+			err = e.StartWatches(context.Background(), "cool-controller", tc.args.ws...)
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\ne.StartWatches(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
 
-	watches, err := e.GetWatches("cool-controller")
-	if err != nil {
-		t.Fatalf("e.GetWatches(...): unexpected error: %v", err)
-	}
+			if diff := cmp.Diff(tc.want.watched, watched); diff != "" {
+				t.Errorf("\n%s\ne.StartWatches(...): -want watches, +got watches:\n%s", tc.reason, diff)
+			}
 
-	if diff := cmp.Diff(2, len(watches)); diff != "" {
-		t.Errorf("e.GetWatches(...): -want watches, +got watches:\n%s", diff)
-	}
+			watches, err := e.GetWatches("cool-controller")
+			if diff := cmp.Diff(nil, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\ne.GetWatches(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+			if diff := cmp.Diff(tc.want.watches, len(watches)); diff != "" {
+				t.Errorf("\n%s\ne.GetWatches(...): -want watches, +got watches:\n%s", tc.reason, diff)
+			}
 
-	if err := e.Stop(ctx, "cool-controller"); err != nil {
-		t.Errorf("e.Stop(...): unexpected error: %v", err)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			err = e.Stop(ctx, "cool-controller")
+			if diff := cmp.Diff(nil, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\ne.Stop(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+		})
 	}
 }
 
