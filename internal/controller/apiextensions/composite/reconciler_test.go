@@ -154,6 +154,28 @@ func TestReconcile(t *testing.T) {
 				err: nil,
 			},
 		},
+		"DeletedAfterFinalizerRemoval": {
+			reason: "We should not return an error if the XR is gone once we remove our finalizer.",
+			args: args{
+				c: &test.MockClient{
+					MockGet: WithComposite(t, NewComposite(func(cr *composite.Unstructured) {
+						cr.SetDeletionTimestamp(&now)
+						cr.SetFinalizers([]string{Finalizer})
+					})),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(kerrors.NewNotFound(schema.GroupResource{}, "")),
+				},
+				opts: []ReconcilerOption{
+					WithCompositeFinalizer(resource.FinalizerFns{
+						RemoveFinalizerFn: func(_ context.Context, _ resource.Object) error {
+							return nil
+						},
+					}),
+				},
+			},
+			want: want{
+				err: nil,
+			},
+		},
 		"AlreadyDeleted": {
 			reason: "We shouldn't do anything with an XR we already finished deleting, which another finalizer keeps around.",
 			args: args{

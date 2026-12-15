@@ -25,7 +25,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -228,6 +227,11 @@ type CompositionRequest struct {
 type CompositionResult struct {
 	// Composed resource details.
 	Composed []ComposedResource
+
+	// DesiredStatus contains the status fields set by the composition. An
+	// empty map is an apply intent that clears previously owned fields.
+	// A nil map means the composer did not produce a status apply intent.
+	DesiredStatus map[string]any
 
 	// XR connection details.
 	ConnectionDetails managed.ConnectionDetails
@@ -651,7 +655,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// Record the reconcile-requested-at annotation token in status so
 	// users can confirm the request was processed.
-	if token, ok := meta.GetReconcileRequest(xr); ok {
+	token, requested := meta.GetReconcileRequest(xr)
+	if requested {
 		if xr.GetLastHandledReconcileAt() != token {
 			log.Debug("Processing reconcile request", "token", token)
 			r.record.Event(xr, event.Normal(reasonReconcileRequestHandled, "Handling reconcile request", "token", token))
@@ -667,6 +672,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// it around, so there's nothing left for us to do.
 		if !slices.Contains(xr.GetFinalizers(), Finalizer) {
 			log.Debug("Composite resource is waiting for other finalizers to be removed")
+			// finishPipelineDelete keeps Synced False until it removes our
+			// finalizer, then clears it. Retry that write if it failed. This
+			// also clears Synced if someone removed our finalizer by hand
+			// from an XR that was failing to delete. We accept that: there
+			// is no other record that our teardown finished.
+			if xr.GetCondition(xpv2.TypeReady).Reason == xpv2.ReasonDeleting && xr.GetCondition(xpv2.TypeSynced).Status == corev1.ConditionFalse {
+				// The circuit condition setter converted the list to typed
+				// conditions. Restore the raw read before changing only Synced.
+				xr.Object[statusField] = statusBefore
+				return reconcile.Result{}, r.writeDeletionCompletionStatus(updateCtx, xr)
+			}
 			return reconcile.Result{}, nil
 		}
 
@@ -809,6 +825,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 				return reconcile.Result{}, err
 			}
+			statusBefore, _, _ = kunstructured.NestedFieldCopy(xr.Object, statusField)
 
 			if deleting {
 				return reconcile.Result{Requeue: true}, nil
@@ -897,13 +914,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
+	if res.DesiredStatus != nil {
+		// Finalizer, composition selection, and configuration updates load the
+		// server's status into xr, dropping the circuit condition and reconcile
+		// token set above. Restore them, and stamp the condition with the
+		// generation bumped by the resource references patch.
+		status.MarkConditions(condition)
+		if requested {
+			xr.SetLastHandledReconcileAt(token)
+		}
+	}
+
 	// Watch every kind this controller's XRs depend on - the resources they
 	// compose and the resources their functions require. The tracker was
 	// updated with this XR's dependencies as it was composed above.
 	if err := r.startWatches(ctx, log); err != nil {
 		r.record.Event(xr, event.Warning(reasonWatch, err))
+		r.handleCommonCompositionResult(updateCtx, res, xr)
 		status.MarkConditions(xpv2.ReconcileError(err))
-		_ = r.client.Status().Update(updateCtx, xr)
+		_ = r.writeCompositionStatus(updateCtx, xr, res, statusBefore)
 
 		return reconcile.Result{}, err
 	}
@@ -911,8 +940,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// The pipeline is done deleting: it desires nothing, and nothing exists.
 	if deleting && res.Existing == 0 && len(res.Composed) == 0 {
 		log.Debug("Functions deleted all composed resources")
+		r.handleCommonCompositionResult(updateCtx, res, xr)
 
-		return r.finishDelete(ctx, updateCtx, log, status, xr)
+		return r.finishPipelineDelete(ctx, updateCtx, log, status, xr, res, statusBefore)
 	}
 
 	// There's no point publishing connection details while deleting.
@@ -927,8 +957,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			err = errors.Wrap(err, errPublish)
 			r.record.Event(xr, event.Warning(reasonPublish, err))
+			r.handleCommonCompositionResult(updateCtx, res, xr)
 			status.MarkConditions(xpv2.ReconcileError(err))
-			_ = r.client.Status().Update(updateCtx, xr)
+			_ = r.writeCompositionStatus(updateCtx, xr, res, statusBefore)
 
 			return reconcile.Result{}, err
 		}
@@ -1019,10 +1050,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		result = reconcile.Result{RequeueAfter: jitter(res.TTL)}
 	}
 
-	if !cmp.Equal(statusBefore, xr.Object["status"]) {
-		return result, errors.Wrap(r.client.Status().Update(updateCtx, xr), errUpdateStatus)
-	}
-	return result, nil
+	return result, r.writeCompositionStatus(updateCtx, xr, res, statusBefore)
 }
 
 // deleteInForeground deletes the XR's composed resources, and removes its
@@ -1107,9 +1135,14 @@ func (r *Reconciler) startWatches(ctx context.Context, log logging.Logger) error
 	return errors.Wrap(r.engine.StartWatches(ctx, r.controllerName, ws...), errWatch)
 }
 
-// finishDelete removes the XR's finalizer.
+// finishDelete removes the finalizer from an XR whose composed resources
+// were deleted without its function pipeline, e.g. by orphan propagation or
+// Kubernetes garbage collection.
 func (r *Reconciler) finishDelete(ctx, updateCtx context.Context, log logging.Logger, status conditions.ConditionSet, xr *composite.Unstructured) (reconcile.Result, error) {
 	status.MarkConditions(xpv2.Deleting())
+	// Removing the finalizer loads the server's status into xr. Keep the
+	// status this reconcile computed so it can be written afterwards.
+	pending, _, _ := kunstructured.NestedFieldCopy(xr.Object, statusField)
 
 	if err := r.composite.RemoveFinalizer(ctx, xr); err != nil {
 		if kerrors.IsConflict(err) {
@@ -1123,6 +1156,7 @@ func (r *Reconciler) finishDelete(ctx, updateCtx context.Context, log logging.Lo
 
 		return reconcile.Result{}, err
 	}
+	xr.Object[statusField] = pending
 
 	// Stop tracking the XR's dependencies. Any watch only it needed will be
 	// garbage collected.
@@ -1130,8 +1164,67 @@ func (r *Reconciler) finishDelete(ctx, updateCtx context.Context, log logging.Lo
 
 	log.Debug("Successfully deleted composite resource")
 	status.MarkConditions(xpv2.ReconcileSuccess())
+	// The XR is gone if no other finalizer is keeping it around.
+	return reconcile.Result{}, errors.Wrap(resource.IgnoreNotFound(r.client.Status().Update(updateCtx, xr)), errUpdateStatus)
+}
 
-	return reconcile.Result{Requeue: false}, errors.Wrap(r.client.Status().Update(updateCtx, xr), errUpdateStatus)
+// finishPipelineDelete removes the finalizer from an XR whose function
+// pipeline deleted all its composed resources. The pipeline's final status
+// is published before the finalizer is removed, so a rejected status can
+// still be reported and retried.
+func (r *Reconciler) finishPipelineDelete(ctx, updateCtx context.Context, log logging.Logger, status conditions.ConditionSet, xr *composite.Unstructured, res CompositionResult, statusBefore any) (reconcile.Result, error) {
+	status.MarkConditions(xpv2.Deleting())
+
+	// Synced is False if an earlier attempt failed, e.g. to remove the
+	// finalizer. Keep it False until the finalizer is removed, so the XR
+	// never reports a finished teardown that might still fail. When the
+	// earlier failure was unrelated this costs one extra status write.
+	retrying := xr.GetCondition(xpv2.TypeSynced).Status == corev1.ConditionFalse
+	if !retrying {
+		status.MarkConditions(xpv2.ReconcileSuccess())
+	}
+	if err := r.writeCompositionStatus(updateCtx, xr, res, statusBefore); err != nil {
+		return reconcile.Result{}, err
+	}
+	statusBefore, _, _ = kunstructured.NestedFieldCopy(xr.Object, statusField)
+
+	if err := r.composite.RemoveFinalizer(ctx, xr); err != nil {
+		if kerrors.IsConflict(err) {
+			return reconcile.Result{Requeue: true}, nil
+		}
+
+		err = errors.Wrap(err, errRemoveFinalizer)
+		r.record.Event(xr, event.Warning(reasonDelete, err))
+		status.MarkConditions(xpv2.ReconcileError(err))
+		_ = r.writeCompositionStatus(updateCtx, xr, res, statusBefore)
+
+		return reconcile.Result{}, err
+	}
+
+	// Stop tracking the XR's dependencies. Any watch only it needed will be
+	// garbage collected.
+	r.tracker.Forget(client.ObjectKeyFromObject(xr))
+
+	log.Debug("Successfully deleted composite resource")
+
+	// The XR is gone unless another finalizer is keeping it around.
+	if !retrying || len(xr.GetFinalizers()) == 0 {
+		return reconcile.Result{}, nil
+	}
+	// Clear the error kept above. If this write fails, Reconcile retries it
+	// when it finds the XR deleting with Synced False and without our
+	// finalizer.
+	return reconcile.Result{}, r.writeDeletionCompletionStatus(updateCtx, xr)
+}
+
+// writeDeletionCompletionStatus retries only the completion condition after
+// finalizer removal. A retained XR may have received unrelated status writes.
+func (r *Reconciler) writeDeletionCompletionStatus(ctx context.Context, xr *composite.Unstructured) error {
+	before := xr.DeepCopy()
+	if err := mergeStatusConditions(xr, xpv2.ReconcileSuccess().WithObservedGeneration(xr.GetGeneration())); err != nil {
+		return errors.Wrap(err, errUpdateStatus)
+	}
+	return errors.Wrap(resource.IgnoreNotFound(r.client.Status().Patch(ctx, xr, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))), errUpdateStatus)
 }
 
 type compositionResultMeta struct {
