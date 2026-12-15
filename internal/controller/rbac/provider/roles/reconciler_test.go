@@ -20,6 +20,7 @@ import (
 	"context"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -71,7 +72,7 @@ func TestDiscoveryConflictsRequeueWithoutEvents(t *testing.T) {
 				}),
 			}))
 			result, err := r.Reconcile(context.Background(), reconcile.Request{})
-			if err != nil || result != (reconcile.Result{Requeue: true}) {
+			if err != nil || result != (reconcile.Result{RequeueAfter: time.Second}) {
 				t.Errorf("Reconcile = %v, %v; want a quiet retry", result, err)
 			}
 			select {
@@ -156,7 +157,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"ListProviderRevisionsError": {
@@ -224,7 +225,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"SuccessfulApply": {
@@ -269,7 +270,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"PauseReconcile": {
@@ -297,7 +298,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 	}

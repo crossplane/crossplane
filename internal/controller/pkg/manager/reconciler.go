@@ -61,7 +61,7 @@ func pullBasedRequeue(p *corev1.PullPolicy) reconcile.Result {
 		return reconcile.Result{RequeueAfter: pullWait}
 	}
 
-	return reconcile.Result{Requeue: false}
+	return reconcile.Result{}
 }
 
 const (
@@ -390,7 +390,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			if err := r.kube.Applicator.Apply(ctx, rev, resource.MustBeControllableBy(p.GetUID())); err != nil {
 				if kerrors.IsConflict(err) {
-					return reconcile.Result{Requeue: true}, nil
+					return reconcile.Result{RequeueAfter: time.Second}, nil
 				}
 
 				err = errors.Wrap(err, errUpdateInactivePackageRevision)
@@ -460,7 +460,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	if err := r.kube.Applicator.Apply(ctx, pr, resource.MustBeControllableBy(p.GetUID())); err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		err = errors.Wrap(err, errApplyPackageRevision)
@@ -478,7 +478,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		if err := r.kube.Update(ctx, pr); err != nil {
 			if kerrors.IsConflict(err) {
-				return reconcile.Result{Requeue: true}, nil
+				return reconcile.Result{RequeueAfter: time.Second}, nil
 			}
 
 			err = errors.Wrap(err, errApplyPackageRevision)

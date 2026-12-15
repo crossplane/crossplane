@@ -512,7 +512,7 @@ func TestFetchingFunctionRunner(t *testing.T) {
 				wrapped: FunctionRunnerFn(func(_ context.Context, _ string, _ *fnv1.RunFunctionRequest) (*fnv1.RunFunctionResponse, error) {
 					rsp := &fnv1.RunFunctionResponse{
 						Requirements: &fnv1.Requirements{
-							ExtraResources: map[string]*fnv1.ResourceSelector{
+							Resources: map[string]*fnv1.ResourceSelector{
 								"gimme": {
 									ApiVersion: "test.crossplane.io/v1",
 									Kind:       "CoolResource",
@@ -540,7 +540,7 @@ func TestFetchingFunctionRunner(t *testing.T) {
 				wrapped: FunctionRunnerFn(func(_ context.Context, _ string, _ *fnv1.RunFunctionRequest) (*fnv1.RunFunctionResponse, error) {
 					rsp := &fnv1.RunFunctionResponse{
 						Requirements: &fnv1.Requirements{
-							ExtraResources: map[string]*fnv1.ResourceSelector{
+							Resources: map[string]*fnv1.ResourceSelector{
 								"gimme": {
 									ApiVersion: "test.crossplane.io/v1",
 
@@ -572,7 +572,7 @@ func TestFetchingFunctionRunner(t *testing.T) {
 					// we're called, in response to our requirements.
 					if called {
 						want := &fnv1.RunFunctionRequest{
-							ExtraResources: map[string]*fnv1.Resources{
+							RequiredResources: map[string]*fnv1.Resources{
 								"gimme": {
 									Items: []*fnv1.Resource{{Resource: coolResource}},
 								},
@@ -589,7 +589,7 @@ func TestFetchingFunctionRunner(t *testing.T) {
 
 					rsp := &fnv1.RunFunctionResponse{
 						Requirements: &fnv1.Requirements{
-							ExtraResources: map[string]*fnv1.ResourceSelector{
+							Resources: map[string]*fnv1.ResourceSelector{
 								"gimme": {
 									ApiVersion: "test.crossplane.io/v1",
 									Kind:       "CoolResource",
@@ -613,7 +613,7 @@ func TestFetchingFunctionRunner(t *testing.T) {
 			want: want{
 				rsp: &fnv1.RunFunctionResponse{
 					Requirements: &fnv1.Requirements{
-						ExtraResources: map[string]*fnv1.ResourceSelector{
+						Resources: map[string]*fnv1.ResourceSelector{
 							"gimme": {
 								ApiVersion: "test.crossplane.io/v1",
 								Kind:       "CoolResource",

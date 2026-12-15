@@ -19,6 +19,7 @@ package managed
 import (
 	"context"
 	"testing"
+	"time"
 
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
@@ -143,12 +144,15 @@ func TestReconcileCRDOwnership(t *testing.T) {
 			if got, want := err != nil, !tc.allowed; got != want {
 				t.Errorf("error = %v, want error %v", err, want)
 			}
-			retry := tc.race || tc.upgradeRace
-			wantResult := reconcile.Result{Requeue: retry}
+			after := time.Duration(0)
+			if tc.race || tc.upgradeRace {
+				after = time.Second
+			}
+			wantResult := reconcile.Result{RequeueAfter: after}
 			if result != wantResult {
 				t.Errorf("result = %v, want %v", result, wantResult)
 			}
-			if retry && (len(recorder.events) != 0 || statusUpdates != 0) {
+			if after != 0 && (len(recorder.events) != 0 || statusUpdates != 0) {
 				t.Errorf("retry emitted %d events and %d status updates", len(recorder.events), statusUpdates)
 			}
 			wantWrites := 0
