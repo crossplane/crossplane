@@ -25,6 +25,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
@@ -188,7 +189,7 @@ func TestFindUsageOf(t *testing.T) {
 	}
 }
 
-func TestIndexNamespacedUsageOfClusterScopedResource(t *testing.T) {
+func TestIndexUsage(t *testing.T) {
 	// A namespaced Usage that protects a cluster-scoped resource must be
 	// findable by the empty namespace the webhook queries with on DELETE.
 	// Otherwise the Usage is silently ineffective: the in-use label is set,
@@ -208,21 +209,54 @@ func TestIndexNamespacedUsageOfClusterScopedResource(t *testing.T) {
 		t.Fatal("expected an index function for Usages")
 	}
 
-	u := &v1beta1.Usage{
-		ObjectMeta: metav1.ObjectMeta{Name: "usage", Namespace: "foo"},
+	type args struct {
+		namespace *string
 	}
-	u.Spec.Of = v1beta1.NamespacedResource{
-		APIVersion: "example.org/v1",
-		Kind:       "ClusterKind",
-		ResourceRef: &v1beta1.NamespacedResourceRef{
-			Name: "bar",
+
+	type want struct {
+		keys []string
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"NamespaceOmitted": {
+			reason: "With no namespace, the referent may be cluster-scoped, so the Usage must be indexed under both its own namespace and the empty namespace.",
+			args:   args{},
+			want:   want{keys: []string{"example.org/ClusterKind/bar/foo", "example.org/ClusterKind/bar/"}},
+		},
+		"NamespaceEmpty": {
+			reason: "An explicitly empty namespace already resolves to the cluster-scoped key, so no extra key is needed.",
+			args:   args{namespace: ptr.To("")},
+			want:   want{keys: []string{"example.org/ClusterKind/bar/"}},
+		},
+		"NamespaceExplicit": {
+			reason: "An explicit namespace identifies a namespaced referent, so only that key is indexed.",
+			args:   args{namespace: ptr.To("other")},
+			want:   want{keys: []string{"example.org/ClusterKind/bar/other"}},
 		},
 	}
 
-	got := index(u)
-	want := []string{"example.org/ClusterKind/bar/foo", "example.org/ClusterKind/bar/"}
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Errorf("index(usage): -want keys, +got keys:\n%s", diff)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			u := &v1beta1.Usage{
+				ObjectMeta: metav1.ObjectMeta{Name: "usage", Namespace: "foo"},
+			}
+			u.Spec.Of = v1beta1.NamespacedResource{
+				APIVersion: "example.org/v1",
+				Kind:       "ClusterKind",
+				ResourceRef: &v1beta1.NamespacedResourceRef{
+					Name:      "bar",
+					Namespace: tc.args.namespace,
+				},
+			}
+
+			if diff := cmp.Diff(tc.want.keys, index(u)); diff != "" {
+				t.Errorf("%s\nindex(usage): -want keys, +got keys:\n%s", tc.reason, diff)
+			}
+		})
 	}
 }
 
