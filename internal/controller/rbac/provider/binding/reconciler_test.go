@@ -114,7 +114,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"ListDeploymentsError": {
@@ -199,7 +199,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"PauseReconcile": {
@@ -223,7 +223,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 	}

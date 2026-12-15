@@ -264,7 +264,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				result: reconcile.Result{Requeue: false},
+				result: reconcile.Result{},
 				err:    nil,
 			},
 		},
@@ -313,7 +313,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				result: reconcile.Result{Requeue: false},
+				result: reconcile.Result{},
 				err:    nil,
 			},
 		},

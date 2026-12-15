@@ -374,7 +374,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// but now wants to use server-side apply instead.
 	if err := r.managedFields.Upgrade(ctx, xr); err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		err = errors.Wrap(err, errUpgradeManagedFields)
@@ -398,7 +398,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			if meta.WasDeleted(xr) && requiresForegroundDeletion {
 				log.Debug("Waiting for the XR to finish deleting (foreground deletion)")
-				return reconcile.Result{Requeue: true}, errors.Wrap(r.client.Status().Update(ctx, cm), errUpdateClaimStatus)
+				return reconcile.Result{Requeue: true}, errors.Wrap(r.client.Status().Update(ctx, cm), errUpdateClaimStatus) //nolint:staticcheck // TODO(adamwg): Requeue is deprecated. Replace it with RequeueAfter plus our own backoff before controller-runtime removes it.
 			}
 
 			do := &client.DeleteOptions{}
@@ -417,7 +417,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			if requiresForegroundDeletion {
 				log.Debug("Waiting for the XR to finish deleting (foreground deletion)")
-				return reconcile.Result{Requeue: true}, nil
+				return reconcile.Result{Requeue: true}, nil //nolint:staticcheck // TODO(adamwg): Requeue is deprecated. Replace it with RequeueAfter plus our own backoff before controller-runtime removes it.
 			}
 		}
 
@@ -435,12 +435,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		log.Debug("Successfully deleted claim")
 		status.MarkConditions(xpv2.ReconcileSuccess())
 
-		return reconcile.Result{Requeue: false}, errors.Wrap(r.client.Status().Update(ctx, cm), errUpdateClaimStatus)
+		return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, cm), errUpdateClaimStatus)
 	}
 
 	if err := r.claim.AddFinalizer(ctx, cm); err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		err = errors.Wrap(err, errAddFinalizer)
@@ -474,7 +474,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// Create (if necessary), bind, and sync an XR with the claim.
 	if err := r.composite.Sync(ctx, cm, xr, hasEnforcedComposition); err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		err = errors.Wrap(err, errSync)
@@ -527,7 +527,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// need to requeue here.
 	status.MarkConditions(xpv2.Available())
 
-	return reconcile.Result{Requeue: false}, errors.Wrap(r.client.Status().Update(ctx, cm), errUpdateClaimStatus)
+	return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, cm), errUpdateClaimStatus)
 }
 
 // Waiting returns a condition that indicates the composite resource claim is

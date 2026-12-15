@@ -223,13 +223,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if meta.WasDeleted(pr) {
 		// There's nothing to do if our PR is being deleted. Any ClusterRoles
 		// we created will be garbage collected by Kubernetes.
-		return reconcile.Result{Requeue: false}, nil
+		return reconcile.Result{}, nil
 	}
 
 	resources, err := r.definedResources(ctx, pr)
 	if err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 		// Discovery reads the cache, so failures are transient. Retry quietly.
 		log.Debug("Cannot discover owned CustomResourceDefinitions", "error", err)
@@ -254,7 +254,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		if err != nil {
 			if kerrors.IsConflict(err) {
-				return reconcile.Result{Requeue: true}, nil
+				return reconcile.Result{RequeueAfter: time.Second}, nil
 			}
 
 			err = errors.Wrap(err, errApplyRole)
@@ -278,7 +278,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// managing cluster roles for this ProviderRevision?
 
 	// There's no need to requeue explicitly - we're watching all PRs.
-	return reconcile.Result{Requeue: false}, nil
+	return reconcile.Result{}, nil
 }
 
 // definedResources discovers the CRDs owned by this revision and its family.
@@ -397,8 +397,8 @@ func (d OrgDiffer) Differs(a, b string) bool {
 		return true
 	}
 
-	oa := strings.Split(ca.RepositoryStr(), "/")[0]
-	ob := strings.Split(cb.RepositoryStr(), "/")[0]
+	oa, _, _ := strings.Cut(ca.RepositoryStr(), "/")
+	ob, _, _ := strings.Cut(cb.RepositoryStr(), "/")
 
 	return oa != ob
 }

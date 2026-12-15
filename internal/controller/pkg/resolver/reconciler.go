@@ -225,7 +225,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			log.Debug(errRemoveFinalizer, "error", err)
 
 			if kerrors.IsConflict(err) {
-				return reconcile.Result{Requeue: true}, nil
+				return reconcile.Result{RequeueAfter: time.Second}, nil
 			}
 
 			return reconcile.Result{}, errors.Wrap(err, errRemoveFinalizer)
@@ -240,7 +240,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		log.Debug(errAddFinalizer, "error", err)
 
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		return reconcile.Result{}, errors.Wrap(err, errAddFinalizer)
@@ -387,7 +387,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			_ = r.kube.Status().Update(ctx, lock)
 
-			return reconcile.Result{Requeue: false}, errors.Wrap(err, errFindDependency)
+			return reconcile.Result{}, errors.Wrap(err, errFindDependency)
 		}
 
 		// NOTE(hasheddan): consider creating event on package revision
