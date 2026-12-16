@@ -134,9 +134,10 @@ func (h *Handler) Handle(ctx context.Context, request admission.Request) admissi
 		log.Debug("Usages found, deletion not allowed", "msg", msg)
 
 		// If the resource is being deleted, we want to record the first deletion attempt
-		// so that we can track whether a deletion was attempted at least once.
+		// so that we can track whether a deletion was attempted at least once. A dry
+		// run must not record it, or it schedules a later real deletion.
 		policy := string(ptr.Deref(opts.PropagationPolicy, metav1.DeletePropagationBackground))
-		if u.GetAnnotations() == nil || u.GetAnnotations()[protection.AnnotationKeyDeletionAttempt] != policy {
+		if !ptr.Deref(request.DryRun, false) && (u.GetAnnotations() == nil || u.GetAnnotations()[protection.AnnotationKeyDeletionAttempt] != policy) {
 			orig := u.DeepCopy()
 			xpmeta.AddAnnotations(u, map[string]string{protection.AnnotationKeyDeletionAttempt: policy})
 			// Patch the resource to add the deletion attempt annotation
