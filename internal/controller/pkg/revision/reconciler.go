@@ -574,9 +574,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	pkgMeta, _ := xpkg.TryConvertToPkg(pkg.Package.GetMeta()[0], &pkgmetav1.Provider{}, &pkgmetav1.Configuration{}, &pkgmetav1.Function{})
 
+	// The package manager finds the revisions of a package by the parent
+	// package label it writes on them, so a package doesn't get to set that one
+	// from its own metadata.
+	pkgLabels := maps.Clone(pkgMeta.GetLabels())
+	delete(pkgLabels, v1.LabelParentPackage)
+
 	labelsBefore := maps.Clone(pr.GetLabels())
 	annotationsBefore := maps.Clone(pr.GetAnnotations())
-	meta.AddLabels(pr, pkgMeta.GetLabels())
+	meta.AddLabels(pr, pkgLabels)
 	meta.AddAnnotations(pr, pkgMeta.GetAnnotations())
 
 	if !maps.Equal(labelsBefore, pr.GetLabels()) || !maps.Equal(annotationsBefore, pr.GetAnnotations()) {
