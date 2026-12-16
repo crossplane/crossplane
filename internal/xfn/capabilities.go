@@ -79,9 +79,9 @@ func (c *RevisionCapabilityChecker) CheckCapabilities(ctx context.Context, caps 
 		}
 
 		missing := make([]string, 0)
-		for _, cap := range caps {
-			if !pkgmetav1.CapabilitiesContainFuzzyMatch(rev.GetCapabilities(), cap) {
-				missing = append(missing, cap)
+		for _, cp := range caps {
+			if !pkgmetav1.CapabilitiesContainFuzzyMatch(rev.GetCapabilities(), cp) {
+				missing = append(missing, cp)
 			}
 		}
 
