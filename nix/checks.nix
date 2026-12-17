@@ -121,14 +121,22 @@ in
     };
 
   # Run Helm linter
+
   helmLint =
     _:
     pkgs.runCommand "crossplane-helm-lint"
       {
-        nativeBuildInputs = [ pkgs.kubernetes-helm ];
+        nativeBuildInputs = [
+          pkgs.kubernetes-helm
+          pkgs.yq-go
+        ];
       }
       ''
         helm lint ${self}/cluster/charts/crossplane
+
+        bash ${self}/test/helm/extra-env-vars.sh \
+          ${self}/cluster/charts/crossplane
+
         mkdir -p $out
         touch $out/.lint-passed
       '';
