@@ -963,6 +963,10 @@ func TestOwnedMRDs(t *testing.T) {
 	owner := &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{UID: "owner-uid"}}
 	owner.SetCapabilities([]string{pkgmetav1.ProviderCapabilitySafeStart})
 
+	activated := &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{UID: "owner-uid"}}
+	activated.SetCapabilities([]string{pkgmetav1.ProviderCapabilitySafeStart})
+	activated.SetConditions(v1.RuntimeActive())
+
 	mrd := func(name string, controller types.UID) extv1alpha1.ManagedResourceDefinition {
 		return extv1alpha1.ManagedResourceDefinition{
 			ObjectMeta: metav1.ObjectMeta{
@@ -987,6 +991,12 @@ func TestOwnedMRDs(t *testing.T) {
 			reason:   "We should not list MRDs at all for a revision without the safe-start capability.",
 			client:   &test.MockClient{MockList: test.NewMockListFn(errBoom)},
 			revision: &v1.ProviderRevision{},
+			want:     want{},
+		},
+		"RuntimeAlreadyActive": {
+			reason:   "We should not list MRDs at all once the revision's runtime has been activated. Activation is a one-way latch, so the answer can't change.",
+			client:   &test.MockClient{MockList: test.NewMockListFn(errBoom)},
+			revision: activated,
 			want:     want{},
 		},
 		"ErrListMRDs": {

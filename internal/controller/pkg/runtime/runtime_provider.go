@@ -518,9 +518,14 @@ func (h *ProviderHooks) packageName(pr v1.PackageRevisionWithRuntime) string {
 }
 
 // ownedMRDs returns the ManagedResourceDefinitions controlled by pr. It returns
-// nil without listing if pr does not have the safe-start capability.
+// nil without listing if pr does not have the safe-start capability, or if its
+// runtime is already active, since awaitingActivation never reverts that.
 func (h *ProviderHooks) ownedMRDs(ctx context.Context, pr v1.PackageRevisionWithRuntime) ([]extv1alpha1.ManagedResourceDefinition, error) {
 	if !pkgmetav1.CapabilitiesContainFuzzyMatch(pr.GetCapabilities(), pkgmetav1.ProviderCapabilitySafeStart) {
+		return nil, nil
+	}
+
+	if runtimeActivated(pr) {
 		return nil, nil
 	}
 
@@ -540,6 +545,10 @@ func (h *ProviderHooks) ownedMRDs(ctx context.Context, pr v1.PackageRevisionWith
 	return owned, nil
 }
 
+func runtimeActivated(pr v1.PackageRevisionWithRuntime) bool {
+	return pr.GetCondition(v1.TypeRuntimeActive).Reason == v1.ReasonActiveRuntime
+}
+
 // awaitingActivation returns true if the revision has the safe-start
 // capability, has never been activated, and owns at least one
 // ManagedResourceDefinition, none of which is active. Its runtime is scaled to
@@ -552,7 +561,7 @@ func awaitingActivation(pr v1.PackageRevisionWithRuntime, mrds []extv1alpha1.Man
 	// One-way latch: once the runtime has been activated, never scale it
 	// back to zero even if MRDs later appear inactive (deactivation is not
 	// yet supported, but guard against manual edits or future changes).
-	if pr.GetCondition(v1.TypeRuntimeActive).Reason == v1.ReasonActiveRuntime {
+	if runtimeActivated(pr) {
 		return false
 	}
 
