@@ -145,9 +145,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
+	// The label we list by is just a label. Whoever writes a CronOperation or a
+	// WatchOperation picks the labels of the Operations it templates, so another
+	// owner's Operations can carry ours. Only act on the ones we control.
+	ops := lifecycle.ControlledBy(wo, ol.Items...)
+
 	// Record all running Operations.
 	running := make(map[string]bool)
-	for _, op := range lifecycle.WithReason(v1alpha1.ReasonPipelineRunning, ol.Items...) {
+	for _, op := range lifecycle.WithReason(v1alpha1.ReasonPipelineRunning, ops...) {
 		running[op.GetName()] = true
 	}
 
@@ -161,7 +166,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, nil
 		case v1alpha1.ConcurrencyPolicyReplace:
 			log.Debug("Concurrency policy requires deleting other running Operations", "policy", p, "running", len(running))
-			for _, op := range ol.Items {
+			for _, op := range ops {
 				if !running[op.GetName()] {
 					continue
 				}
@@ -179,7 +184,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// Generate a unique name for the Operation.
 	name := OperationName(wo, watched)
 
-	// Check if we've already created an Operation for this resource version.
+	// Check if we've already created an Operation for this resource version. We
+	// check every Operation we listed, not only ours, because we can't create
+	// one that shares a name with an Operation we don't control.
 	for _, op := range ol.Items {
 		if op.GetName() == name {
 			log.Debug("Operation already exists for this resource version", "operation", name)

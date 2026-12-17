@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -33,6 +34,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	"github.com/crossplane/crossplane/apis/v2/ops/v1alpha1"
 	"github.com/crossplane/crossplane/v2/internal/engine"
 )
@@ -516,6 +518,89 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				result: reconcile.Result{},
+				err:    nil,
+			},
+		},
+		"GarbageCollectOnlyOperationsWeControl": {
+			reason: "Should not garbage collect an Operation that has our label but that another owner controls",
+			params: params{
+				client: &test.MockClient{
+					MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+						wo := obj.(*v1alpha1.WatchOperation)
+						wo.SetName("test-watch")
+						wo.SetUID("test-uid")
+						wo.SetFinalizers([]string{finalizer})
+						wo.Spec.Watch = v1alpha1.WatchSpec{
+							APIVersion: "v1",
+							Kind:       "Pod",
+						}
+						wo.Spec.SuccessfulHistoryLimit = new(int32(0))
+						wo.Spec.FailedHistoryLimit = new(int32(0))
+						return nil
+					},
+					MockList: func(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+						if ol, ok := list.(*v1alpha1.OperationList); ok {
+							// An Operation another owner controls, labelled
+							// with our name. The template of a CronOperation
+							// or a WatchOperation includes metadata, so
+							// whoever writes one picks the labels of the
+							// Operations it creates.
+							ol.Items = []v1alpha1.Operation{{
+								ObjectMeta: metav1.ObjectMeta{
+									Name: "not-ours",
+									Labels: map[string]string{
+										v1alpha1.LabelWatchOperationName: "test-watch",
+									},
+									OwnerReferences: []metav1.OwnerReference{{
+										Name:       "evil-cron",
+										UID:        types.UID("evil-cron-uid"),
+										Controller: new(true),
+									}},
+								},
+								Status: v1alpha1.OperationStatus{
+									ConditionedStatus: xpv2.ConditionedStatus{
+										Conditions: []xpv2.Condition{{
+											Type:   v1alpha1.TypeSucceeded,
+											Status: corev1.ConditionTrue,
+											Reason: v1alpha1.ReasonPipelineSuccess,
+										}},
+									},
+								},
+							}}
+							return nil
+						}
+						if ul, ok := list.(*unstructured.UnstructuredList); ok {
+							ul.Items = []unstructured.Unstructured{}
+							return nil
+						}
+						return errBoom
+					},
+					// Deleting anything at all is a failure.
+					MockDelete:       test.NewMockDeleteFn(errBoom),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				},
+				engine: &MockEngine{
+					MockGetCached: func() client.Client {
+						return &test.MockClient{}
+					},
+					MockStart: func(_ string, _ ...engine.ControllerOption) error {
+						return nil
+					},
+					MockStartWatches: func(_ context.Context, _ string, _ ...engine.Watch) error {
+						return nil
+					},
+				},
+			},
+			args: args{
+				ctx: context.Background(),
+				req: reconcile.Request{
+					NamespacedName: types.NamespacedName{
+						Name: "test-watch",
+					},
+				},
+			},
+			want: want{
+				result: reconcile.Result{Requeue: false},
 				err:    nil,
 			},
 		},

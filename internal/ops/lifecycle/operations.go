@@ -22,6 +22,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	"github.com/crossplane/crossplane/apis/v2/ops/v1alpha1"
@@ -53,6 +54,21 @@ func LatestSucceededTransitionTime(ops ...v1alpha1.Operation) time.Time {
 	}
 
 	return latest
+}
+
+// ControlledBy filters the supplied Operations to only the ones the supplied
+// owner controls. Operations are selected by label, and whoever writes a
+// CronOperation or a WatchOperation picks the labels of the Operations it
+// templates, so a label match alone doesn't make an Operation ours.
+func ControlledBy(owner metav1.Object, ops ...v1alpha1.Operation) []v1alpha1.Operation {
+	out := make([]v1alpha1.Operation, 0, len(ops))
+	for i := range ops {
+		if metav1.IsControlledBy(&ops[i], owner) {
+			out = append(out, ops[i])
+		}
+	}
+
+	return out
 }
 
 // WithReason filters the supplied operations to only the ones that have the

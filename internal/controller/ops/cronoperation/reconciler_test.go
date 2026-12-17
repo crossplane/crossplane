@@ -299,6 +299,7 @@ func TestReconcile(t *testing.T) {
 						co := &v1alpha1.CronOperation{
 							ObjectMeta: metav1.ObjectMeta{
 								Name:              "test-cron",
+								UID:               types.UID("test-cron-uid"),
 								CreationTimestamp: metav1.Time{Time: past},
 							},
 							Spec: v1alpha1.CronOperationSpec{
@@ -316,6 +317,11 @@ func TestReconcile(t *testing.T) {
 							{
 								ObjectMeta: metav1.ObjectMeta{
 									Name: "running-op",
+									OwnerReferences: []metav1.OwnerReference{{
+										Name:       "test-cron",
+										UID:        types.UID("test-cron-uid"),
+										Controller: new(true),
+									}},
 								},
 								Status: v1alpha1.OperationStatus{
 									ConditionedStatus: xpv2.ConditionedStatus{
@@ -358,6 +364,7 @@ func TestReconcile(t *testing.T) {
 						co := &v1alpha1.CronOperation{
 							ObjectMeta: metav1.ObjectMeta{
 								Name:              "test-cron",
+								UID:               types.UID("test-cron-uid"),
 								CreationTimestamp: metav1.Time{Time: past},
 							},
 							Spec: v1alpha1.CronOperationSpec{
@@ -375,6 +382,11 @@ func TestReconcile(t *testing.T) {
 							{
 								ObjectMeta: metav1.ObjectMeta{
 									Name: "running-op",
+									OwnerReferences: []metav1.OwnerReference{{
+										Name:       "test-cron",
+										UID:        types.UID("test-cron-uid"),
+										Controller: new(true),
+									}},
 								},
 								Status: v1alpha1.OperationStatus{
 									ConditionedStatus: xpv2.ConditionedStatus{
@@ -523,6 +535,7 @@ func TestReconcile(t *testing.T) {
 						co := &v1alpha1.CronOperation{
 							ObjectMeta: metav1.ObjectMeta{
 								Name:              "test-cron",
+								UID:               types.UID("test-cron-uid"),
 								CreationTimestamp: metav1.Time{Time: past},
 							},
 							Spec: v1alpha1.CronOperationSpec{
@@ -542,6 +555,11 @@ func TestReconcile(t *testing.T) {
 								ObjectMeta: metav1.ObjectMeta{
 									Name:              "old-op",
 									CreationTimestamp: metav1.Time{Time: past.Add(-2 * time.Hour)},
+									OwnerReferences: []metav1.OwnerReference{{
+										Name:       "test-cron",
+										UID:        types.UID("test-cron-uid"),
+										Controller: new(true),
+									}},
 								},
 								Status: v1alpha1.OperationStatus{
 									ConditionedStatus: xpv2.ConditionedStatus{
@@ -559,6 +577,11 @@ func TestReconcile(t *testing.T) {
 								ObjectMeta: metav1.ObjectMeta{
 									Name:              "newer-op",
 									CreationTimestamp: metav1.Time{Time: past.Add(-1 * time.Hour)},
+									OwnerReferences: []metav1.OwnerReference{{
+										Name:       "test-cron",
+										UID:        types.UID("test-cron-uid"),
+										Controller: new(true),
+									}},
 								},
 								Status: v1alpha1.OperationStatus{
 									ConditionedStatus: xpv2.ConditionedStatus{
@@ -587,6 +610,75 @@ func TestReconcile(t *testing.T) {
 			want: want{
 				r:   reconcile.Result{},
 				err: cmpopts.AnyError,
+			},
+		},
+		"GarbageCollectOnlyOperationsWeControl": {
+			reason: "We should not garbage collect an Operation that has our label but that another owner controls.",
+			params: params{
+				client: &test.MockClient{
+					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+						co := &v1alpha1.CronOperation{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:              "test-cron",
+								UID:               types.UID("test-cron-uid"),
+								CreationTimestamp: metav1.Time{Time: past},
+							},
+							Spec: v1alpha1.CronOperationSpec{
+								Schedule:               "0 * * * *",
+								SuccessfulHistoryLimit: new(int32(0)),
+								FailedHistoryLimit:     new(int32(0)),
+							},
+						}
+						co.DeepCopyInto(obj.(*v1alpha1.CronOperation))
+						return nil
+					}),
+					MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
+						list := obj.(*v1alpha1.OperationList)
+						// An Operation another CronOperation controls, labelled
+						// with our name. The template of a CronOperation or a
+						// WatchOperation includes metadata, so whoever writes
+						// one picks the labels of the Operations it creates.
+						list.Items = []v1alpha1.Operation{
+							{
+								ObjectMeta: metav1.ObjectMeta{
+									Name:              "not-ours",
+									CreationTimestamp: metav1.Time{Time: past},
+									Labels: map[string]string{
+										v1alpha1.LabelCronOperationName: "test-cron",
+									},
+									OwnerReferences: []metav1.OwnerReference{{
+										Name:       "evil-cron",
+										UID:        types.UID("evil-cron-uid"),
+										Controller: new(true),
+									}},
+								},
+								Status: v1alpha1.OperationStatus{
+									ConditionedStatus: xpv2.ConditionedStatus{
+										Conditions: []xpv2.Condition{
+											{
+												Type:   v1alpha1.TypeSucceeded,
+												Status: "True",
+												Reason: v1alpha1.ReasonPipelineSuccess,
+											},
+										},
+									},
+								},
+							},
+						}
+						return nil
+					}),
+					// Deleting anything at all is a failure.
+					MockDelete:       test.NewMockDeleteFn(errors.New("boom")),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				},
+				opts: []ReconcilerOption{
+					WithScheduler(SchedulerFn(func(_, _ string, _ time.Time) (time.Time, error) {
+						return future, nil
+					})),
+				},
+			},
+			want: want{
+				r: reconcile.Result{RequeueAfter: time.Hour},
 			},
 		},
 	}
