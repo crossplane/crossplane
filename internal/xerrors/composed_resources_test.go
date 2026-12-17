@@ -20,7 +20,6 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/unstructured/composed"
@@ -31,13 +30,11 @@ func TestComposedResourceErrorError(t *testing.T) {
 	errBoom := errors.New("boom")
 
 	testComposed := &composed.Unstructured{
-		Unstructured: unstructured.Unstructured{
-			Object: map[string]any{
-				"apiVersion": "example.org/v1",
-				"kind":       "TestResource",
-				"metadata": map[string]any{
-					"name": "test-resource",
-				},
+		Object: map[string]any{
+			"apiVersion": "example.org/v1",
+			"kind":       "TestResource",
+			"metadata": map[string]any{
+				"name": "test-resource",
 			},
 		},
 	}
@@ -134,11 +131,9 @@ func TestComposedResourceError_Unwrap(t *testing.T) {
 	errBoom := errors.New("boom")
 
 	testComposed := &composed.Unstructured{
-		Unstructured: unstructured.Unstructured{
-			Object: map[string]any{
-				"apiVersion": "example.org/v1",
-				"kind":       "TestResource",
-			},
+		Object: map[string]any{
+			"apiVersion": "example.org/v1",
+			"kind":       "TestResource",
 		},
 	}
 

@@ -84,11 +84,9 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-fn-abc123",
-								Labels: map[string]string{
-									pkgv1.LabelParentPackage: "test-fn",
-								},
+							Name: "test-fn-abc123",
+							Labels: map[string]string{
+								pkgv1.LabelParentPackage: "test-fn",
 							},
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
@@ -120,11 +118,9 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "different-fn-abc123",
-								Labels: map[string]string{
-									pkgv1.LabelParentPackage: "different-fn",
-								},
+							Name: "different-fn-abc123",
+							Labels: map[string]string{
+								pkgv1.LabelParentPackage: "different-fn",
 							},
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
@@ -156,11 +152,9 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-fn-abc123",
-								Labels: map[string]string{
-									pkgv1.LabelParentPackage: "test-fn",
-								},
+							Name: "test-fn-abc123",
+							Labels: map[string]string{
+								pkgv1.LabelParentPackage: "test-fn",
 							},
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
@@ -192,11 +186,9 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-fn-abc123",
-								Labels: map[string]string{
-									pkgv1.LabelParentPackage: "test-fn",
-								},
+							Name: "test-fn-abc123",
+							Labels: map[string]string{
+								pkgv1.LabelParentPackage: "test-fn",
 							},
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
@@ -262,11 +254,9 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "fn1-abc123",
-								Labels: map[string]string{
-									pkgv1.LabelParentPackage: "fn1",
-								},
+							Name: "fn1-abc123",
+							Labels: map[string]string{
+								pkgv1.LabelParentPackage: "fn1",
 							},
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
@@ -280,11 +270,9 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 							},
 						},
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "fn2-def456",
-								Labels: map[string]string{
-									pkgv1.LabelParentPackage: "fn2",
-								},
+							Name: "fn2-def456",
+							Labels: map[string]string{
+								pkgv1.LabelParentPackage: "fn2",
 							},
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{

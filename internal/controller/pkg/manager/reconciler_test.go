@@ -405,9 +405,7 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*v1.ConfigurationRevisionList)
 								cr := v1.ConfigurationRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: "test-123456789012",
-									},
+									Name: "test-123456789012",
 								}
 								cr.SetConditions(v1.RevisionHealthy())
 								c := v1.ConfigurationRevisionList{
@@ -471,9 +469,7 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*v1.ConfigurationRevisionList)
 								cr := v1.ConfigurationRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: "test-123456789012",
-									},
+									Name: "test-123456789012",
 								}
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
 								cr.SetConditions(v1.RevisionHealthy())
@@ -557,9 +553,7 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*v1.ConfigurationRevisionList)
 								cr := v1.ConfigurationRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: "test-123456789012",
-									},
+									Name: "test-123456789012",
 								}
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
 								cr.SetConditions(v1.RevisionHealthy())
@@ -623,9 +617,7 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*v1.ConfigurationRevisionList)
 								cr := v1.ConfigurationRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: "test-123456789012",
-									},
+									Name: "test-123456789012",
 								}
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
 								cr.SetConditions(v1.RevisionUnhealthy().WithMessage("some message"))
@@ -691,9 +683,7 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*v1.ConfigurationRevisionList)
 								cr := v1.ConfigurationRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: "test-123456789012",
-									},
+									Name: "test-123456789012",
 								}
 								cr.SetRevision(3)
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
@@ -703,17 +693,13 @@ func TestReconcile(t *testing.T) {
 									Items: []v1.ConfigurationRevision{
 										cr,
 										{
-											ObjectMeta: metav1.ObjectMeta{
-												Name: "made-the-cut",
-											},
+											Name: "made-the-cut",
 											Spec: v1.PackageRevisionSpec{
 												Revision: 2,
 											},
 										},
 										{
-											ObjectMeta: metav1.ObjectMeta{
-												Name: "missed-the-cut",
-											},
+											Name: "missed-the-cut",
 											Spec: v1.PackageRevisionSpec{
 												Revision: 1,
 											},
@@ -797,9 +783,7 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*v1.ConfigurationRevisionList)
 								cr := v1.ConfigurationRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: "test-123456789012",
-									},
+									Name: "test-123456789012",
 								}
 								cr.SetRevision(3)
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
@@ -809,18 +793,14 @@ func TestReconcile(t *testing.T) {
 									Items: []v1.ConfigurationRevision{
 										cr,
 										{
-											ObjectMeta: metav1.ObjectMeta{
-												Name: "made-the-cut",
-											},
+											Name: "made-the-cut",
 											Spec: v1.PackageRevisionSpec{
 												Revision:     2,
 												DesiredState: v1.PackageRevisionInactive,
 											},
 										},
 										{
-											ObjectMeta: metav1.ObjectMeta{
-												Name: "missed-the-cut",
-											},
+											Name: "missed-the-cut",
 											Spec: v1.PackageRevisionSpec{
 												Revision:     1,
 												DesiredState: v1.PackageRevisionInactive,

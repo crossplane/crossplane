@@ -346,9 +346,7 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package: "not.a.valid.package",
-										},
+										Package: "not.a.valid.package",
 									},
 								}, nil
 							},
@@ -393,10 +391,8 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package:     "registry1.com/acme-co/configuration-foo",
-											Constraints: "v0.0.1",
-										},
+										Package:     "registry1.com/acme-co/configuration-foo",
+										Constraints: "v0.0.1",
 									},
 								}, nil
 							},
@@ -443,10 +439,8 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package:     "hasheddan/config-nop-b",
-											Constraints: "*",
-										},
+										Package:     "hasheddan/config-nop-b",
+										Constraints: "*",
 									},
 								}, nil
 							},
@@ -493,10 +487,8 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package:     "hasheddan/config-nop-b",
-											Constraints: ">v1.0.0",
-										},
+										Package:     "hasheddan/config-nop-b",
+										Constraints: ">v1.0.0",
 									},
 								}, nil
 							},
@@ -544,11 +536,9 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package:     "xpkg.crossplane.io/hasheddan/config-nop-c",
-											Constraints: ">v1.0.0",
-											Type:        ptr.To(v1beta1.ConfigurationPackageType),
-										},
+										Package:     "xpkg.crossplane.io/hasheddan/config-nop-c",
+										Constraints: ">v1.0.0",
+										Type:        ptr.To(v1beta1.ConfigurationPackageType),
 									},
 								}, nil
 							},
@@ -596,11 +586,9 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package:     "xpkg.crossplane.io/hasheddan/config-nop-c",
-											Constraints: "sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904",
-											Type:        ptr.To(v1beta1.ConfigurationPackageType),
-										},
+										Package:     "xpkg.crossplane.io/hasheddan/config-nop-c",
+										Constraints: "sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904",
+										Type:        ptr.To(v1beta1.ConfigurationPackageType),
 									},
 								}, nil
 							},
@@ -648,11 +636,9 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package:     "xpkg.crossplane.io/hasheddan/config-nop-c",
-											Constraints: ">v1.0.0",
-											Type:        ptr.To(v1beta1.ConfigurationPackageType),
-										},
+										Package:     "xpkg.crossplane.io/hasheddan/config-nop-c",
+										Constraints: ">v1.0.0",
+										Type:        ptr.To(v1beta1.ConfigurationPackageType),
 									},
 								}, nil
 							},
@@ -713,11 +699,9 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package:     "xpkg.crossplane.io/cool-repo/cool-image",
-											Constraints: "v1.0.0",
-											Type:        ptr.To(v1beta1.ProviderPackageType),
-										},
+										Package:     "xpkg.crossplane.io/cool-repo/cool-image",
+										Constraints: "v1.0.0",
+										Type:        ptr.To(v1beta1.ProviderPackageType),
 									},
 								}, nil
 							},
@@ -765,11 +749,9 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package:     "xpkg.crossplane.io/hasheddan/config-nop-c",
-											Constraints: ">v1.0.0",
-											Type:        ptr.To(v1beta1.ConfigurationPackageType),
-										},
+										Package:     "xpkg.crossplane.io/hasheddan/config-nop-c",
+										Constraints: ">v1.0.0",
+										Type:        ptr.To(v1beta1.ConfigurationPackageType),
 									},
 								}, nil
 							},
@@ -821,11 +803,9 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package:     "hasheddan/provider-nop-c",
-											Constraints: "sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904",
-											Type:        ptr.To(v1beta1.ProviderPackageType),
-										},
+										Package:     "hasheddan/provider-nop-c",
+										Constraints: "sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904",
+										Type:        ptr.To(v1beta1.ProviderPackageType),
 									},
 								}, nil
 							},
@@ -877,11 +857,9 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package:     "xpkg.crossplane.io/cool-repo/cool-image",
-											Constraints: ">v1.0.0",
-											Type:        ptr.To(v1beta1.ProviderPackageType),
-										},
+										Package:     "xpkg.crossplane.io/cool-repo/cool-image",
+										Constraints: ">v1.0.0",
+										Type:        ptr.To(v1beta1.ProviderPackageType),
 									},
 								}, nil
 							},
@@ -890,13 +868,11 @@ func TestReconcile(t *testing.T) {
 							},
 							MockGetNode: func(_ string) (dag.Node, error) {
 								return &dag.DependencyNode{
-									Dependency: v1beta1.Dependency{
-										Package: "xpkg.crossplane.io/cool-repo/cool-image",
-										ParentConstraints: []string{
-											">v1.0.0",
-										},
-										Type: ptr.To(v1beta1.ProviderPackageType),
+									Package: "xpkg.crossplane.io/cool-repo/cool-image",
+									ParentConstraints: []string{
+										">v1.0.0",
 									},
+									Type: ptr.To(v1beta1.ProviderPackageType),
 								}, nil
 							},
 						}
@@ -944,11 +920,9 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package:     "xpkg.crossplane.io/cool-repo/cool-image",
-											Constraints: ">v1.0.0",
-											Type:        ptr.To(v1beta1.ProviderPackageType),
-										},
+										Package:     "xpkg.crossplane.io/cool-repo/cool-image",
+										Constraints: ">v1.0.0",
+										Type:        ptr.To(v1beta1.ProviderPackageType),
 									},
 								}, nil
 							},
@@ -957,13 +931,11 @@ func TestReconcile(t *testing.T) {
 							},
 							MockGetNode: func(_ string) (dag.Node, error) {
 								return &dag.DependencyNode{
-									Dependency: v1beta1.Dependency{
-										Package: "xpkg.crossplane.io/cool-repo/cool-image",
-										ParentConstraints: []string{
-											">v1.0.0",
-										},
-										Type: ptr.To(v1beta1.ProviderPackageType),
+									Package: "xpkg.crossplane.io/cool-repo/cool-image",
+									ParentConstraints: []string{
+										">v1.0.0",
 									},
+									Type: ptr.To(v1beta1.ProviderPackageType),
 								}, nil
 							},
 						}
@@ -1008,11 +980,9 @@ func TestReconcile(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package:     "xpkg.crossplane.io/cool-repo/cool-image",
-											Constraints: ">v1.0.0",
-											Type:        ptr.To(v1beta1.ProviderPackageType),
-										},
+										Package:     "xpkg.crossplane.io/cool-repo/cool-image",
+										Constraints: ">v1.0.0",
+										Type:        ptr.To(v1beta1.ProviderPackageType),
 									},
 								}, nil
 							},
@@ -1021,14 +991,12 @@ func TestReconcile(t *testing.T) {
 							},
 							MockGetNode: func(_ string) (dag.Node, error) {
 								return &dag.DependencyNode{
-									Dependency: v1beta1.Dependency{
-										Package: "xpkg.crossplane.io/cool-repo/cool-image",
-										ParentConstraints: []string{
-											digest1,
-											digest1,
-										},
-										Type: ptr.To(v1beta1.ProviderPackageType),
+									Package: "xpkg.crossplane.io/cool-repo/cool-image",
+									ParentConstraints: []string{
+										digest1,
+										digest1,
 									},
+									Type: ptr.To(v1beta1.ProviderPackageType),
 								}, nil
 							},
 						}
@@ -1073,12 +1041,10 @@ func TestFindDigestToUpdate(t *testing.T) {
 			reason: "We should be able to find the digest to update.",
 			args: args{
 				node: &dag.DependencyNode{
-					Dependency: v1beta1.Dependency{
-						Package: "xpkg.crossplane.io/cool-repo/cool-image",
-						ParentConstraints: []string{
-							digest1,
-							digest1,
-						},
+					Package: "xpkg.crossplane.io/cool-repo/cool-image",
+					ParentConstraints: []string{
+						digest1,
+						digest1,
 					},
 				},
 			},
@@ -1090,12 +1056,10 @@ func TestFindDigestToUpdate(t *testing.T) {
 			reason: "We should return an error if digests are different.",
 			args: args{
 				node: &dag.DependencyNode{
-					Dependency: v1beta1.Dependency{
-						Package: "xpkg.crossplane.io/cool-repo/cool-image",
-						ParentConstraints: []string{
-							digest1,
-							digest2,
-						},
+					Package: "xpkg.crossplane.io/cool-repo/cool-image",
+					ParentConstraints: []string{
+						digest1,
+						digest2,
 					},
 				},
 			},
@@ -1107,10 +1071,8 @@ func TestFindDigestToUpdate(t *testing.T) {
 			reason: "We should return an empty string if all parent constraints are versions.",
 			args: args{
 				node: &dag.DependencyNode{
-					Dependency: v1beta1.Dependency{
-						Package:           "xpkg.crossplane.io/cool-repo/cool-image",
-						ParentConstraints: []string{"v0.0.1", "v0.0.2"},
-					},
+					Package:           "xpkg.crossplane.io/cool-repo/cool-image",
+					ParentConstraints: []string{"v0.0.1", "v0.0.2"},
 				},
 			},
 			want: want{
@@ -1122,12 +1084,10 @@ func TestFindDigestToUpdate(t *testing.T) {
 			reason: "We should return an error if both versions and digests are present.",
 			args: args{
 				node: &dag.DependencyNode{
-					Dependency: v1beta1.Dependency{
-						Package: "xpkg.crossplane.io/cool-repo/cool-image",
-						ParentConstraints: []string{
-							"v0.0.1",
-							digest1,
-						},
+					Package: "xpkg.crossplane.io/cool-repo/cool-image",
+					ParentConstraints: []string{
+						"v0.0.1",
+						digest1,
 					},
 				},
 			},
@@ -1175,12 +1135,10 @@ func TestReconcilerFindDependencyVersionToUpgrade(t *testing.T) {
 				mgr:    &fake.Manager{Client: test.NewMockClient()},
 				insVer: "v0.0.1",
 				dep: &dag.DependencyNode{
-					Dependency: v1beta1.Dependency{
-						Package: "xpkg.crossplane.io/cool-repo/cool-image",
-						ParentConstraints: []string{
-							digest1,
-							digest1,
-						},
+					Package: "xpkg.crossplane.io/cool-repo/cool-image",
+					ParentConstraints: []string{
+						digest1,
+						digest1,
 					},
 				},
 			},
@@ -1194,12 +1152,10 @@ func TestReconcilerFindDependencyVersionToUpgrade(t *testing.T) {
 				mgr:    &fake.Manager{Client: test.NewMockClient()},
 				insVer: "v0.0.1",
 				dep: &dag.DependencyNode{
-					Dependency: v1beta1.Dependency{
-						Package: "xpkg.crossplane.io/cool-repo/cool-image",
-						ParentConstraints: []string{
-							digest1,
-							"v0.0.1",
-						},
+					Package: "xpkg.crossplane.io/cool-repo/cool-image",
+					ParentConstraints: []string{
+						digest1,
+						"v0.0.1",
 					},
 				},
 			},
@@ -1213,12 +1169,10 @@ func TestReconcilerFindDependencyVersionToUpgrade(t *testing.T) {
 				mgr:    &fake.Manager{Client: test.NewMockClient()},
 				insVer: "v1.0.0",
 				dep: &dag.DependencyNode{
-					Dependency: v1beta1.Dependency{
-						Package: "xpkg.crossplane.io/cool-repo/cool-image",
-						ParentConstraints: []string{
-							">=v1.0.0",
-							"v2.0.0",
-						},
+					Package: "xpkg.crossplane.io/cool-repo/cool-image",
+					ParentConstraints: []string{
+						">=v1.0.0",
+						"v2.0.0",
 					},
 				},
 				rec: []ReconcilerOption{
@@ -1237,12 +1191,10 @@ func TestReconcilerFindDependencyVersionToUpgrade(t *testing.T) {
 				mgr:    &fake.Manager{Client: test.NewMockClient()},
 				insVer: "v1.0.0",
 				dep: &dag.DependencyNode{
-					Dependency: v1beta1.Dependency{
-						Package: "xpkg.crossplane.io/cool-repo/cool-image",
-						ParentConstraints: []string{
-							">=v1.0.0",
-							"v2.0.0",
-						},
+					Package: "xpkg.crossplane.io/cool-repo/cool-image",
+					ParentConstraints: []string{
+						">=v1.0.0",
+						"v2.0.0",
 					},
 				},
 				rec: []ReconcilerOption{
@@ -1261,12 +1213,10 @@ func TestReconcilerFindDependencyVersionToUpgrade(t *testing.T) {
 				mgr:    &fake.Manager{Client: test.NewMockClient()},
 				insVer: "v1.0.0",
 				dep: &dag.DependencyNode{
-					Dependency: v1beta1.Dependency{
-						Package: "xpkg.crossplane.io/cool-repo/cool-image",
-						ParentConstraints: []string{
-							"<=v1.0.0",
-							"v0.0.1",
-						},
+					Package: "xpkg.crossplane.io/cool-repo/cool-image",
+					ParentConstraints: []string{
+						"<=v1.0.0",
+						"v0.0.1",
 					},
 				},
 				rec: []ReconcilerOption{
@@ -1285,12 +1235,10 @@ func TestReconcilerFindDependencyVersionToUpgrade(t *testing.T) {
 				mgr:    &fake.Manager{Client: test.NewMockClient()},
 				insVer: "v2.0.0",
 				dep: &dag.DependencyNode{
-					Dependency: v1beta1.Dependency{
-						Package: "xpkg.crossplane.io/cool-repo/cool-image",
-						ParentConstraints: []string{
-							">v2.0.0",
-							"<=v3.0.0",
-						},
+					Package: "xpkg.crossplane.io/cool-repo/cool-image",
+					ParentConstraints: []string{
+						">v2.0.0",
+						"<=v3.0.0",
 					},
 				},
 				rec: []ReconcilerOption{
@@ -1310,12 +1258,10 @@ func TestReconcilerFindDependencyVersionToUpgrade(t *testing.T) {
 				mgr:    &fake.Manager{Client: test.NewMockClient()},
 				insVer: "v3.0.0",
 				dep: &dag.DependencyNode{
-					Dependency: v1beta1.Dependency{
-						Package: "xpkg.crossplane.io/cool-repo/cool-image",
-						ParentConstraints: []string{
-							">=v0.0.1",
-							"<v3.0.0",
-						},
+					Package: "xpkg.crossplane.io/cool-repo/cool-image",
+					ParentConstraints: []string{
+						">=v0.0.1",
+						"<v3.0.0",
 					},
 				},
 				rec: []ReconcilerOption{

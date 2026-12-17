@@ -33,7 +33,7 @@ import (
 )
 
 func TestApplyRequiresExistingControl(t *testing.T) {
-	parent := &v1.CompositeResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org", UID: "xrd-uid"}}
+	parent := &v1.CompositeResourceDefinition{Name: "widgets.example.org", UID: "xrd-uid"}
 	owner := meta.AsController(meta.TypedReferenceTo(parent, v1.CompositeResourceDefinitionGroupVersionKind))
 	foreign := owner
 	foreign.UID = "another-xrd-uid"
@@ -55,11 +55,11 @@ func TestApplyRequiresExistingControl(t *testing.T) {
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).Build()
 			if tc.exists {
-				if err := c.Create(ctx, &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: parent.Name, OwnerReferences: tc.owners}}); err != nil {
+				if err := c.Create(ctx, &extv1.CustomResourceDefinition{Name: parent.Name, OwnerReferences: tc.owners}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			desired := &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: parent.Name, OwnerReferences: []metav1.OwnerReference{owner}}}
+			desired := &extv1.CustomResourceDefinition{Name: parent.Name, OwnerReferences: []metav1.OwnerReference{owner}}
 			err := resource.NewAPIUpdatingApplicator(c).Apply(ctx, desired, MustBeControlledBy(parent))
 			if (err == nil) != tc.allowed {
 				t.Fatalf("Apply error = %v, want allowed %v", err, tc.allowed)

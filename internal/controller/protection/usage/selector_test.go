@@ -57,30 +57,28 @@ func TestResolveSelectors(t *testing.T) {
 			reason: "If selectors resolved already, we should do nothing.",
 			args: args{
 				u: &protection.InternalUsage{
-					Usage: v1beta1.Usage{
-						Spec: v1beta1.UsageSpec{
-							Of: v1beta1.NamespacedResource{
-								APIVersion: "v1",
-								Kind:       "SomeKind",
-								ResourceRef: &v1beta1.NamespacedResourceRef{
-									Name: "some",
-								},
-								ResourceSelector: &v1beta1.NamespacedResourceSelector{
-									MatchLabels: map[string]string{
-										"foo": "bar",
-									},
+					Spec: v1beta1.UsageSpec{
+						Of: v1beta1.NamespacedResource{
+							APIVersion: "v1",
+							Kind:       "SomeKind",
+							ResourceRef: &v1beta1.NamespacedResourceRef{
+								Name: "some",
+							},
+							ResourceSelector: &v1beta1.NamespacedResourceSelector{
+								MatchLabels: map[string]string{
+									"foo": "bar",
 								},
 							},
-							By: &v1beta1.Resource{
-								APIVersion: "v1",
-								Kind:       "AnotherKind",
-								ResourceRef: &v1beta1.ResourceRef{
-									Name: "another",
-								},
-								ResourceSelector: &v1beta1.ResourceSelector{
-									MatchLabels: map[string]string{
-										"baz": "qux",
-									},
+						},
+						By: &v1beta1.Resource{
+							APIVersion: "v1",
+							Kind:       "AnotherKind",
+							ResourceRef: &v1beta1.ResourceRef{
+								Name: "another",
+							},
+							ResourceSelector: &v1beta1.ResourceSelector{
+								MatchLabels: map[string]string{
+									"baz": "qux",
 								},
 							},
 						},
@@ -89,30 +87,28 @@ func TestResolveSelectors(t *testing.T) {
 			},
 			want: want{
 				u: &protection.InternalUsage{
-					Usage: v1beta1.Usage{
-						Spec: v1beta1.UsageSpec{
-							Of: v1beta1.NamespacedResource{
-								APIVersion: "v1",
-								Kind:       "SomeKind",
-								ResourceRef: &v1beta1.NamespacedResourceRef{
-									Name: "some",
-								},
-								ResourceSelector: &v1beta1.NamespacedResourceSelector{
-									MatchLabels: map[string]string{
-										"foo": "bar",
-									},
+					Spec: v1beta1.UsageSpec{
+						Of: v1beta1.NamespacedResource{
+							APIVersion: "v1",
+							Kind:       "SomeKind",
+							ResourceRef: &v1beta1.NamespacedResourceRef{
+								Name: "some",
+							},
+							ResourceSelector: &v1beta1.NamespacedResourceSelector{
+								MatchLabels: map[string]string{
+									"foo": "bar",
 								},
 							},
-							By: &v1beta1.Resource{
-								APIVersion: "v1",
-								Kind:       "AnotherKind",
-								ResourceRef: &v1beta1.ResourceRef{
-									Name: "another",
-								},
-								ResourceSelector: &v1beta1.ResourceSelector{
-									MatchLabels: map[string]string{
-										"baz": "qux",
-									},
+						},
+						By: &v1beta1.Resource{
+							APIVersion: "v1",
+							Kind:       "AnotherKind",
+							ResourceRef: &v1beta1.ResourceRef{
+								Name: "another",
+							},
+							ResourceSelector: &v1beta1.ResourceSelector{
+								MatchLabels: map[string]string{
+									"baz": "qux",
 								},
 							},
 						},
@@ -124,18 +120,16 @@ func TestResolveSelectors(t *testing.T) {
 			reason: "If selectors resolved already, we should do nothing.",
 			args: args{
 				u: &protection.InternalUsage{
-					Usage: v1beta1.Usage{
-						Spec: v1beta1.UsageSpec{
-							Of: v1beta1.NamespacedResource{
-								APIVersion: "v1",
-								Kind:       "SomeKind",
-								ResourceRef: &v1beta1.NamespacedResourceRef{
-									Name: "some",
-								},
-								ResourceSelector: &v1beta1.NamespacedResourceSelector{
-									MatchLabels: map[string]string{
-										"foo": "bar",
-									},
+					Spec: v1beta1.UsageSpec{
+						Of: v1beta1.NamespacedResource{
+							APIVersion: "v1",
+							Kind:       "SomeKind",
+							ResourceRef: &v1beta1.NamespacedResourceRef{
+								Name: "some",
+							},
+							ResourceSelector: &v1beta1.NamespacedResourceSelector{
+								MatchLabels: map[string]string{
+									"foo": "bar",
 								},
 							},
 						},
@@ -144,18 +138,16 @@ func TestResolveSelectors(t *testing.T) {
 			},
 			want: want{
 				u: &protection.InternalUsage{
-					Usage: v1beta1.Usage{
-						Spec: v1beta1.UsageSpec{
-							Of: v1beta1.NamespacedResource{
-								APIVersion: "v1",
-								Kind:       "SomeKind",
-								ResourceRef: &v1beta1.NamespacedResourceRef{
-									Name: "some",
-								},
-								ResourceSelector: &v1beta1.NamespacedResourceSelector{
-									MatchLabels: map[string]string{
-										"foo": "bar",
-									},
+					Spec: v1beta1.UsageSpec{
+						Of: v1beta1.NamespacedResource{
+							APIVersion: "v1",
+							Kind:       "SomeKind",
+							ResourceRef: &v1beta1.NamespacedResourceRef{
+								Name: "some",
+							},
+							ResourceSelector: &v1beta1.NamespacedResourceSelector{
+								MatchLabels: map[string]string{
+									"foo": "bar",
 								},
 							},
 						},
@@ -172,15 +164,13 @@ func TestResolveSelectors(t *testing.T) {
 					},
 				},
 				u: &protection.InternalUsage{
-					Usage: v1beta1.Usage{
-						Spec: v1beta1.UsageSpec{
-							Of: v1beta1.NamespacedResource{
-								APIVersion: "v1",
-								Kind:       "SomeKind",
-								ResourceSelector: &v1beta1.NamespacedResourceSelector{
-									MatchLabels: map[string]string{
-										"foo": "bar",
-									},
+					Spec: v1beta1.UsageSpec{
+						Of: v1beta1.NamespacedResource{
+							APIVersion: "v1",
+							Kind:       "SomeKind",
+							ResourceSelector: &v1beta1.NamespacedResourceSelector{
+								MatchLabels: map[string]string{
+									"foo": "bar",
 								},
 							},
 						},
@@ -200,22 +190,20 @@ func TestResolveSelectors(t *testing.T) {
 					},
 				},
 				u: &protection.InternalUsage{
-					Usage: v1beta1.Usage{
-						Spec: v1beta1.UsageSpec{
-							Of: v1beta1.NamespacedResource{
-								APIVersion: "v1",
-								Kind:       "SomeKind",
-								ResourceRef: &v1beta1.NamespacedResourceRef{
-									Name: "some",
-								},
+					Spec: v1beta1.UsageSpec{
+						Of: v1beta1.NamespacedResource{
+							APIVersion: "v1",
+							Kind:       "SomeKind",
+							ResourceRef: &v1beta1.NamespacedResourceRef{
+								Name: "some",
 							},
-							By: &v1beta1.Resource{
-								APIVersion: "v1",
-								Kind:       "AnotherKind",
-								ResourceSelector: &v1beta1.ResourceSelector{
-									MatchLabels: map[string]string{
-										"baz": "qux",
-									},
+						},
+						By: &v1beta1.Resource{
+							APIVersion: "v1",
+							Kind:       "AnotherKind",
+							ResourceSelector: &v1beta1.ResourceSelector{
+								MatchLabels: map[string]string{
+									"baz": "qux",
 								},
 							},
 						},
@@ -255,15 +243,13 @@ func TestResolveSelectors(t *testing.T) {
 					},
 				},
 				u: &protection.InternalUsage{
-					Usage: v1beta1.Usage{
-						Spec: v1beta1.UsageSpec{
-							Of: v1beta1.NamespacedResource{
-								APIVersion: "v1",
-								Kind:       "SomeKind",
-								ResourceSelector: &v1beta1.NamespacedResourceSelector{
-									MatchLabels: map[string]string{
-										"foo": "bar",
-									},
+					Spec: v1beta1.UsageSpec{
+						Of: v1beta1.NamespacedResource{
+							APIVersion: "v1",
+							Kind:       "SomeKind",
+							ResourceSelector: &v1beta1.NamespacedResourceSelector{
+								MatchLabels: map[string]string{
+									"foo": "bar",
 								},
 							},
 						},
@@ -303,22 +289,20 @@ func TestResolveSelectors(t *testing.T) {
 					},
 				},
 				u: &protection.InternalUsage{
-					Usage: v1beta1.Usage{
-						Spec: v1beta1.UsageSpec{
-							Of: v1beta1.NamespacedResource{
-								APIVersion: "v1",
-								Kind:       "SomeKind",
-								ResourceRef: &v1beta1.NamespacedResourceRef{
-									Name: "some",
-								},
+					Spec: v1beta1.UsageSpec{
+						Of: v1beta1.NamespacedResource{
+							APIVersion: "v1",
+							Kind:       "SomeKind",
+							ResourceRef: &v1beta1.NamespacedResourceRef{
+								Name: "some",
 							},
-							By: &v1beta1.Resource{
-								APIVersion: "v1",
-								Kind:       "AnotherKind",
-								ResourceSelector: &v1beta1.ResourceSelector{
-									MatchLabels: map[string]string{
-										"baz": "qux",
-									},
+						},
+						By: &v1beta1.Resource{
+							APIVersion: "v1",
+							Kind:       "AnotherKind",
+							ResourceSelector: &v1beta1.ResourceSelector{
+								MatchLabels: map[string]string{
+									"baz": "qux",
 								},
 							},
 						},
@@ -338,15 +322,13 @@ func TestResolveSelectors(t *testing.T) {
 					},
 				},
 				u: &protection.InternalUsage{
-					Usage: v1beta1.Usage{
-						Spec: v1beta1.UsageSpec{
-							Of: v1beta1.NamespacedResource{
-								APIVersion: "v1",
-								Kind:       "SomeKind",
-								ResourceSelector: &v1beta1.NamespacedResourceSelector{
-									MatchLabels: map[string]string{
-										"foo": "bar",
-									},
+					Spec: v1beta1.UsageSpec{
+						Of: v1beta1.NamespacedResource{
+							APIVersion: "v1",
+							Kind:       "SomeKind",
+							ResourceSelector: &v1beta1.NamespacedResourceSelector{
+								MatchLabels: map[string]string{
+									"foo": "bar",
 								},
 							},
 						},
@@ -387,17 +369,15 @@ func TestResolveSelectors(t *testing.T) {
 					},
 				},
 				u: &protection.InternalUsage{
-					Usage: v1beta1.Usage{
-						Spec: v1beta1.UsageSpec{
-							Of: v1beta1.NamespacedResource{
-								APIVersion: "v1",
-								Kind:       "SomeKind",
-								ResourceSelector: &v1beta1.NamespacedResourceSelector{
-									MatchLabels: map[string]string{
-										"foo": "bar",
-									},
-									MatchControllerRef: &valueTrue,
+					Spec: v1beta1.UsageSpec{
+						Of: v1beta1.NamespacedResource{
+							APIVersion: "v1",
+							Kind:       "SomeKind",
+							ResourceSelector: &v1beta1.NamespacedResourceSelector{
+								MatchLabels: map[string]string{
+									"foo": "bar",
 								},
+								MatchControllerRef: &valueTrue,
 							},
 						},
 					},
@@ -466,81 +446,73 @@ func TestResolveSelectors(t *testing.T) {
 					},
 				},
 				u: &protection.InternalUsage{
-					Usage: v1beta1.Usage{
-						ObjectMeta: metav1.ObjectMeta{
-							OwnerReferences: []metav1.OwnerReference{
-								{
-									APIVersion: "v1",
-									Kind:       "OwnerKind",
-									Name:       "owner",
-									Controller: &valueTrue,
-									UID:        "some-uid",
-								},
-							},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion: "v1",
+							Kind:       "OwnerKind",
+							Name:       "owner",
+							Controller: &valueTrue,
+							UID:        "some-uid",
 						},
-						Spec: v1beta1.UsageSpec{
-							Of: v1beta1.NamespacedResource{
-								APIVersion: "v1",
-								Kind:       "SomeKind",
-								ResourceSelector: &v1beta1.NamespacedResourceSelector{
-									MatchLabels: map[string]string{
-										"foo": "bar",
-									},
-									MatchControllerRef: &valueTrue,
-								},
-							},
-							By: &v1beta1.Resource{
-								APIVersion: "v1",
-								Kind:       "AnotherKind",
-								ResourceSelector: &v1beta1.ResourceSelector{
-									MatchLabels: map[string]string{
-										"baz": "qux",
-									},
-								},
-							},
-						},
-						Status: v1beta1.UsageStatus{},
 					},
+					Spec: v1beta1.UsageSpec{
+						Of: v1beta1.NamespacedResource{
+							APIVersion: "v1",
+							Kind:       "SomeKind",
+							ResourceSelector: &v1beta1.NamespacedResourceSelector{
+								MatchLabels: map[string]string{
+									"foo": "bar",
+								},
+								MatchControllerRef: &valueTrue,
+							},
+						},
+						By: &v1beta1.Resource{
+							APIVersion: "v1",
+							Kind:       "AnotherKind",
+							ResourceSelector: &v1beta1.ResourceSelector{
+								MatchLabels: map[string]string{
+									"baz": "qux",
+								},
+							},
+						},
+					},
+					Status: v1beta1.UsageStatus{},
 				},
 			},
 			want: want{
 				u: &protection.InternalUsage{
-					Usage: v1beta1.Usage{
-						ObjectMeta: metav1.ObjectMeta{
-							OwnerReferences: []metav1.OwnerReference{
-								{
-									APIVersion: "v1",
-									Kind:       "OwnerKind",
-									Name:       "owner",
-									Controller: &valueTrue,
-									UID:        "some-uid",
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion: "v1",
+							Kind:       "OwnerKind",
+							Name:       "owner",
+							Controller: &valueTrue,
+							UID:        "some-uid",
+						},
+					},
+					Spec: v1beta1.UsageSpec{
+						Of: v1beta1.NamespacedResource{
+							APIVersion: "v1",
+							Kind:       "SomeKind",
+							ResourceRef: &v1beta1.NamespacedResourceRef{
+								Name: "some",
+							},
+							ResourceSelector: &v1beta1.NamespacedResourceSelector{
+								MatchLabels: map[string]string{
+									"foo": "bar",
 								},
+								MatchControllerRef: &valueTrue,
 							},
 						},
-						Spec: v1beta1.UsageSpec{
-							Of: v1beta1.NamespacedResource{
-								APIVersion: "v1",
-								Kind:       "SomeKind",
-								ResourceRef: &v1beta1.NamespacedResourceRef{
-									Name: "some",
-								},
-								ResourceSelector: &v1beta1.NamespacedResourceSelector{
-									MatchLabels: map[string]string{
-										"foo": "bar",
-									},
-									MatchControllerRef: &valueTrue,
-								},
+						By: &v1beta1.Resource{
+							APIVersion: "v1",
+							Kind:       "AnotherKind",
+							ResourceRef: &v1beta1.ResourceRef{
+								Name: "another",
 							},
-							By: &v1beta1.Resource{
-								APIVersion: "v1",
-								Kind:       "AnotherKind",
-								ResourceRef: &v1beta1.ResourceRef{
-									Name: "another",
-								},
-								ResourceSelector: &v1beta1.ResourceSelector{
-									MatchLabels: map[string]string{
-										"baz": "qux",
-									},
+							ResourceSelector: &v1beta1.ResourceSelector{
+								MatchLabels: map[string]string{
+									"baz": "qux",
 								},
 							},
 						},

@@ -53,7 +53,7 @@ func init() {
 }
 
 func TestOperation(t *testing.T) {
-	cm := &v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "cool-map"}}
+	cm := &v1.ConfigMap{Namespace: "default", Name: "cool-map"}
 
 	manifests := "test/e2e/manifests/ops/operations/simple"
 	environment.Test(t,
@@ -127,8 +127,8 @@ func TestOperationRetryLogic(t *testing.T) {
 }
 
 func TestOperationMultiStepPipeline(t *testing.T) {
-	cmA := &v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "multi-step-configmap-a"}}
-	cmB := &v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "multi-step-configmap-b"}}
+	cmA := &v1.ConfigMap{Namespace: "default", Name: "multi-step-configmap-a"}
+	cmB := &v1.ConfigMap{Namespace: "default", Name: "multi-step-configmap-b"}
 
 	manifests := "test/e2e/manifests/ops/operations/pipeline"
 	environment.Test(t,
