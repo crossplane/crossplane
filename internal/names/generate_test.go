@@ -58,14 +58,14 @@ func TestGenerateName(t *testing.T) {
 			// We must be returning early, or else we'd hit this error.
 			client: &test.MockClient{MockCreate: test.NewMockCreateFn(errBoom)},
 			args: args{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					Name: "already-has-a-cool-name",
-				}},
+				},
 			},
 			want: want{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					Name: "already-has-a-cool-name",
-				}},
+				},
 				err: nil,
 			},
 		},
@@ -85,14 +85,14 @@ func TestGenerateName(t *testing.T) {
 			reason: "Client error finding a free name for a composed resource",
 			client: &test.MockClient{MockGet: test.NewMockGetFn(errBoom)},
 			args: args{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-",
-				}},
+				},
 			},
 			want: want{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-",
-				}},
+				},
 				err: errBoom,
 			},
 		},
@@ -100,36 +100,36 @@ func TestGenerateName(t *testing.T) {
 			reason: "Name is found on first try",
 			client: &test.MockClient{MockGet: test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{Resource: "CoolResource"}, "cool-resource-42"))},
 			args: args{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-",
-				}},
+				},
 			},
 			want: want{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-",
 					Name:         "cool-resource-42",
-				}},
+				},
 			},
 		},
 		"SuccessMissingOwner": {
 			reason: "If no owner, use the random name generator",
 			client: &test.MockClient{MockGet: test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{Resource: "CoolResource"}, "cool-resource-42"))},
 			args: args{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-",
 					Annotations: map[string]string{
 						xcrd.AnnotationKeyCompositionResourceName: "pipeline-name-of-cool-resource",
 					},
-				}},
+				},
 			},
 			want: want{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-",
 					Name:         "cool-resource-42",
 					Annotations: map[string]string{
 						xcrd.AnnotationKeyCompositionResourceName: "pipeline-name-of-cool-resource",
 					},
-				}},
+				},
 			},
 		},
 		"SuccessAfterConflict": {
@@ -141,29 +141,29 @@ func TestGenerateName(t *testing.T) {
 				return kerrors.NewNotFound(schema.GroupResource{Resource: "CoolResource"}, key.Name)
 			}},
 			args: args{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-",
-				}},
+				},
 			},
 			want: want{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-",
 					Name:         "cool-resource-43",
-				}},
+				},
 			},
 		},
 		"AlwaysConflict": {
 			reason: "Name cannot be found",
 			client: &test.MockClient{MockGet: test.NewMockGetFn(nil)},
 			args: args{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-",
-				}},
+				},
 			},
 			want: want{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-",
-				}},
+				},
 				err: errors.New(errGenerateName),
 			},
 		},
@@ -171,7 +171,7 @@ func TestGenerateName(t *testing.T) {
 			reason: "Is annotated and owned should use ChildName and not be random, but if all this is too long, it will be shortened",
 			client: &test.MockClient{MockGet: test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{Resource: "CoolResource"}, "cool-resource-42"))},
 			args: args{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-with-a-really-long-name-that-can-not-fit-all-in-one-place-",
 					OwnerReferences: []metav1.OwnerReference{{
 						APIVersion: "Foo/v1",
@@ -183,10 +183,10 @@ func TestGenerateName(t *testing.T) {
 					Annotations: map[string]string{
 						xcrd.AnnotationKeyCompositionResourceName: "pipeline-name-of-cool-resource",
 					},
-				}},
+				},
 			},
 			want: want{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-with-a-really-long-name-that-can-not-fit-all-in-one-place-",
 					Name:         "cool-resource-with-a-really-long-name-that-can-not-414af43727ed",
 					OwnerReferences: []metav1.OwnerReference{{
@@ -199,14 +199,14 @@ func TestGenerateName(t *testing.T) {
 					Annotations: map[string]string{
 						xcrd.AnnotationKeyCompositionResourceName: "pipeline-name-of-cool-resource",
 					},
-				}},
+				},
 			},
 		},
 		"SuccessComposite": {
 			reason: "Is annotated and owned should use ChildName and not be random",
 			client: &test.MockClient{MockGet: test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{Resource: "CoolResource"}, "cool-resource-42"))},
 			args: args{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-",
 					OwnerReferences: []metav1.OwnerReference{{
 						APIVersion: "Foo/v1",
@@ -218,10 +218,10 @@ func TestGenerateName(t *testing.T) {
 					Annotations: map[string]string{
 						xcrd.AnnotationKeyCompositionResourceName: "kid1",
 					},
-				}},
+				},
 			},
 			want: want{
-				cd: &fake.Composed{ObjectMeta: metav1.ObjectMeta{
+				cd: &fake.Composed{
 					GenerateName: "cool-resource-",
 					Name:         "cool-resource-12d400e0a9a6",
 					OwnerReferences: []metav1.OwnerReference{{
@@ -234,7 +234,7 @@ func TestGenerateName(t *testing.T) {
 					Annotations: map[string]string{
 						xcrd.AnnotationKeyCompositionResourceName: "kid1",
 					},
-				}},
+				},
 			},
 		},
 	}

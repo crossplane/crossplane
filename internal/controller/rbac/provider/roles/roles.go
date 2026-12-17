@@ -146,30 +146,26 @@ func RenderClusterRoles(pr *v1.ProviderRevision, rs []Resource) []rbacv1.Cluster
 	}
 
 	edit := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: namePrefix + pr.GetName() + nameSuffixEdit,
-			Labels: map[string]string{
-				// Edit rules aggregate to the Crossplane ClusterRole too.
-				// Crossplane needs access to reconcile all composite resources
-				// and composite resource claims.
-				keyAggregateToCrossplane: valTrue,
+		Name: namePrefix + pr.GetName() + nameSuffixEdit,
+		Labels: map[string]string{
+			// Edit rules aggregate to the Crossplane ClusterRole too.
+			// Crossplane needs access to reconcile all composite resources
+			// and composite resource claims.
+			keyAggregateToCrossplane: valTrue,
 
-				// Edit rules aggregate to admin too. Currently edit and admin
-				// differ only in their base roles.
-				keyAggregateToAdmin: valTrue,
+			// Edit rules aggregate to admin too. Currently edit and admin
+			// differ only in their base roles.
+			keyAggregateToAdmin: valTrue,
 
-				keyAggregateToEdit: valTrue,
-			},
+			keyAggregateToEdit: valTrue,
 		},
 		Rules: withVerbs(rules, verbsEdit),
 	}
 
 	view := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: namePrefix + pr.GetName() + nameSuffixView,
-			Labels: map[string]string{
-				keyAggregateToView: valTrue,
-			},
+		Name: namePrefix + pr.GetName() + nameSuffixView,
+		Labels: map[string]string{
+			keyAggregateToView: valTrue,
 		},
 		Rules: withVerbs(rules, verbsView),
 	}
@@ -177,11 +173,9 @@ func RenderClusterRoles(pr *v1.ProviderRevision, rs []Resource) []rbacv1.Cluster
 	// The 'system' RBAC role does not aggregate; it is intended to be bound
 	// directly to the service account the provider runs as.
 	system := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: SystemClusterRoleName(pr.GetName()),
-			Labels: map[string]string{
-				keyProviderName: pr.GetName(),
-			},
+		Name: SystemClusterRoleName(pr.GetName()),
+		Labels: map[string]string{
+			keyProviderName: pr.GetName(),
 		},
 		Rules: append(append(withVerbs(rules, verbsSystem), rulesFinalizers...), rulesSystemExtra...),
 	}

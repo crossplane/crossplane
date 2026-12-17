@@ -21,7 +21,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -35,7 +34,7 @@ func TestTransformStripCRDSchema(t *testing.T) {
 	schema := &extv1.CustomResourceValidation{OpenAPIV3Schema: &extv1.JSONSchemaProps{Type: "object"}}
 	crd := func() *extv1.CustomResourceDefinition {
 		return &extv1.CustomResourceDefinition{
-			TypeMeta: metav1.TypeMeta{APIVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition"},
+			APIVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition",
 			Spec: extv1.CustomResourceDefinitionSpec{
 				Versions: []extv1.CustomResourceDefinitionVersion{{Name: "v1", Schema: schema}},
 			},

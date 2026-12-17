@@ -22,7 +22,6 @@ import (
 	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/e2e-framework/klient/k8s"
 	"sigs.k8s.io/e2e-framework/pkg/features"
 
@@ -188,7 +187,7 @@ func TestXRDSubresources(t *testing.T) {
 				funcs.ResourcesHaveConditionWithin(1*time.Minute, manifests, "unserved/setup/xrd-scale-unserved.yaml", apiextensionsv1.WatchingComposite()),
 			)).
 			Assess("EditClusterRoleOmitsSubresourcesScale", funcs.ResourceValidatedWithin(1*time.Minute,
-				&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "crossplane:composite:xunservedscales.nop.example.org:aggregate-to-edit"}},
+				&rbacv1.ClusterRole{Name: "crossplane:composite:xunservedscales.nop.example.org:aggregate-to-edit"},
 				func(o k8s.Object) bool {
 					cr, ok := o.(*rbacv1.ClusterRole)
 					if !ok || len(cr.Rules) == 0 {

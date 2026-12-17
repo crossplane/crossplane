@@ -22,8 +22,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	k8sworkqueue "k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -202,7 +200,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 						list := obj.(*v1.ProviderRevisionList)
 						list.Items = []v1.ProviderRevision{
 							{
-								ObjectMeta: metav1.ObjectMeta{Name: "provider-aws-abc123"},
+								Name: "provider-aws-abc123",
 								Spec: v1.ProviderRevisionSpec{
 									PackageRevisionSpec: v1.PackageRevisionSpec{
 										Package: "xpkg.upbound.io/upbound/provider-aws:v1.0.0",
@@ -210,7 +208,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 								},
 							},
 							{
-								ObjectMeta: metav1.ObjectMeta{Name: "provider-gcp-def456"},
+								Name: "provider-gcp-def456",
 								Spec: v1.ProviderRevisionSpec{
 									PackageRevisionSpec: v1.PackageRevisionSpec{
 										Package: "xpkg.crossplane.io/crossplane-contrib/provider-gcp:v1.0.0",
@@ -224,7 +222,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 				l:   &v1.ProviderRevisionList{},
 				log: logging.NewNopLogger(),
 				obj: &v1beta1.ImageConfig{
-					ObjectMeta: metav1.ObjectMeta{Name: "test-config"},
+					Name: "test-config",
 					Spec: v1beta1.ImageConfigSpec{
 						MatchImages: []v1beta1.ImageMatch{
 							{Prefix: "xpkg.upbound.io/upbound/"},
@@ -239,7 +237,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 			},
 			want: want{
 				reqs: []reconcile.Request{
-					{NamespacedName: types.NamespacedName{Name: "provider-aws-abc123"}},
+					{Name: "provider-aws-abc123"},
 				},
 			},
 		},
@@ -251,7 +249,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 						list := obj.(*v1.ProviderRevisionList)
 						list.Items = []v1.ProviderRevision{
 							{
-								ObjectMeta: metav1.ObjectMeta{Name: "provider-aws-abc123"},
+								Name: "provider-aws-abc123",
 								Spec: v1.ProviderRevisionSpec{
 									PackageRevisionSpec: v1.PackageRevisionSpec{
 										Package: "xpkg.upbound.io/upbound/provider-aws:v1.0.0",
@@ -270,7 +268,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 				l:   &v1.ProviderRevisionList{},
 				log: logging.NewNopLogger(),
 				obj: &v1beta1.ImageConfig{
-					ObjectMeta: metav1.ObjectMeta{Name: "test-config"},
+					Name: "test-config",
 					Spec: v1beta1.ImageConfigSpec{
 						MatchImages: []v1beta1.ImageMatch{
 							{Prefix: "xpkg.crossplane.io/crossplane-contrib/"},
@@ -283,7 +281,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 			},
 			want: want{
 				reqs: []reconcile.Request{
-					{NamespacedName: types.NamespacedName{Name: "provider-aws-abc123"}},
+					{Name: "provider-aws-abc123"},
 				},
 			},
 		},
@@ -295,7 +293,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 						list := obj.(*v1.ProviderRevisionList)
 						list.Items = []v1.ProviderRevision{
 							{
-								ObjectMeta: metav1.ObjectMeta{Name: "provider-aws-abc123"},
+								Name: "provider-aws-abc123",
 								Spec: v1.ProviderRevisionSpec{
 									PackageRevisionSpec: v1.PackageRevisionSpec{
 										Package: "xpkg.upbound.io/upbound/provider-aws:v1.0.0",
@@ -303,7 +301,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 								},
 							},
 							{
-								ObjectMeta: metav1.ObjectMeta{Name: "provider-gcp-def456"},
+								Name: "provider-gcp-def456",
 								Spec: v1.ProviderRevisionSpec{
 									PackageRevisionSpec: v1.PackageRevisionSpec{
 										Package: "xpkg.crossplane.io/crossplane-contrib/provider-gcp:v1.0.0",
@@ -317,7 +315,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 				l:   &v1.ProviderRevisionList{},
 				log: logging.NewNopLogger(),
 				obj: &v1beta1.ImageConfig{
-					ObjectMeta: metav1.ObjectMeta{Name: "test-config"},
+					Name: "test-config",
 					Spec: v1beta1.ImageConfigSpec{
 						MatchImages: []v1beta1.ImageMatch{
 							{Prefix: "xpkg.upbound.io/upbound/"},
@@ -330,7 +328,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 			},
 			want: want{
 				reqs: []reconcile.Request{
-					{NamespacedName: types.NamespacedName{Name: "provider-aws-abc123"}},
+					{Name: "provider-aws-abc123"},
 				},
 			},
 		},
@@ -342,7 +340,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 						list := obj.(*v1.ProviderRevisionList)
 						list.Items = []v1.ProviderRevision{
 							{
-								ObjectMeta: metav1.ObjectMeta{Name: "provider-aws-abc123"},
+								Name: "provider-aws-abc123",
 								Spec: v1.ProviderRevisionSpec{
 									PackageRevisionSpec: v1.PackageRevisionSpec{
 										Package: "xpkg.crossplane.io/crossplane-contrib/provider-aws:v1.0.0",
@@ -356,7 +354,7 @@ func TestEnqueuePackageRevisionsForImageConfig(t *testing.T) {
 				l:   &v1.ProviderRevisionList{},
 				log: logging.NewNopLogger(),
 				obj: &v1beta1.ImageConfig{
-					ObjectMeta: metav1.ObjectMeta{Name: "test-config"},
+					Name: "test-config",
 					Spec: v1beta1.ImageConfigSpec{
 						MatchImages: []v1beta1.ImageMatch{
 							{Prefix: "xpkg.upbound.io/upbound/"},

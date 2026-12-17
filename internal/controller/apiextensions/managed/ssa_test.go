@@ -80,9 +80,9 @@ func TestCRDPrunesFieldsAfterCreate(t *testing.T) {
 	ctx := context.Background()
 	oldSchema := &v1alpha1.CustomResourceValidation{OpenAPIV3Schema: runtime.RawExtension{Raw: []byte(`{"type":"object","properties":{"spec":{"type":"object","properties":{"keep":{"type":"string"},"obsolete":{"type":"string"}}}}}`)}}
 	mrd := &v1alpha1.ManagedResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org", OwnerReferences: []metav1.OwnerReference{{
+		Name: "widgets.example.org", OwnerReferences: []metav1.OwnerReference{{
 			APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision", Name: "provider-old", UID: "provider-old-uid", Controller: new(true),
-		}}},
+		}},
 		Spec: v1alpha1.ManagedResourceDefinitionSpec{
 			State: v1alpha1.ManagedResourceDefinitionActive,
 			CustomResourceDefinitionSpec: v1alpha1.CustomResourceDefinitionSpec{

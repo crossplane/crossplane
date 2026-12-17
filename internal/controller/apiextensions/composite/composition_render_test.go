@@ -22,7 +22,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
@@ -118,7 +117,7 @@ func TestRenderFromJSON(t *testing.T) {
 				data: []byte(`{"apiVersion": "example.org/v1", "kind": "Potato", "spec": {"cool": true}}`),
 			},
 			want: want{
-				o: &composed.Unstructured{Unstructured: unstructured.Unstructured{
+				o: &composed.Unstructured{
 					Object: map[string]any{
 						"apiVersion": "example.org/v1",
 						"kind":       "Potato",
@@ -126,7 +125,7 @@ func TestRenderFromJSON(t *testing.T) {
 							"cool": true,
 						},
 					},
-				}},
+				},
 			},
 		},
 		"ExistingComposedResource": {
@@ -140,7 +139,7 @@ func TestRenderFromJSON(t *testing.T) {
 				data: []byte(`{"apiVersion": "example.org/v1", "kind": "Potato", "spec": {"cool": true}}`),
 			},
 			want: want{
-				o: &composed.Unstructured{Unstructured: unstructured.Unstructured{
+				o: &composed.Unstructured{
 					Object: map[string]any{
 						"apiVersion": "example.org/v1",
 						"kind":       "Potato",
@@ -151,7 +150,7 @@ func TestRenderFromJSON(t *testing.T) {
 							"cool": true,
 						},
 					},
-				}},
+				},
 			},
 		},
 	}
@@ -171,12 +170,10 @@ func TestRenderFromJSON(t *testing.T) {
 
 func TestRenderComposedResourceMetadata(t *testing.T) {
 	controlled := &fake.Composed{
-		ObjectMeta: metav1.ObjectMeta{
-			OwnerReferences: []metav1.OwnerReference{{
-				Controller: new(true),
-				UID:        "very-random",
-			}},
-		},
+		OwnerReferences: []metav1.OwnerReference{{
+			Controller: new(true),
+			UID:        "very-random",
+		}},
 	}
 	errRef := meta.AddControllerReference(controlled, metav1.OwnerReference{UID: "not-very-random"})
 
@@ -200,37 +197,31 @@ func TestRenderComposedResourceMetadata(t *testing.T) {
 			reason: "We should return an error if the composed resource has an existing (and different) controller reference",
 			args: args{
 				xr: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "somewhat-random",
-						Labels: map[string]string{
-							xcrd.LabelKeyNamePrefixForComposed: "prefix",
-							xcrd.LabelKeyClaimName:             "name",
-							xcrd.LabelKeyClaimNamespace:        "namespace",
-						},
+					UID: "somewhat-random",
+					Labels: map[string]string{
+						xcrd.LabelKeyNamePrefixForComposed: "prefix",
+						xcrd.LabelKeyClaimName:             "name",
+						xcrd.LabelKeyClaimNamespace:        "namespace",
 					},
 				},
 				cd: &fake.Composed{
-					ObjectMeta: metav1.ObjectMeta{
-						OwnerReferences: []metav1.OwnerReference{{
-							Controller: new(true),
-							UID:        "very-random",
-						}},
-					},
+					OwnerReferences: []metav1.OwnerReference{{
+						Controller: new(true),
+						UID:        "very-random",
+					}},
 				},
 			},
 			want: want{
 				cd: &fake.Composed{
-					ObjectMeta: metav1.ObjectMeta{
-						GenerateName: "prefix-",
-						OwnerReferences: []metav1.OwnerReference{{
-							Controller: new(true),
-							UID:        "very-random",
-						}},
-						Labels: map[string]string{
-							xcrd.LabelKeyNamePrefixForComposed: "prefix",
-							xcrd.LabelKeyClaimName:             "name",
-							xcrd.LabelKeyClaimNamespace:        "namespace",
-						},
+					GenerateName: "prefix-",
+					OwnerReferences: []metav1.OwnerReference{{
+						Controller: new(true),
+						UID:        "very-random",
+					}},
+					Labels: map[string]string{
+						xcrd.LabelKeyNamePrefixForComposed: "prefix",
+						xcrd.LabelKeyClaimName:             "name",
+						xcrd.LabelKeyClaimNamespace:        "namespace",
 					},
 				},
 				err: errors.Wrap(errRef, errSetControllerRef),
@@ -240,38 +231,32 @@ func TestRenderComposedResourceMetadata(t *testing.T) {
 			reason: "We should not return an error if the composed resource has an existing (and matching) controller reference",
 			args: args{
 				xr: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "somewhat-random",
-						Labels: map[string]string{
-							xcrd.LabelKeyNamePrefixForComposed: "prefix",
-							xcrd.LabelKeyClaimName:             "name",
-							xcrd.LabelKeyClaimNamespace:        "namespace",
-						},
+					UID: "somewhat-random",
+					Labels: map[string]string{
+						xcrd.LabelKeyNamePrefixForComposed: "prefix",
+						xcrd.LabelKeyClaimName:             "name",
+						xcrd.LabelKeyClaimNamespace:        "namespace",
 					},
 				},
 				cd: &fake.Composed{
-					ObjectMeta: metav1.ObjectMeta{
-						OwnerReferences: []metav1.OwnerReference{{
-							Controller: new(true),
-							UID:        "somewhat-random",
-						}},
-					},
+					OwnerReferences: []metav1.OwnerReference{{
+						Controller: new(true),
+						UID:        "somewhat-random",
+					}},
 				},
 			},
 			want: want{
 				cd: &fake.Composed{
-					ObjectMeta: metav1.ObjectMeta{
-						GenerateName: "prefix-",
-						OwnerReferences: []metav1.OwnerReference{{
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-							UID:                "somewhat-random",
-						}},
-						Labels: map[string]string{
-							xcrd.LabelKeyNamePrefixForComposed: "prefix",
-							xcrd.LabelKeyClaimName:             "name",
-							xcrd.LabelKeyClaimNamespace:        "namespace",
-						},
+					GenerateName: "prefix-",
+					OwnerReferences: []metav1.OwnerReference{{
+						Controller:         new(true),
+						BlockOwnerDeletion: new(true),
+						UID:                "somewhat-random",
+					}},
+					Labels: map[string]string{
+						xcrd.LabelKeyNamePrefixForComposed: "prefix",
+						xcrd.LabelKeyClaimName:             "name",
+						xcrd.LabelKeyClaimNamespace:        "namespace",
 					},
 				},
 			},
@@ -280,35 +265,31 @@ func TestRenderComposedResourceMetadata(t *testing.T) {
 			reason: "We should not return an error if the composed resource has no controller reference",
 			args: args{
 				xr: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: "ns",
-						Name:      "cool-xr",
-						UID:       "somewhat-random",
-						Labels: map[string]string{
-							xcrd.LabelKeyNamePrefixForComposed: "prefix",
-							xcrd.LabelKeyClaimName:             "name",
-							xcrd.LabelKeyClaimNamespace:        "namespace",
-						},
+					Namespace: "ns",
+					Name:      "cool-xr",
+					UID:       "somewhat-random",
+					Labels: map[string]string{
+						xcrd.LabelKeyNamePrefixForComposed: "prefix",
+						xcrd.LabelKeyClaimName:             "name",
+						xcrd.LabelKeyClaimNamespace:        "namespace",
 					},
 				},
 				cd: &fake.Composed{},
 			},
 			want: want{
 				cd: &fake.Composed{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace:    "ns",
-						GenerateName: "prefix-",
-						OwnerReferences: []metav1.OwnerReference{{
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-							UID:                "somewhat-random",
-							Name:               "cool-xr",
-						}},
-						Labels: map[string]string{
-							xcrd.LabelKeyNamePrefixForComposed: "prefix",
-							xcrd.LabelKeyClaimName:             "name",
-							xcrd.LabelKeyClaimNamespace:        "namespace",
-						},
+					Namespace:    "ns",
+					GenerateName: "prefix-",
+					OwnerReferences: []metav1.OwnerReference{{
+						Controller:         new(true),
+						BlockOwnerDeletion: new(true),
+						UID:                "somewhat-random",
+						Name:               "cool-xr",
+					}},
+					Labels: map[string]string{
+						xcrd.LabelKeyNamePrefixForComposed: "prefix",
+						xcrd.LabelKeyClaimName:             "name",
+						xcrd.LabelKeyClaimNamespace:        "namespace",
 					},
 				},
 			},
@@ -317,31 +298,27 @@ func TestRenderComposedResourceMetadata(t *testing.T) {
 			reason: "MR should not have claim labels when XR doesn't have them",
 			args: args{
 				xr: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: "ns",
-						Name:      "cool-xr",
-						UID:       "somewhat-random",
-						Labels: map[string]string{
-							xcrd.LabelKeyNamePrefixForComposed: "prefix",
-						},
+					Namespace: "ns",
+					Name:      "cool-xr",
+					UID:       "somewhat-random",
+					Labels: map[string]string{
+						xcrd.LabelKeyNamePrefixForComposed: "prefix",
 					},
 				},
 				cd: &fake.Composed{},
 			},
 			want: want{
 				cd: &fake.Composed{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace:    "ns",
-						GenerateName: "prefix-",
-						OwnerReferences: []metav1.OwnerReference{{
-							Controller:         new(true),
-							BlockOwnerDeletion: new(true),
-							UID:                "somewhat-random",
-							Name:               "cool-xr",
-						}},
-						Labels: map[string]string{
-							xcrd.LabelKeyNamePrefixForComposed: "prefix",
-						},
+					Namespace:    "ns",
+					GenerateName: "prefix-",
+					OwnerReferences: []metav1.OwnerReference{{
+						Controller:         new(true),
+						BlockOwnerDeletion: new(true),
+						UID:                "somewhat-random",
+						Name:               "cool-xr",
+					}},
+					Labels: map[string]string{
+						xcrd.LabelKeyNamePrefixForComposed: "prefix",
 					},
 				},
 			},

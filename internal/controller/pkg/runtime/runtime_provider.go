@@ -470,15 +470,11 @@ func (h *ProviderHooks) tlsClientSecret(pr v1.PackageRevisionWithRuntime) *corev
 	}
 
 	return &corev1.Secret{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: corev1.SchemeGroupVersion.String(),
-			Kind:       "Secret",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            *pr.GetObservedTLSClientSecretName(),
-			Namespace:       h.namespace,
-			OwnerReferences: []metav1.OwnerReference{h.owner(pr)},
-		},
+		APIVersion:      corev1.SchemeGroupVersion.String(),
+		Kind:            "Secret",
+		Name:            *pr.GetObservedTLSClientSecretName(),
+		Namespace:       h.namespace,
+		OwnerReferences: []metav1.OwnerReference{h.owner(pr)},
 	}
 }
 
@@ -490,15 +486,11 @@ func (h *ProviderHooks) tlsServerSecret(pr v1.PackageRevisionWithRuntime) *corev
 	}
 
 	return &corev1.Secret{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: corev1.SchemeGroupVersion.String(),
-			Kind:       "Secret",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            *pr.GetObservedTLSServerSecretName(),
-			Namespace:       h.namespace,
-			OwnerReferences: []metav1.OwnerReference{h.owner(pr)},
-		},
+		APIVersion:      corev1.SchemeGroupVersion.String(),
+		Kind:            "Secret",
+		Name:            *pr.GetObservedTLSServerSecretName(),
+		Namespace:       h.namespace,
+		OwnerReferences: []metav1.OwnerReference{h.owner(pr)},
 	}
 }
 
