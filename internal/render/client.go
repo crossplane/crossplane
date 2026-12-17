@@ -71,10 +71,8 @@ func NewInMemoryClient(s *runtime.Scheme, resources ...unstructured.Unstructured
 	for _, r := range resources {
 		key := storeKey{
 			GroupVersionKind: r.GroupVersionKind(),
-			NamespacedName: types.NamespacedName{
-				Namespace: r.GetNamespace(),
-				Name:      r.GetName(),
-			},
+			Namespace:        r.GetNamespace(),
+			Name:             r.GetName(),
 		}
 		store[key] = *r.DeepCopy()
 	}
@@ -445,10 +443,8 @@ func toUnstructured(obj client.Object, s *runtime.Scheme) *unstructured.Unstruct
 func keyForUnstructured(u *unstructured.Unstructured) storeKey {
 	return storeKey{
 		GroupVersionKind: u.GroupVersionKind(),
-		NamespacedName: types.NamespacedName{
-			Namespace: u.GetNamespace(),
-			Name:      u.GetName(),
-		},
+		Namespace:        u.GetNamespace(),
+		Name:             u.GetName(),
 	}
 }
 

@@ -61,11 +61,9 @@ func TestProviderPreHook(t *testing.T) {
 	// A test provider revision that shares three objects with its package's
 	// other revisions.
 	sharedRev := &v1.ProviderRevision{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   incoming.Name,
-			UID:    incoming.UID,
-			Labels: map[string]string{v1.LabelParentPackage: "shared-service"},
-		},
+		Name:   incoming.Name,
+		UID:    incoming.UID,
+		Labels: map[string]string{v1.LabelParentPackage: "shared-service"},
 		Spec: v1.ProviderRevisionSpec{
 			PackageRevisionSpec: v1.PackageRevisionSpec{DesiredState: v1.PackageRevisionActive},
 			PackageRevisionRuntimeSpec: v1.PackageRevisionRuntimeSpec{
@@ -615,7 +613,7 @@ func TestProviderPostHook(t *testing.T) {
 			args: args{
 				pkg: &pkgmetav1.Provider{},
 				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{UID: "owner-uid"},
+					UID: "owner-uid",
 					Spec: v1.ProviderRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{
 							Package:      providerImage,
@@ -635,11 +633,9 @@ func TestProviderPostHook(t *testing.T) {
 					},
 					MockList: test.NewMockListFn(nil, func(l client.ObjectList) error {
 						l.(*extv1alpha1.ManagedResourceDefinitionList).Items = []extv1alpha1.ManagedResourceDefinition{{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:            "ours",
-								OwnerReferences: []metav1.OwnerReference{{UID: "owner-uid", Controller: new(true)}},
-							},
-							Spec: extv1alpha1.ManagedResourceDefinitionSpec{State: extv1alpha1.ManagedResourceDefinitionInactive},
+							Name:            "ours",
+							OwnerReferences: []metav1.OwnerReference{{UID: "owner-uid", Controller: new(true)}},
+							Spec:            extv1alpha1.ManagedResourceDefinitionSpec{State: extv1alpha1.ManagedResourceDefinitionInactive},
 						}}
 						return nil
 					}),
@@ -663,7 +659,7 @@ func TestProviderPostHook(t *testing.T) {
 			},
 			want: want{
 				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{UID: "owner-uid"},
+					UID: "owner-uid",
 					Spec: v1.ProviderRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{
 							Package:      providerImage,
@@ -861,9 +857,7 @@ func TestProviderDeactivateHook(t *testing.T) {
 			reason: "Should not return error if successfully deleted service account and deployment.",
 			args: args{
 				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "some-name",
-					},
+					Name: "some-name",
 				},
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
@@ -897,9 +891,7 @@ func TestProviderDeactivateHook(t *testing.T) {
 			},
 			want: want{
 				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "some-name",
-					},
+					Name: "some-name",
 				},
 			},
 		},
@@ -907,10 +899,8 @@ func TestProviderDeactivateHook(t *testing.T) {
 			reason: "Should not delete deployment controlled by a different package revision.",
 			args: args{
 				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "some-name",
-						UID:  "inactive-uid",
-					},
+					Name: "some-name",
+					UID:  "inactive-uid",
 				},
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
@@ -932,10 +922,8 @@ func TestProviderDeactivateHook(t *testing.T) {
 			},
 			want: want{
 				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "some-name",
-						UID:  "inactive-uid",
-					},
+					Name: "some-name",
+					UID:  "inactive-uid",
 				},
 			},
 		},
@@ -960,15 +948,13 @@ func TestProviderDeactivateHook(t *testing.T) {
 func TestOwnedMRDs(t *testing.T) {
 	errBoom := errors.New("boom")
 
-	owner := &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{UID: "owner-uid"}}
+	owner := &v1.ProviderRevision{UID: "owner-uid"}
 	owner.SetCapabilities([]string{pkgmetav1.ProviderCapabilitySafeStart})
 
 	mrd := func(name string, controller types.UID) extv1alpha1.ManagedResourceDefinition {
 		return extv1alpha1.ManagedResourceDefinition{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            name,
-				OwnerReferences: []metav1.OwnerReference{{UID: controller, Controller: new(true)}},
-			},
+			Name:            name,
+			OwnerReferences: []metav1.OwnerReference{{UID: controller, Controller: new(true)}},
 		}
 	}
 

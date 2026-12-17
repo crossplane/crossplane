@@ -56,7 +56,7 @@ func TestCompositionFunctionByOCIRef(t *testing.T) {
 
 	const functionName = "crossplane-e2e-function-revision-id"
 
-	parentFunction := &pkgv1.Function{ObjectMeta: metav1.ObjectMeta{Name: functionName}}
+	parentFunction := &pkgv1.Function{Name: functionName}
 	revisions := &pkgv1.FunctionRevisionList{}
 	revisionSelector := resources.WithLabelSelector(pkgv1.LabelFunction + "=" + functionName)
 

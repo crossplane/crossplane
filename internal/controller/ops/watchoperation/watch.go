@@ -21,7 +21,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -58,7 +57,7 @@ func NewWatchedResourceHandler(wo *v1alpha1.WatchOperation) handler.EventHandler
 
 		// Resource matches filters, enqueue the watched resource for reconciliation
 		return []reconcile.Request{
-			{NamespacedName: types.NamespacedName{Name: u.GetName(), Namespace: u.GetNamespace()}},
+			{Name: u.GetName(), Namespace: u.GetNamespace()},
 		}
 	})
 }

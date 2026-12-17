@@ -26,7 +26,6 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -45,9 +44,7 @@ type MRAPModifier func(mrap *v1alpha1.ManagedResourceActivationPolicy)
 
 func NewMRAP(m ...MRAPModifier) *v1alpha1.ManagedResourceActivationPolicy {
 	mrap := &v1alpha1.ManagedResourceActivationPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "test-mrap",
-		},
+		Name: "test-mrap",
 		Spec: v1alpha1.ManagedResourceActivationPolicySpec{
 			Activations: []v1alpha1.ActivationPolicy{
 				"*.aws.crossplane.io",
@@ -88,9 +85,7 @@ type MRDModifier func(mrd *v1alpha1.ManagedResourceDefinition)
 
 func NewMRD(name string, m ...MRDModifier) *v1alpha1.ManagedResourceDefinition {
 	mrd := &v1alpha1.ManagedResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name,
-		},
+		Name: name,
 		Spec: v1alpha1.ManagedResourceDefinitionSpec{
 			State: v1alpha1.ManagedResourceDefinitionInactive,
 		},
@@ -525,7 +520,7 @@ func TestReconcile(t *testing.T) {
 			}
 
 			got, err := r.Reconcile(context.Background(), reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: "test-mrap"},
+				Name: "test-mrap",
 			})
 
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {

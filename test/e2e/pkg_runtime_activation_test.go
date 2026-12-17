@@ -190,7 +190,7 @@ func TestProviderRuntimeActivation(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "provider.yaml"),
 				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{
-					ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"},
+					Name: "nopresources.nop.crossplane.io",
 				}),
 			)).
 			Feature(),
