@@ -530,6 +530,53 @@ func TestReconcile(t *testing.T) {
 				r: reconcile.Result{},
 			},
 		},
+		"UsedResourceIsClusterScoped": {
+			reason: "We should not label a cluster scoped resource used by a namespaced Usage.",
+			args: args{
+				mgr: &fake.Manager{},
+				u:   func() protection.Usage { return &protection.InternalUsage{} },
+				opts: []ReconcilerOption{
+					WithClientApplicator(xpresource.ClientApplicator{
+						Client: &test.MockClient{
+							MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+								if o, ok := obj.(*v1beta1.Usage); ok {
+									o.SetNamespace("tenant")
+									o.Spec.Of.Kind = "ClusterProviderConfig"
+									o.Spec.Of.ResourceRef = &v1beta1.NamespacedResourceRef{Name: "cool"}
+									o.Spec.Reason = &reason
+									return nil
+								}
+								if o, ok := obj.(*composed.Unstructured); ok {
+									// The API server ignores the namespace we
+									// asked for, because the resource is
+									// cluster scoped.
+									o.SetNamespace("")
+									return nil
+								}
+								return errors.New("unexpected object type")
+							}),
+							MockUpdate: test.NewMockUpdateFn(nil, func(obj client.Object) error {
+								if _, ok := obj.(*composed.Unstructured); ok {
+									t.Errorf("expected no update of the cluster scoped used resource")
+								}
+								return nil
+							}),
+						},
+					}),
+					WithSelectorResolver(fakeSelectorResolver{
+						resourceSelectorFn: func(_ context.Context, _ protection.Usage) error {
+							return nil
+						},
+					}),
+					WithFinalizer(xpresource.FinalizerFns{AddFinalizerFn: func(_ context.Context, _ xpresource.Object) error {
+						return nil
+					}}),
+				},
+			},
+			want: want{
+				err: errors.Errorf(errFmtUsedClusterScoped, "ClusterProviderConfig", "cool"),
+			},
+		},
 		"SuccessNoUsingResource": {
 			reason: "We should return no error once we have successfully reconciled the usage resource.",
 			args: args{
@@ -837,6 +884,54 @@ func TestReconcile(t *testing.T) {
 									return kerrors.NewNotFound(schema.GroupResource{}, "")
 								}
 								return errors.New("unexpected object type")
+							}),
+						},
+					}),
+					WithSelectorResolver(fakeSelectorResolver{
+						resourceSelectorFn: func(_ context.Context, _ protection.Usage) error {
+							return nil
+						},
+					}),
+					WithFinalizer(xpresource.FinalizerFns{RemoveFinalizerFn: func(_ context.Context, _ xpresource.Object) error {
+						return nil
+					}}),
+				},
+			},
+			want: want{
+				r: reconcile.Result{},
+			},
+		},
+		"SuccessfulDeleteUsedClusterScopedLabelKept": {
+			reason: "We should not remove the in-use label of a cluster scoped resource when deleting a namespaced Usage.",
+			args: args{
+				mgr: &fake.Manager{},
+				u:   func() protection.Usage { return &protection.InternalUsage{} },
+				f: FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
+					return nil, nil
+				}),
+				opts: []ReconcilerOption{
+					WithClientApplicator(xpresource.ClientApplicator{
+						Client: &test.MockClient{
+							MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+								if o, ok := obj.(*v1beta1.Usage); ok {
+									o.SetNamespace("tenant")
+									o.SetDeletionTimestamp(&now)
+									o.Spec.Of.Kind = "ClusterProviderConfig"
+									o.Spec.Of.ResourceRef = &v1beta1.NamespacedResourceRef{Name: "cool"}
+									return nil
+								}
+								if o, ok := obj.(*composed.Unstructured); ok {
+									o.SetNamespace("")
+									o.SetLabels(map[string]string{inUseLabelKey: "true"})
+									return nil
+								}
+								return errors.New("unexpected object type")
+							}),
+							MockUpdate: test.NewMockUpdateFn(nil, func(obj client.Object) error {
+								if _, ok := obj.(*composed.Unstructured); ok {
+									t.Errorf("expected no update of the cluster scoped used resource")
+								}
+								return nil
 							}),
 						},
 					}),

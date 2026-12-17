@@ -76,6 +76,7 @@ const (
 	errRemoveFinalizer      = "cannot remove finalizer"
 	errUpdateStatus         = "cannot update status of usage"
 	errParseAPIVersion      = "cannot parse APIVersion"
+	errFmtUsedClusterScoped = "a namespaced Usage cannot protect the cluster scoped %s %q; use a ClusterUsage instead"
 )
 
 // Event reasons.
@@ -91,6 +92,7 @@ const (
 	reasonAddFinalizer     event.Reason = "AddFinalizer"
 	reasonRemoveFinalizer  event.Reason = "RemoveFinalizer"
 	reasonReplayDeletion   event.Reason = "ReplayDeletion"
+	reasonUsedOutOfScope   event.Reason = "UsedResourceOutOfScope"
 
 	reasonUsageConfigured event.Reason = "UsageConfigured"
 	reasonWaitUsing       event.Reason = "WaitingUsingDeleted"
@@ -365,7 +367,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			r.record.Event(uu, event.Warning(reasonGetUsed, err))
 
 			return reconcile.Result{}, err
-		} else if err == nil {
+		} else if err == nil && !outOfScope(uu, used) {
 			// Remove the in-use label from the used resource if no other usages exists.
 			usages, err := r.resource.FindUsageOf(ctx, used)
 			if err != nil {
@@ -474,6 +476,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 
+	if outOfScope(uu, used) {
+		err := errors.Errorf(errFmtUsedClusterScoped, used.GetKind(), used.GetName())
+		log.Debug("Cannot protect a cluster scoped resource with a namespaced Usage", "error", err)
+		r.record.Event(uu, event.Warning(reasonUsedOutOfScope, err))
+
+		return reconcile.Result{}, err
+	}
+
 	if used.GetLabels()[inUseLabelKey] != "true" {
 		// Note(turkenh): the composite controller's patching applicator won't remove this label on later reconciles.
 		meta.AddLabels(used, map[string]string{inUseLabelKey: "true"})
@@ -544,6 +554,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	return reconcile.Result{RequeueAfter: r.pollInterval}, nil
+}
+
+// outOfScope returns true if u is namespaced but the resource it says is in use
+// turned out to be cluster scoped. The API server ignores the namespace we ask
+// for when a resource is cluster scoped, so the only place its scope shows up
+// is the object the API server gives back.
+//
+// A namespaced Usage cannot protect a cluster scoped resource: the webhook
+// looks usages of the resource being deleted up by an index key built from its
+// namespace, which is empty for a cluster scoped resource, while a namespaced
+// Usage is indexed under its own namespace. Labelling the resource anyway
+// leaves it intercepted by the webhook while its deletion is still allowed,
+// and unlabelling it lets any Usage author strip a label a ClusterUsage put
+// there.
+func outOfScope(u, used metav1.Object) bool {
+	return u.GetNamespace() != "" && used.GetNamespace() == ""
 }
 
 func detailsAnnotation(u protection.Usage) string {
