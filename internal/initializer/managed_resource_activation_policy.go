@@ -20,7 +20,6 @@ import (
 	"context"
 
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -37,9 +36,7 @@ func DefaultManagedResourceActivationPolicy(activations ...v1alpha1.ActivationPo
 	}
 	return func(ctx context.Context, kube client.Client) error {
 		rc := &v1alpha1.ManagedResourceActivationPolicy{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "default",
-			},
+			Name: "default",
 			Spec: v1alpha1.ManagedResourceActivationPolicySpec{
 				Activations: activations,
 			},

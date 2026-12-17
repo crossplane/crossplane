@@ -19,7 +19,6 @@ package revision
 import (
 	"context"
 
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -64,7 +63,7 @@ func EnqueueCompositionRevisionsForFunctionRevision(kube client.Reader, log logg
 					"composition-revision", rev.GetName(),
 					"function-revision", fr.GetName(),
 					"function", name)
-				matches = append(matches, reconcile.Request{NamespacedName: types.NamespacedName{Name: rev.GetName()}})
+				matches = append(matches, reconcile.Request{Name: rev.GetName()})
 
 				// Functions are unique within the pipeline.
 				break

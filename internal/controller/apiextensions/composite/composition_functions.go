@@ -495,14 +495,12 @@ func (c *FunctionComposer) Compose(ctx context.Context, xr *composite.Unstructur
 			}
 
 			conditions = append(conditions, TargetedCondition{
-				Condition: xpv2.Condition{
-					Type:               xpv2.ConditionType(c.GetType()),
-					Status:             status,
-					LastTransitionTime: metav1.Now(),
-					Reason:             xpv2.ConditionReason(c.GetReason()),
-					Message:            c.GetMessage(),
-				},
-				Target: convertTarget(c.GetTarget()),
+				Type:               xpv2.ConditionType(c.GetType()),
+				Status:             status,
+				LastTransitionTime: metav1.Now(),
+				Reason:             xpv2.ConditionReason(c.GetReason()),
+				Message:            c.GetMessage(),
+				Target:             convertTarget(c.GetTarget()),
 			})
 		}
 

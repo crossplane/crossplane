@@ -25,7 +25,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/testing/protocmp"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -114,9 +113,7 @@ func TestRunFunction(t *testing.T) {
 					MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 						obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 							{
-								ObjectMeta: metav1.ObjectMeta{
-									Name: "cool-fn-revision-a",
-								},
+								Name: "cool-fn-revision-a",
 								Spec: pkgv1.FunctionRevisionSpec{
 									PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 										DesiredState: pkgv1.PackageRevisionActive,
@@ -158,9 +155,7 @@ func TestRunFunction(t *testing.T) {
 						}
 						l.Items = []pkgv1.FunctionRevision{
 							{
-								ObjectMeta: metav1.ObjectMeta{
-									Name: "cool-fn-revision-a",
-								},
+								Name: "cool-fn-revision-a",
 								Spec: pkgv1.FunctionRevisionSpec{
 									PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 										DesiredState: pkgv1.PackageRevisionActive,
@@ -205,9 +200,7 @@ func TestRunFunction(t *testing.T) {
 						}
 						l.Items = []pkgv1.FunctionRevision{
 							{
-								ObjectMeta: metav1.ObjectMeta{
-									Name: "cool-fn-revision-a",
-								},
+								Name: "cool-fn-revision-a",
 								Spec: pkgv1.FunctionRevisionSpec{
 									PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 										DesiredState: pkgv1.PackageRevisionActive,
@@ -372,7 +365,7 @@ func TestGarbageCollectConnectionsNow(t *testing.T) {
 			obj.(*pkgv1.FunctionList).Items = []pkgv1.Function{
 				{
 					// This Function exists!
-					ObjectMeta: metav1.ObjectMeta{Name: "cool-fn"},
+					Name: "cool-fn",
 				},
 			}
 
@@ -417,9 +410,7 @@ func NewListFn(target string) test.MockListFn {
 
 		l.Items = []pkgv1.FunctionRevision{
 			{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "cool-fn-revision-a",
-				},
+				Name: "cool-fn-revision-a",
 				Spec: pkgv1.FunctionRevisionSpec{
 					PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 						DesiredState: pkgv1.PackageRevisionActive,

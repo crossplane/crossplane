@@ -162,48 +162,40 @@ func TestFetchRevision(t *testing.T) {
 	ctrl := true
 
 	comp := &v1.Composition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "cool-composition",
-			UID:  uid,
-		},
+		Name: "cool-composition",
+		UID:  uid,
 	}
 
 	// We don't own this revision.
 	rev3 := &v1.CompositionRevision{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: comp.GetName() + "-jfdm2",
-		},
+		Name: comp.GetName() + "-jfdm2",
 	}
 
 	// The latest revision.
 	rev2 := &v1.CompositionRevision{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: comp.GetName() + "-dl2nd",
-			Labels: map[string]string{
-				v1.LabelCompositionHash: comp.Hash(),
-			},
-			OwnerReferences: []metav1.OwnerReference{{
-				UID:                comp.GetUID(),
-				Controller:         &ctrl,
-				BlockOwnerDeletion: &ctrl,
-			}},
+		Name: comp.GetName() + "-dl2nd",
+		Labels: map[string]string{
+			v1.LabelCompositionHash: comp.Hash(),
 		},
+		OwnerReferences: []metav1.OwnerReference{{
+			UID:                comp.GetUID(),
+			Controller:         &ctrl,
+			BlockOwnerDeletion: &ctrl,
+		}},
 		Spec: v1.CompositionRevisionSpec{Revision: 2},
 	}
 
 	// An older revision
 	rev1 := &v1.CompositionRevision{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: comp.GetName() + "-mdk12",
-			Labels: map[string]string{
-				v1.LabelCompositionHash: "I'm different!",
-			},
-			OwnerReferences: []metav1.OwnerReference{{
-				UID:                comp.GetUID(),
-				Controller:         &ctrl,
-				BlockOwnerDeletion: &ctrl,
-			}},
+		Name: comp.GetName() + "-mdk12",
+		Labels: map[string]string{
+			v1.LabelCompositionHash: "I'm different!",
 		},
+		OwnerReferences: []metav1.OwnerReference{{
+			UID:                comp.GetUID(),
+			Controller:         &ctrl,
+			BlockOwnerDeletion: &ctrl,
+		}},
 		Spec: v1.CompositionRevisionSpec{Revision: 1},
 	}
 
@@ -231,7 +223,7 @@ func TestFetchRevision(t *testing.T) {
 			args: args{
 				cr: &fake.Composite{
 					CompositionRevisionReferencer: fake.CompositionRevisionReferencer{Ref: &corev1.LocalObjectReference{}},
-					CompositionUpdater:            fake.CompositionUpdater{Policy: &manual},
+					Policy:                        &manual,
 				},
 			},
 			want: want{
@@ -250,7 +242,7 @@ func TestFetchRevision(t *testing.T) {
 			args: args{
 				cr: &fake.Composite{
 					CompositionRevisionReferencer: fake.CompositionRevisionReferencer{Ref: &corev1.LocalObjectReference{}},
-					CompositionUpdater:            fake.CompositionUpdater{Policy: &manual},
+					Policy:                        &manual,
 				},
 			},
 			want: want{
@@ -371,7 +363,7 @@ func TestFetchRevision(t *testing.T) {
 								Name: rev2.GetName(),
 							},
 						},
-						CompositionUpdater: fake.CompositionUpdater{Policy: &manual},
+						Policy: &manual,
 					}
 					if diff := cmp.Diff(want, obj); diff != "" {
 						t.Errorf("Apply(): -want, +got: %s", diff)
@@ -386,7 +378,7 @@ func TestFetchRevision(t *testing.T) {
 					},
 					// We want to set a reference when none exists, even with a
 					// manual update policy.
-					CompositionUpdater: fake.CompositionUpdater{Policy: &manual},
+					Policy: &manual,
 				},
 			},
 			want: want{
@@ -504,7 +496,7 @@ func TestConfigure(t *testing.T) {
 		Namespace: "bar",
 	}}
 	cp := &fake.Composite{
-		ObjectMeta:               metav1.ObjectMeta{UID: types.UID(cs.Ref.Name)},
+		UID:                      types.UID(cs.Ref.Name),
 		ConnectionSecretWriterTo: cs,
 	}
 
@@ -549,7 +541,7 @@ func TestConfigure(t *testing.T) {
 			args: args{
 				kube: &test.MockClient{MockUpdate: test.NewMockUpdateFn(nil)},
 				cp: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{UID: types.UID(cs.Ref.Name)},
+					UID: types.UID(cs.Ref.Name),
 				},
 				rev: &v1.CompositionRevision{
 					Spec: v1.CompositionRevisionSpec{WriteConnectionSecretsToNamespace: &cs.Ref.Namespace},
@@ -562,14 +554,14 @@ func TestConfigure(t *testing.T) {
 			args: args{
 				kube: &test.MockClient{MockUpdate: test.NewMockUpdateFn(nil)},
 				cp: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{UID: types.UID(cs.Ref.Name)},
+					UID: types.UID(cs.Ref.Name),
 				},
 				rev: &v1.CompositionRevision{
 					Spec: v1.CompositionRevisionSpec{},
 				},
 			},
 			want: want{cp: &fake.Composite{
-				ObjectMeta: metav1.ObjectMeta{UID: types.UID(cs.Ref.Name)},
+				UID: types.UID(cs.Ref.Name),
 			}},
 		},
 		"UpdateFailed": {
@@ -577,7 +569,7 @@ func TestConfigure(t *testing.T) {
 			args: args{
 				kube: &test.MockClient{MockUpdate: test.NewMockUpdateFn(errBoom)},
 				cp: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{UID: types.UID(cs.Ref.Name)},
+					UID: types.UID(cs.Ref.Name),
 				},
 				rev: &v1.CompositionRevision{
 					Spec: v1.CompositionRevisionSpec{
@@ -613,10 +605,8 @@ func TestSelectorResolver(t *testing.T) {
 	a, k := schema.EmptyObjectKind.GroupVersionKind().ToAPIVersionAndKind()
 	tref := v1.TypeReference{APIVersion: a, Kind: k}
 	comp := &v1.Composition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "foo",
-			Namespace: "bar",
-		},
+		Name:      "foo",
+		Namespace: "bar",
 		Spec: v1.CompositionSpec{
 			CompositeTypeRef: tref,
 		},
@@ -734,9 +724,7 @@ func TestAPIDefaultCompositionSelector(t *testing.T) {
 	a, k := schema.EmptyObjectKind.GroupVersionKind().ToAPIVersionAndKind()
 	tref := v1.TypeReference{APIVersion: a, Kind: k}
 	comp := &v1.Composition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "foo",
-		},
+		Name: "foo",
 		Spec: v1.CompositionSpec{
 			CompositeTypeRef: tref,
 		},
@@ -857,9 +845,7 @@ func TestAPIDefaultCompositionRevisionSelector(t *testing.T) {
 	a, k := schema.EmptyObjectKind.GroupVersionKind().ToAPIVersionAndKind()
 	tref := v1.TypeReference{APIVersion: a, Kind: k}
 	comp := &v1.Composition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "foo",
-		},
+		Name: "foo",
 		Spec: v1.CompositionSpec{
 			CompositeTypeRef: tref,
 		},
@@ -979,9 +965,7 @@ func TestAPIEnforcedCompositionSelector(t *testing.T) {
 	a, k := schema.EmptyObjectKind.GroupVersionKind().ToAPIVersionAndKind()
 	tref := v1.TypeReference{APIVersion: a, Kind: k}
 	comp := &v1.Composition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "foo",
-		},
+		Name: "foo",
 		Spec: v1.CompositionSpec{
 			CompositeTypeRef: tref,
 		},
@@ -1130,10 +1114,10 @@ func TestAPINamingConfigurator(t *testing.T) {
 		"LabelAlreadyExists": {
 			reason: "No operation should be done if the name prefix is already given",
 			args: args{
-				cp: &fake.Composite{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{xcrd.LabelKeyNamePrefixForComposed: "given"}}},
+				cp: &fake.Composite{Labels: map[string]string{xcrd.LabelKeyNamePrefixForComposed: "given"}},
 			},
 			want: want{
-				cp: &fake.Composite{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{xcrd.LabelKeyNamePrefixForComposed: "given"}}},
+				cp: &fake.Composite{Labels: map[string]string{xcrd.LabelKeyNamePrefixForComposed: "given"}},
 			},
 		},
 		"AssignedName": {
@@ -1142,10 +1126,10 @@ func TestAPINamingConfigurator(t *testing.T) {
 				kube: &test.MockClient{
 					MockUpdate: test.NewMockUpdateFn(nil),
 				},
-				cp: &fake.Composite{ObjectMeta: metav1.ObjectMeta{Name: "cp"}},
+				cp: &fake.Composite{Name: "cp"},
 			},
 			want: want{
-				cp: &fake.Composite{ObjectMeta: metav1.ObjectMeta{Name: "cp", Labels: map[string]string{xcrd.LabelKeyNamePrefixForComposed: "cp"}}},
+				cp: &fake.Composite{Name: "cp", Labels: map[string]string{xcrd.LabelKeyNamePrefixForComposed: "cp"}},
 			},
 		},
 	}

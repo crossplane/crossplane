@@ -1426,16 +1426,14 @@ func setRuntimeActivationRevision(obj *v1.ProviderRevision, capabilities ...stri
 // revision with the given UID.
 func mrdControlledBy(uid types.UID, state extv1alpha1.ManagedResourceDefinitionState) extv1alpha1.ManagedResourceDefinition {
 	return extv1alpha1.ManagedResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "buckets.example.org",
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: v1.SchemeGroupVersion.String(),
-				Kind:       v1.ProviderRevisionKind,
-				Name:       "test-provider-1234",
-				UID:        uid,
-				Controller: new(true),
-			}},
-		},
+		Name: "buckets.example.org",
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: v1.SchemeGroupVersion.String(),
+			Kind:       v1.ProviderRevisionKind,
+			Name:       "test-provider-1234",
+			UID:        uid,
+			Controller: new(true),
+		}},
 		Spec: extv1alpha1.ManagedResourceDefinitionSpec{State: state},
 	}
 }

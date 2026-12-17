@@ -60,7 +60,7 @@ func TestProviderPreHook(t *testing.T) {
 	// A test provider revision, along with the manifests it builds for the three objects it shares
 	// with its package's other revisions.
 	sharedRev := &v1.ProviderRevision{
-		ObjectMeta: metav1.ObjectMeta{Name: incoming.Name, UID: incoming.UID},
+		Name: incoming.Name, UID: incoming.UID,
 		Spec: v1.ProviderRevisionSpec{
 			PackageRevisionSpec: v1.PackageRevisionSpec{DesiredState: v1.PackageRevisionActive},
 			PackageRevisionRuntimeSpec: v1.PackageRevisionRuntimeSpec{
@@ -75,13 +75,13 @@ func TestProviderPreHook(t *testing.T) {
 
 	sharedManifests := &MockManifestBuilder{
 		ServiceFn: func(_ ...ServiceOverride) *corev1.Service {
-			return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "shared-service", OwnerReferences: []metav1.OwnerReference{incoming}}}
+			return &corev1.Service{Name: "shared-service", OwnerReferences: []metav1.OwnerReference{incoming}}
 		},
 		TLSClientSecretFn: func() *corev1.Secret {
-			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "client-tls", OwnerReferences: []metav1.OwnerReference{incoming}}}
+			return &corev1.Secret{Name: "client-tls", OwnerReferences: []metav1.OwnerReference{incoming}}
 		},
 		TLSServerSecretFn: func() *corev1.Secret {
-			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "server-tls", OwnerReferences: []metav1.OwnerReference{incoming}}}
+			return &corev1.Secret{Name: "server-tls", OwnerReferences: []metav1.OwnerReference{incoming}}
 		},
 	}
 
@@ -719,9 +719,7 @@ func TestProviderPostHook(t *testing.T) {
 				manifests: &MockManifestBuilder{
 					ServiceAccountFn: func(_ ...ServiceAccountOverride) *corev1.ServiceAccount {
 						return &corev1.ServiceAccount{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "xp-managed-sa",
-							},
+							Name: "xp-managed-sa",
 						}
 					},
 					DeploymentFn: func(_ string, _ ...DeploymentOverride) *appsv1.Deployment {
@@ -855,30 +853,22 @@ func TestProviderDeactivateHook(t *testing.T) {
 			reason: "Should not return error if successfully deleted service account and deployment.",
 			args: args{
 				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "some-name",
-					},
+					Name: "some-name",
 				},
 				manifests: &MockManifestBuilder{
 					ServiceAccountFn: func(_ ...ServiceAccountOverride) *corev1.ServiceAccount {
 						return &corev1.ServiceAccount{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "some-sa",
-							},
+							Name: "some-sa",
 						}
 					},
 					DeploymentFn: func(_ string, _ ...DeploymentOverride) *appsv1.Deployment {
 						return &appsv1.Deployment{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "some-deployment",
-							},
+							Name: "some-deployment",
 						}
 					},
 					ServiceFn: func(overrides ...ServiceOverride) *corev1.Service {
 						s := &corev1.Service{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "some-service",
-							},
+							Name: "some-service",
 						}
 						for _, o := range overrides {
 							o(s)
@@ -887,16 +877,12 @@ func TestProviderDeactivateHook(t *testing.T) {
 					},
 					TLSClientSecretFn: func() *corev1.Secret {
 						return &corev1.Secret{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "client-tls",
-							},
+							Name: "client-tls",
 						}
 					},
 					TLSServerSecretFn: func() *corev1.Secret {
 						return &corev1.Secret{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "server-tls",
-							},
+							Name: "server-tls",
 						}
 					},
 				},
@@ -932,9 +918,7 @@ func TestProviderDeactivateHook(t *testing.T) {
 			},
 			want: want{
 				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "some-name",
-					},
+					Name: "some-name",
 				},
 			},
 		},
@@ -942,30 +926,28 @@ func TestProviderDeactivateHook(t *testing.T) {
 			reason: "Should not delete deployment controlled by a different package revision.",
 			args: args{
 				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "some-name",
-						UID:  "inactive-uid",
-					},
+					Name: "some-name",
+					UID:  "inactive-uid",
 				},
 				manifests: &MockManifestBuilder{
 					ServiceAccountFn: func(_ ...ServiceAccountOverride) *corev1.ServiceAccount {
-						return &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "some-sa"}}
+						return &corev1.ServiceAccount{Name: "some-sa"}
 					},
 					DeploymentFn: func(_ string, _ ...DeploymentOverride) *appsv1.Deployment {
-						return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "some-deployment"}}
+						return &appsv1.Deployment{Name: "some-deployment"}
 					},
 					ServiceFn: func(overrides ...ServiceOverride) *corev1.Service {
-						s := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "some-service"}}
+						s := &corev1.Service{Name: "some-service"}
 						for _, o := range overrides {
 							o(s)
 						}
 						return s
 					},
 					TLSClientSecretFn: func() *corev1.Secret {
-						return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "client-tls"}}
+						return &corev1.Secret{Name: "client-tls"}
 					},
 					TLSServerSecretFn: func() *corev1.Secret {
-						return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "server-tls"}}
+						return &corev1.Secret{Name: "server-tls"}
 					},
 				},
 				client: &test.MockClient{
@@ -988,10 +970,8 @@ func TestProviderDeactivateHook(t *testing.T) {
 			},
 			want: want{
 				rev: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "some-name",
-						UID:  "inactive-uid",
-					},
+					Name: "some-name",
+					UID:  "inactive-uid",
 				},
 			},
 		},

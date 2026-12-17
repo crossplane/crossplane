@@ -54,7 +54,7 @@ func TestReconcileReplacesStaleRules(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pr := &pkgv1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "unowned", UID: "unowned"}}
+	pr := &pkgv1.ProviderRevision{Name: "unowned", UID: "unowned"}
 	pr.Status.ObjectRefs = []xpv2.TypedReference{{
 		APIVersion: extv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition",
 		Name: "widgets.example.org",
@@ -65,7 +65,7 @@ func TestReconcileReplacesStaleRules(t *testing.T) {
 	empty := pr.DeepCopy()
 	empty.Status.ObjectRefs = nil
 	xrd := &xrdv1.CompositeResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org", UID: "xrd-uid"},
+		Name: "widgets.example.org", UID: "xrd-uid",
 		Spec: xrdv1.CompositeResourceDefinitionSpec{
 			Group: "example.org", Names: extv1.CustomResourceDefinitionNames{Plural: "widgets", Kind: "Widget"},
 		},
@@ -99,10 +99,8 @@ func TestReconcileReplacesStaleRules(t *testing.T) {
 				// Seed roles with rules left by an earlier reconcile, including
 				// aggregated and provider system roles.
 				objects = append(objects, &rbacv1.ClusterRole{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: prefix + suffix, OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{"rbac.crossplane.io/aggregate-to-edit": "true"},
-					},
+					Name: prefix + suffix, OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{"rbac.crossplane.io/aggregate-to-edit": "true"},
 					Rules: []rbacv1.PolicyRule{{
 						APIGroups: []string{"example.org"},
 						Resources: []string{"widgets", "widgets/status"},
@@ -148,10 +146,10 @@ func TestProviderGrantsFollowOwnedCRDs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pr := &pkgv1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "provider", UID: "revision-uid"}}
+	pr := &pkgv1.ProviderRevision{Name: "provider", UID: "revision-uid"}
 	pr.Status.ObjectRefs = []xpv2.TypedReference{{APIVersion: extv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition", Name: "gadgets.example.org"}}
-	mrd := &v1alpha1.ManagedResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org", UID: "mrd-uid", OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(pr, pkgv1.ProviderRevisionGroupVersionKind))}}}
-	unowned := &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "gadgets.example.org"}}
+	mrd := &v1alpha1.ManagedResourceDefinition{Name: "widgets.example.org", UID: "mrd-uid", OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(pr, pkgv1.ProviderRevisionGroupVersionKind))}}
+	unowned := &extv1.CustomResourceDefinition{Name: "gadgets.example.org"}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithIndex(grant.CRDMetadata(), grant.IndexOwnerUID, grant.OwnerUIDs).WithObjects(pr, mrd, unowned).Build()
 	r := roles.NewReconciler(&resourcefake.Manager{}, roles.WithClientApplicator(resource.ClientApplicator{Client: c, Applicator: resource.NewAPIUpdatingApplicator(c)}))
 	check := func(want []string) {
@@ -176,7 +174,7 @@ func TestProviderGrantsFollowOwnedCRDs(t *testing.T) {
 		}
 	}
 	check(nil)
-	crd := &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: mrd.Name, OwnerReferences: []metav1.OwnerReference{meta.AsOwner(meta.TypedReferenceTo(pr, pkgv1.ProviderRevisionGroupVersionKind))}}}
+	crd := &extv1.CustomResourceDefinition{Name: mrd.Name, OwnerReferences: []metav1.OwnerReference{meta.AsOwner(meta.TypedReferenceTo(pr, pkgv1.ProviderRevisionGroupVersionKind))}}
 	if err := c.Create(ctx, crd); err != nil {
 		t.Fatal(err)
 	}
@@ -214,11 +212,11 @@ func TestXRDGrantsRequireOwnedCompositeAndClaimCRDs(t *testing.T) {
 		}
 	}
 	xrd := &xrdv1.CompositeResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: "xwidgets.example.org", UID: "xrd-uid"},
-		Spec:       xrdv1.CompositeResourceDefinitionSpec{Group: "example.org", Names: extv1.CustomResourceDefinitionNames{Plural: "xwidgets"}, ClaimNames: &extv1.CustomResourceDefinitionNames{Plural: "widgets"}},
+		Name: "xwidgets.example.org", UID: "xrd-uid",
+		Spec: xrdv1.CompositeResourceDefinitionSpec{Group: "example.org", Names: extv1.CustomResourceDefinitionNames{Plural: "xwidgets"}, ClaimNames: &extv1.CustomResourceDefinitionNames{Plural: "widgets"}},
 	}
-	xr := &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: xrd.Name}}
-	claim := &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"}}
+	xr := &extv1.CustomResourceDefinition{Name: xrd.Name}
+	claim := &extv1.CustomResourceDefinition{Name: "widgets.example.org"}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithIndex(grant.CRDMetadata(), grant.IndexOwnerUID, grant.OwnerUIDs).WithObjects(xrd, xr, claim).Build()
 	r := definition.NewReconciler(&resourcefake.Manager{}, definition.WithClientApplicator(resource.ClientApplicator{Client: c, Applicator: resource.NewAPIUpdatingApplicator(c)}))
 	check := func(wantXR, wantClaim bool) {
@@ -280,7 +278,7 @@ func TestProviderFamilyUsesOwnedCRDs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	own := &pkgv1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "own", UID: "own-uid", Labels: map[string]string{pkgv1.LabelProviderFamily: "family"}}}
+	own := &pkgv1.ProviderRevision{Name: "own", UID: "own-uid", Labels: map[string]string{pkgv1.LabelProviderFamily: "family"}}
 	own.Spec.Package = "registry.example.org/org/provider:v1"
 	sibling := own.DeepCopy()
 	sibling.Name = "sibling"
@@ -291,12 +289,12 @@ func TestProviderFamilyUsesOwnedCRDs(t *testing.T) {
 	foreign.Name = "foreign"
 	foreign.UID = "foreign-uid"
 	foreign.Spec.Package = "registry.example.org/other/provider:v1"
-	shared := &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org", OwnerReferences: []metav1.OwnerReference{
+	shared := &extv1.CustomResourceDefinition{Name: "widgets.example.org", OwnerReferences: []metav1.OwnerReference{
 		meta.AsOwner(meta.TypedReferenceTo(own, pkgv1.ProviderRevisionGroupVersionKind)),
 		meta.AsController(meta.TypedReferenceTo(sibling, pkgv1.ProviderRevisionGroupVersionKind)),
-	}}}
-	familyCRD := &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "providerconfigs.example.org", OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(sibling, pkgv1.ProviderRevisionGroupVersionKind))}}}
-	foreignCRD := &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "foreign.example.org", OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(foreign, pkgv1.ProviderRevisionGroupVersionKind))}}}
+	}}
+	familyCRD := &extv1.CustomResourceDefinition{Name: "providerconfigs.example.org", OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(sibling, pkgv1.ProviderRevisionGroupVersionKind))}}
+	foreignCRD := &extv1.CustomResourceDefinition{Name: "foreign.example.org", OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(foreign, pkgv1.ProviderRevisionGroupVersionKind))}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithIndex(grant.CRDMetadata(), grant.IndexOwnerUID, grant.OwnerUIDs).WithObjects(own, sibling, foreign, shared, familyCRD, foreignCRD).Build()
 	r := roles.NewReconciler(&resourcefake.Manager{}, roles.WithOrgDiffer(roles.OrgDiffer{}), roles.WithClientApplicator(resource.ClientApplicator{Client: c, Applicator: resource.NewAPIUpdatingApplicator(c)}))
 	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(own)}); err != nil {

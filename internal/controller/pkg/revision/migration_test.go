@@ -44,9 +44,9 @@ import (
 func TestEstablishConvertedCRDOwnership(t *testing.T) {
 	provider := metav1.OwnerReference{APIVersion: "pkg.crossplane.io/v1", Kind: "Provider", Name: "provider", UID: "provider-uid", Controller: new(true)}
 	revision := &v1.ProviderRevision{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-		ObjectMeta: metav1.ObjectMeta{Name: "revision-new", UID: "revision-new-uid", Labels: map[string]string{v1.LabelParentPackage: provider.Name}, OwnerReferences: []metav1.OwnerReference{provider}},
-		Status:     v1.ProviderRevisionStatus{PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{TLSServerSecretName: new("tls")}},
+		APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision",
+		Name: "revision-new", UID: "revision-new-uid", Labels: map[string]string{v1.LabelParentPackage: provider.Name}, OwnerReferences: []metav1.OwnerReference{provider},
+		Status: v1.ProviderRevisionStatus{PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{TLSServerSecretName: new("tls")}},
 	}
 	oldRevision := meta.AsController(meta.TypedReferenceTo(revision, v1.ProviderRevisionGroupVersionKind))
 	oldRevision.Name = "revision-old"
@@ -89,14 +89,14 @@ func TestEstablishConvertedCRDOwnership(t *testing.T) {
 				}
 			}
 			content := &extv1.CustomResourceDefinition{
-				TypeMeta:   metav1.TypeMeta{APIVersion: extv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition"},
-				ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"},
-				Spec:       extv1.CustomResourceDefinitionSpec{Group: "example.org", Scope: extv1.ClusterScoped, Names: extv1.CustomResourceDefinitionNames{Kind: "Widget", Plural: "widgets"}},
+				APIVersion: extv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition",
+				Name: "widgets.example.org",
+				Spec: extv1.CustomResourceDefinitionSpec{Group: "example.org", Scope: extv1.ClusterScoped, Names: extv1.CustomResourceDefinitionNames{Kind: "Widget", Plural: "widgets"}},
 			}
 			existing := content.DeepCopy()
 			existing.UID = "crd-uid"
 			existing.OwnerReferences = tc.owners
-			objects := []client.Object{&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tls", Namespace: "crossplane-system"}, Data: map[string][]byte{"tls.crt": []byte("test-ca")}}}
+			objects := []client.Object{&corev1.Secret{Name: "tls", Namespace: "crossplane-system", Data: map[string][]byte{"tls.crt": []byte("test-ca")}}}
 			if !tc.absentCRD {
 				objects = append(objects, existing)
 			}
@@ -201,21 +201,21 @@ func TestEstablishSkipsUnlinkableCRD(t *testing.T) {
 	}
 	provider := metav1.OwnerReference{APIVersion: "pkg.crossplane.io/v1", Kind: "Provider", Name: "provider", UID: "provider-uid", Controller: new(true)}
 	pr := &v1.ProviderRevision{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-		ObjectMeta: metav1.ObjectMeta{Name: "revision", UID: "revision-uid", Labels: map[string]string{v1.LabelParentPackage: provider.Name}, OwnerReferences: []metav1.OwnerReference{provider}},
-		Status:     v1.ProviderRevisionStatus{PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{TLSServerSecretName: new("tls")}},
+		APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision",
+		Name: "revision", UID: "revision-uid", Labels: map[string]string{v1.LabelParentPackage: provider.Name}, OwnerReferences: []metav1.OwnerReference{provider},
+		Status: v1.ProviderRevisionStatus{PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{TLSServerSecretName: new("tls")}},
 	}
 	crd := func(plural string) *extv1.CustomResourceDefinition {
 		return &extv1.CustomResourceDefinition{
-			TypeMeta:   metav1.TypeMeta{APIVersion: extv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition"},
-			ObjectMeta: metav1.ObjectMeta{Name: plural + ".example.org"},
-			Spec:       extv1.CustomResourceDefinitionSpec{Group: "example.org", Scope: extv1.ClusterScoped, Names: extv1.CustomResourceDefinitionNames{Kind: plural, Plural: plural}},
+			APIVersion: extv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition",
+			Name: plural + ".example.org",
+			Spec: extv1.CustomResourceDefinitionSpec{Group: "example.org", Scope: extv1.ClusterScoped, Names: extv1.CustomResourceDefinitionNames{Kind: plural, Plural: plural}},
 		}
 	}
 	foreign := crd("gadgets")
 	foreign.UID = "foreign-crd-uid"
 	foreign.OwnerReferences = []metav1.OwnerReference{{APIVersion: "pkg.crossplane.io/v1", Kind: "Provider", Name: "other", UID: "other-uid"}}
-	tls := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tls", Namespace: "crossplane-system"}, Data: map[string][]byte{"tls.crt": []byte("test-ca")}}
+	tls := &corev1.Secret{Name: "tls", Namespace: "crossplane-system", Data: map[string][]byte{"tls.crt": []byte("test-ca")}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tls, foreign.DeepCopy()).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if len((&client.CreateOptions{}).ApplyOptions(opts).DryRun) == 0 {

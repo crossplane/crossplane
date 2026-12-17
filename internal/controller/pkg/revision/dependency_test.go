@@ -22,7 +22,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -166,9 +165,7 @@ func TestResolve(t *testing.T) {
 				},
 				meta: &pkgmetav1.Configuration{},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.1",
 						DesiredState: v1.PackageRevisionActive,
@@ -208,9 +205,7 @@ func TestResolve(t *testing.T) {
 				},
 				meta: &pkgmetav1.Configuration{},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.2",
 						DesiredState: v1.PackageRevisionActive,
@@ -248,9 +243,7 @@ func TestResolve(t *testing.T) {
 					},
 				},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.1",
 						DesiredState: v1.PackageRevisionActive,
@@ -317,9 +310,7 @@ func TestResolve(t *testing.T) {
 					},
 				},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.1",
 						DesiredState: v1.PackageRevisionActive,
@@ -398,9 +389,7 @@ func TestResolve(t *testing.T) {
 					},
 				},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.1",
 						DesiredState: v1.PackageRevisionActive,
@@ -492,9 +481,7 @@ func TestResolve(t *testing.T) {
 					},
 				},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.1",
 						DesiredState: v1.PackageRevisionActive,
@@ -537,9 +524,7 @@ func TestResolve(t *testing.T) {
 				},
 				meta: &pkgmetav1.Configuration{},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.1",
 						DesiredState: v1.PackageRevisionActive,
