@@ -208,7 +208,7 @@
               # Code generation
               pkgs.buf
               pkgs.helm-docs
-              pkgs.goverter
+              pkgs.unstable.goverter
               pkgs.protoc-gen-go
               pkgs.protoc-gen-go-grpc
               pkgs.kubernetes-controller-tools
