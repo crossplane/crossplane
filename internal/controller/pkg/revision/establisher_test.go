@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 
@@ -43,6 +44,550 @@ import (
 )
 
 var _ Establisher = &APIEstablisher{}
+
+func TestAPIEstablisherPrepareApply(t *testing.T) {
+	parent := &v1.ProviderRevision{
+		TypeMeta: metav1.TypeMeta{APIVersion: v1.SchemeGroupVersion.String(), Kind: v1.ProviderRevisionKind},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "revision-name",
+			UID:  "revision-uid",
+			Labels: map[string]string{
+				v1.LabelParentPackage: "provider-name",
+			},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: v1.SchemeGroupVersion.String(),
+				Kind:       v1.ProviderKind,
+				Name:       "provider-name",
+				UID:        "provider-uid",
+			}},
+		},
+	}
+	pkgRef, _ := GetPackageOwnerReference(parent)
+	pkgRef.Controller = new(false)
+	controllerRef := meta.AsController(meta.TypedReferenceTo(parent, parent.GetObjectKind().GroupVersionKind()))
+
+	t.Run("SkipServerDefaultedControlledObject", func(t *testing.T) {
+		desired := &extv1.CustomResourceDefinition{
+			TypeMeta:   metav1.TypeMeta{APIVersion: extv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition"},
+			ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"},
+			Spec:       extv1.CustomResourceDefinitionSpec{Group: "example.org"},
+		}
+		current := desired.DeepCopy()
+		current.TypeMeta = metav1.TypeMeta{}
+		current.SetOwnerReferences([]metav1.OwnerReference{pkgRef, controllerRef})
+		current.Spec.Conversion = &extv1.CustomResourceConversion{Strategy: extv1.NoneConverter}
+
+		e := newAPIEstablisher(nil)
+		apply, _, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.SetAnnotations(map[string]string{
+			annotationKeyEstablisherHash: apply.GetAnnotations()[annotationKeyEstablisherHash],
+		})
+
+		_, needed, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if needed {
+			t.Error("prepareApply(...) reported a change caused only by a server-defaulted field")
+		}
+	})
+
+	t.Run("CreateWithControllerAndPackageOwners", func(t *testing.T) {
+		desired := &corev1.ConfigMap{
+			TypeMeta:   metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{Name: "test"},
+		}
+		apply, needed, err := newAPIEstablisher(nil).prepareApply(context.Background(), nil, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !needed {
+			t.Error("prepareApply(...) did not report a missing controlled object")
+		}
+		if diff := cmp.Diff([]metav1.OwnerReference{controllerRef, pkgRef}, apply.GetOwnerReferences()); diff != "" {
+			t.Errorf("prepareApply(...): -want owners, +got owners:\n%s", diff)
+		}
+	})
+
+	t.Run("DetectControlledIntentChange", func(t *testing.T) {
+		current := &corev1.ConfigMap{
+			TypeMeta:   metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{Name: "test", OwnerReferences: []metav1.OwnerReference{pkgRef, controllerRef}},
+			Data:       map[string]string{"key": "old"},
+		}
+		desired := current.DeepCopy()
+		desired.SetOwnerReferences(nil)
+		desired.Data["key"] = "new"
+
+		_, needed, err := newAPIEstablisher(nil).prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !needed {
+			t.Error("prepareApply(...) did not report changed package intent")
+		}
+	})
+
+	t.Run("IgnoreFinalizerOrder", func(t *testing.T) {
+		desired := &corev1.ConfigMap{
+			TypeMeta:   metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{Name: "test", Finalizers: []string{"a.example.org", "b.example.org"}},
+		}
+		current := desired.DeepCopy()
+		current.SetOwnerReferences([]metav1.OwnerReference{pkgRef, controllerRef})
+
+		e := newAPIEstablisher(nil)
+		apply, _, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.SetAnnotations(map[string]string{
+			annotationKeyEstablisherHash: apply.GetAnnotations()[annotationKeyEstablisherHash],
+		})
+		current.SetFinalizers([]string{"b.example.org", "a.example.org"})
+
+		_, needed, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if needed {
+			t.Error("prepareApply(...) reported a change caused only by finalizer order")
+		}
+	})
+
+	t.Run("AllowExtraFinalizers", func(t *testing.T) {
+		desired := &corev1.ConfigMap{
+			TypeMeta:   metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{Name: "test", Finalizers: []string{"a.example.org"}},
+		}
+		current := desired.DeepCopy()
+		current.SetOwnerReferences([]metav1.OwnerReference{pkgRef, controllerRef})
+
+		e := newAPIEstablisher(nil)
+		apply, _, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.SetAnnotations(map[string]string{
+			annotationKeyEstablisherHash: apply.GetAnnotations()[annotationKeyEstablisherHash],
+		})
+
+		current.SetFinalizers([]string{"other.example.org", "a.example.org"})
+		_, needed, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if needed {
+			t.Error("prepareApply(...) reported a change caused only by an extra finalizer")
+		}
+
+		current.SetFinalizers([]string{"other.example.org"})
+		_, needed, err = e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !needed {
+			t.Error("prepareApply(...) did not report a missing desired finalizer")
+		}
+	})
+
+	t.Run("ResourceVersionPrecondition", func(t *testing.T) {
+		desired := &corev1.ConfigMap{
+			TypeMeta:   metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{Name: "test"},
+			Data:       map[string]string{"a": "b"},
+		}
+		current := desired.DeepCopy()
+		current.SetResourceVersion("42")
+		current.SetOwnerReferences([]metav1.OwnerReference{pkgRef, controllerRef})
+
+		e := newAPIEstablisher(nil)
+
+		apply, _, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := apply.GetResourceVersion(); got != "42" {
+			t.Errorf("controlled apply resourceVersion: want %q, got %q", "42", got)
+		}
+		hash := apply.GetAnnotations()[annotationKeyEstablisherHash]
+
+		// resourceVersion changes must not alter the intent hash or force an apply.
+		current.SetAnnotations(map[string]string{annotationKeyEstablisherHash: hash})
+		current.SetResourceVersion("43")
+		apply, needed, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if needed {
+			t.Error("prepareApply(...) reported a change caused only by resourceVersion")
+		}
+		if got := apply.GetAnnotations()[annotationKeyEstablisherHash]; got != hash {
+			t.Errorf("intent hash changed with resourceVersion: want %q, got %q", hash, got)
+		}
+		if got := apply.GetResourceVersion(); got != "43" {
+			t.Errorf("controlled apply resourceVersion: want %q, got %q", "43", got)
+		}
+
+		apply, _, err = e.prepareApply(context.Background(), nil, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := apply.GetResourceVersion(); got != "" {
+			t.Errorf("create apply resourceVersion: want empty, got %q", got)
+		}
+
+		apply, _, err = e.prepareApply(context.Background(), current, desired, parent, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := apply.GetResourceVersion(); got != "" {
+			t.Errorf("non-controlled apply resourceVersion: want empty, got %q", got)
+		}
+	})
+
+	t.Run("PreserveExistingOwnersWithoutControl", func(t *testing.T) {
+		userRef := metav1.OwnerReference{APIVersion: "example.org/v1", Kind: "Owner", Name: "user", UID: "user-uid"}
+		current := &corev1.ConfigMap{
+			TypeMeta:   metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{Name: "test", OwnerReferences: []metav1.OwnerReference{userRef}},
+			Data:       map[string]string{"user": "data"},
+		}
+		desired := &corev1.ConfigMap{
+			TypeMeta:   current.TypeMeta,
+			ObjectMeta: metav1.ObjectMeta{Name: "test"},
+			Data:       map[string]string{"package": "data"},
+		}
+
+		apply, needed, err := newAPIEstablisher(nil).prepareApply(context.Background(), current, desired, parent, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !needed {
+			t.Error("prepareApply(...) did not report missing owner references")
+		}
+		if _, found, _ := unstructured.NestedFieldNoCopy(apply.Object, "data"); found {
+			t.Error("non-controlling apply included package data")
+		}
+		want := []metav1.OwnerReference{userRef, pkgRef, meta.AsOwner(meta.TypedReferenceTo(parent, parent.GetObjectKind().GroupVersionKind()))}
+		if diff := cmp.Diff(want, apply.GetOwnerReferences()); diff != "" {
+			t.Errorf("prepareApply(...): -want owners, +got owners:\n%s", diff)
+		}
+	})
+
+	t.Run("MRDState", func(t *testing.T) {
+		active := v1alpha1.ManagedResourceDefinitionActive
+		inactive := v1alpha1.ManagedResourceDefinitionInactive
+
+		cases := map[string]struct {
+			desired v1alpha1.ManagedResourceDefinitionState
+			current v1alpha1.ManagedResourceDefinitionState
+			want    v1alpha1.ManagedResourceDefinitionState
+		}{
+			"UnsetOmitsInactive":     {current: inactive},
+			"UnsetKeepsActive":       {current: active, want: active},
+			"InactiveOmitsInactive":  {desired: inactive, current: inactive},
+			"InactiveKeepsActive":    {desired: inactive, current: active, want: active},
+			"ActivePromotesInactive": {desired: active, current: inactive, want: active},
+			"ActiveKeepsActive":      {desired: active, current: active, want: active},
+		}
+
+		for name, tc := range cases {
+			t.Run(name, func(t *testing.T) {
+				current := &v1alpha1.ManagedResourceDefinition{
+					TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.SchemeGroupVersion.String(), Kind: v1alpha1.ManagedResourceDefinitionKind},
+					ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org", OwnerReferences: []metav1.OwnerReference{pkgRef, controllerRef}},
+					Spec:       v1alpha1.ManagedResourceDefinitionSpec{State: tc.current},
+				}
+				desired := current.DeepCopy()
+				desired.SetOwnerReferences(nil)
+				desired.Spec.Names.ShortNames = []string{"w"}
+				desired.Spec.State = tc.desired
+
+				apply, needed, err := newAPIEstablisher(nil).prepareApply(context.Background(), current, desired, parent, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !needed {
+					t.Fatal("prepareApply(...) did not report changed package intent")
+				}
+
+				got, _, _ := unstructured.NestedString(apply.Object, "spec", "state")
+				if diff := cmp.Diff(string(tc.want), got); diff != "" {
+					t.Errorf("prepareApply(...): -want spec.state, +got spec.state:\n%s", diff)
+				}
+			})
+		}
+	})
+
+	t.Run("MRDStateIsNotAskedForUnlessActive", func(t *testing.T) {
+		desired := &v1alpha1.ManagedResourceDefinition{
+			TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.SchemeGroupVersion.String(), Kind: v1alpha1.ManagedResourceDefinitionKind},
+			ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"},
+			Spec:       v1alpha1.ManagedResourceDefinitionSpec{State: v1alpha1.ManagedResourceDefinitionInactive},
+		}
+
+		apply, _, err := newAPIEstablisher(nil).prepareApply(context.Background(), nil, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, found, _ := unstructured.NestedFieldNoCopy(apply.Object, "spec", "state"); found {
+			t.Error("creating an MRD applied an Inactive spec.state")
+		}
+	})
+
+	t.Run("MRDIntentHashIsStable", func(t *testing.T) {
+		for _, state := range []v1alpha1.ManagedResourceDefinitionState{"", v1alpha1.ManagedResourceDefinitionInactive, v1alpha1.ManagedResourceDefinitionActive} {
+			desired := &v1alpha1.ManagedResourceDefinition{
+				TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.SchemeGroupVersion.String(), Kind: v1alpha1.ManagedResourceDefinitionKind},
+				ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"},
+				Spec:       v1alpha1.ManagedResourceDefinitionSpec{State: state},
+			}
+
+			created, _, err := newAPIEstablisher(nil).prepareApply(context.Background(), nil, desired, parent, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, current := range []v1alpha1.ManagedResourceDefinitionState{v1alpha1.ManagedResourceDefinitionInactive, v1alpha1.ManagedResourceDefinitionActive} {
+				if state.IsActive() && current != state {
+					continue
+				}
+
+				stored := desired.DeepCopy()
+				stored.SetOwnerReferences([]metav1.OwnerReference{pkgRef, controllerRef})
+				stored.SetAnnotations(map[string]string{annotationKeyEstablisherHash: created.GetAnnotations()[annotationKeyEstablisherHash]})
+				stored.Spec.State = current
+
+				_, needed, err := newAPIEstablisher(nil).prepareApply(context.Background(), stored, desired, parent, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if needed {
+					t.Errorf("package state %q, current state %q: prepareApply(...) reported a change for an unchanged package", state, current)
+				}
+			}
+		}
+	})
+
+	t.Run("RejectForeignController", func(t *testing.T) {
+		current := &corev1.ConfigMap{
+			TypeMeta: metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "test",
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "example.org/v1",
+					Kind:       "Foreign",
+					Name:       "foreign",
+					UID:        "foreign-uid",
+					Controller: new(true),
+				}},
+			},
+		}
+		desired := current.DeepCopy()
+		desired.SetOwnerReferences(nil)
+
+		if _, _, err := newAPIEstablisher(nil).prepareApply(context.Background(), current, desired, parent, true); err == nil {
+			t.Error("prepareApply(...) accepted an object controlled by a foreign owner")
+		}
+	})
+
+	t.Run("TakeControlFromReplacedRevision", func(t *testing.T) {
+		oldRevisionRef := metav1.OwnerReference{
+			APIVersion: v1.SchemeGroupVersion.String(),
+			Kind:       v1.ProviderRevisionKind,
+			Name:       "old-revision-name",
+			UID:        "old-revision-uid",
+			Controller: new(true),
+		}
+		current := &corev1.ConfigMap{
+			TypeMeta:   metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{Name: "test", OwnerReferences: []metav1.OwnerReference{pkgRef, oldRevisionRef}},
+		}
+		desired := current.DeepCopy()
+		desired.SetOwnerReferences(nil)
+
+		// The inactive old revision still holds control of this object.
+		oldRevision := &v1.ProviderRevision{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "old-revision-name",
+				UID:  "old-revision-uid",
+				Labels: map[string]string{
+					v1.LabelParentPackage: "provider-name",
+				},
+			},
+		}
+		oldRevision.SetDesiredState(v1.PackageRevisionInactive)
+
+		e := newAPIEstablisher(&test.MockClient{
+			MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+				oldRevision.DeepCopyInto(obj.(*v1.ProviderRevision))
+				return nil
+			},
+		})
+
+		apply, needed, err := e.prepareApply(context.Background(), current, desired, parent, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !needed {
+			t.Error("prepareApply(...) did not report a change from taking control")
+		}
+
+		demoted := oldRevisionRef
+		demoted.Controller = new(false)
+		want := []metav1.OwnerReference{pkgRef, demoted, controllerRef}
+		if diff := cmp.Diff(want, apply.GetOwnerReferences()); diff != "" {
+			t.Errorf("prepareApply(...): -want owners, +got owners:\n%s", diff)
+		}
+	})
+}
+
+func TestAPIEstablisherPatchOptions(t *testing.T) {
+	called := false
+	e := newAPIEstablisher(&test.MockClient{
+		MockPatch: func(_ context.Context, _ client.Object, p client.Patch, opts ...client.PatchOption) error {
+			called = true
+			if got := p.Type(); got != types.ApplyPatchType {
+				t.Errorf("Patch type: want %s, got %s", types.ApplyPatchType, got)
+			}
+			po := (&client.PatchOptions{}).ApplyOptions(opts)
+			if po.FieldManager != FieldOwnerAPIEstablisher {
+				t.Errorf("Field manager: want %q, got %q", FieldOwnerAPIEstablisher, po.FieldManager)
+			}
+			if po.Force == nil || !*po.Force {
+				t.Error("Force ownership was not enabled")
+			}
+			if diff := cmp.Diff([]string{metav1.DryRunAll}, po.DryRun); diff != "" {
+				t.Errorf("Dry-run options: -want, +got:\n%s", diff)
+			}
+			return nil
+		},
+	})
+
+	if err := e.patch(context.Background(), &unstructured.Unstructured{}, FieldOwnerAPIEstablisher, client.DryRunAll); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Error("Patch(...) was not called")
+	}
+}
+
+func TestAPIEstablisherEstablishSkipsDefaultedControlledObject(t *testing.T) {
+	parent := &v1.ConfigurationRevision{
+		TypeMeta: metav1.TypeMeta{APIVersion: v1.SchemeGroupVersion.String(), Kind: v1.ConfigurationRevisionKind},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "revision-name",
+			UID:  "revision-uid",
+			Labels: map[string]string{
+				v1.LabelParentPackage: "configuration-name",
+			},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: v1.SchemeGroupVersion.String(),
+				Kind:       v1.ConfigurationKind,
+				Name:       "configuration-name",
+				UID:        "configuration-uid",
+			}},
+		},
+	}
+	desired := &extv1.CustomResourceDefinition{
+		TypeMeta:   metav1.TypeMeta{APIVersion: extv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition"},
+		ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"},
+		Spec:       extv1.CustomResourceDefinitionSpec{Group: "example.org"},
+	}
+	current := desired.DeepCopy()
+	pkgRef, _ := GetPackageOwnerReference(parent)
+	pkgRef.Controller = new(false)
+	current.SetOwnerReferences([]metav1.OwnerReference{
+		pkgRef,
+		meta.AsController(meta.TypedReferenceTo(parent, parent.GetObjectKind().GroupVersionKind())),
+	})
+	current.Spec.Conversion = &extv1.CustomResourceConversion{Strategy: extv1.NoneConverter}
+	apply, _, err := newAPIEstablisher(nil).prepareApply(context.Background(), current, desired, parent, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.SetAnnotations(map[string]string{
+		annotationKeyEstablisherHash: apply.GetAnnotations()[annotationKeyEstablisherHash],
+	})
+
+	e := newAPIEstablisher(&test.MockClient{
+		MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+			current.DeepCopyInto(obj.(*extv1.CustomResourceDefinition))
+			return nil
+		},
+		MockPatch: func(_ context.Context, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
+			t.Error("Patch(...) called for unchanged server-defaulted object")
+			return nil
+		},
+	})
+	if _, err := e.Establish(context.Background(), []runtime.Object{desired}, parent, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAPIEstablisherEstablishUpdatesOnlyChangedObjects(t *testing.T) {
+	parent := &v1.ProviderRevision{
+		TypeMeta: metav1.TypeMeta{APIVersion: v1.SchemeGroupVersion.String(), Kind: v1.ProviderRevisionKind},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "revision-name",
+			UID:  "revision-uid",
+		},
+	}
+
+	cases := map[string]struct {
+		reason       string
+		currentOwner bool
+		wantPatches  int
+	}{
+		"SkipUnchanged": {
+			reason:       "Dry-run validation and real establishment should both skip an unchanged object.",
+			currentOwner: true,
+			wantPatches:  0,
+		},
+		"UpdateChanged": {
+			reason:      "Dry-run validation must not hide an owner reference change from real establishment.",
+			wantPatches: 2,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			desired := &corev1.ConfigMap{
+				TypeMeta:   metav1.TypeMeta{APIVersion: corev1.SchemeGroupVersion.String(), Kind: "ConfigMap"},
+				ObjectMeta: metav1.ObjectMeta{Name: "test"},
+			}
+			current := desired.DeepCopy()
+			current.SetResourceVersion("42")
+			if tc.currentOwner {
+				current.SetOwnerReferences([]metav1.OwnerReference{
+					meta.AsOwner(meta.TypedReferenceTo(parent, parent.GetObjectKind().GroupVersionKind())),
+				})
+			}
+
+			patches := 0
+			e := newAPIEstablisher(&test.MockClient{
+				MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
+					current.DeepCopyInto(obj.(*corev1.ConfigMap))
+					return nil
+				},
+				MockPatch: func(_ context.Context, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
+					patches++
+					return nil
+				},
+			})
+			if _, err := e.Establish(context.Background(), []runtime.Object{desired}, parent, false); err != nil {
+				t.Fatalf("\n%s\ne.Establish(...): unexpected error: %v", tc.reason, err)
+			}
+			if diff := cmp.Diff(tc.wantPatches, patches); diff != "" {
+				t.Errorf("\n%s\ne.Establish(...): -want patches, +got patches:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
 
 func TestAPIEstablisherEstablish(t *testing.T) {
 	errBoom := errors.New("boom")
@@ -81,7 +626,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 						}
 						return nil
 					},
-					MockUpdate: test.NewMockUpdateFn(nil),
+					MockPatch: test.NewMockPatchFn(nil),
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
@@ -129,7 +674,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 						}
 						return kerrors.NewNotFound(schema.GroupResource{}, "")
 					},
-					MockCreate: test.NewMockCreateFn(nil),
+					MockPatch: test.NewMockPatchFn(nil),
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
@@ -177,7 +722,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 						}
 						return kerrors.NewNotFound(schema.GroupResource{}, "")
 					},
-					MockCreate: test.NewMockCreateFn(nil),
+					MockPatch: test.NewMockPatchFn(nil),
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
@@ -248,8 +793,8 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 			reason: "Establishment should be successful if we can establish ownership for a parent of existing objects.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
-					MockGet:    test.NewMockGetFn(nil),
-					MockUpdate: test.NewMockUpdateFn(nil),
+					MockGet:   test.NewMockGetFn(nil),
+					MockPatch: test.NewMockPatchFn(nil),
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
@@ -269,8 +814,8 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 			reason: "Establishment should be successful if we skip creating a resource we do not want to control.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
-					MockGet:    test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{}, "")),
-					MockCreate: test.NewMockCreateFn(errBoom),
+					MockGet:   test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{}, "")),
+					MockPatch: test.NewMockPatchFn(errBoom),
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
@@ -290,8 +835,8 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 			reason: "Establishment should fail if TLS server secret is not present when trying to establish control.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
-					MockGet:    test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{}, "")),
-					MockCreate: test.NewMockCreateFn(nil),
+					MockGet:   test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{}, "")),
+					MockPatch: test.NewMockPatchFn(nil),
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
@@ -331,7 +876,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 						}
 						return kerrors.NewNotFound(schema.GroupResource{}, "")
 					},
-					MockCreate: test.NewMockCreateFn(nil),
+					MockPatch: test.NewMockPatchFn(nil),
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
@@ -453,8 +998,8 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				err: nil,
 			},
 		},
-		"FailedCreate": {
-			reason: "Cannot establish control of object if we cannot create it.",
+		"FailedCreateApply": {
+			reason: "Cannot establish control of object if we cannot apply it during creation.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
 					MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
@@ -468,7 +1013,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 						}
 						return kerrors.NewNotFound(schema.GroupResource{}, "")
 					},
-					MockCreate: test.NewMockCreateFn(errBoom),
+					MockPatch: test.NewMockPatchFn(errBoom),
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
@@ -493,8 +1038,8 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				err: errBoom,
 			},
 		},
-		"FailedUpdate": {
-			reason: "Cannot establish control of object if we cannot update it.",
+		"FailedUpdateApply": {
+			reason: "Cannot establish control of an existing object if we cannot apply it.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
 					MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
@@ -508,7 +1053,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 						}
 						return nil
 					},
-					MockUpdate: test.NewMockUpdateFn(errBoom),
+					MockPatch: test.NewMockPatchFn(errBoom),
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
@@ -548,7 +1093,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 						}
 						return kerrors.NewNotFound(schema.GroupResource{}, "")
 					},
-					MockCreate: test.NewMockCreateFn(nil),
+					MockPatch: test.NewMockPatchFn(nil),
 				}),
 				objs: []runtime.Object{
 					&v1alpha1.ManagedResourceDefinition{
@@ -605,7 +1150,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 			},
 		},
 		"SuccessfulManagedResourceDefinitionAllStateCombinations": {
-			reason: "Establishment should handle all combinations of existing vs desired ManagedResourceDefinition states correctly.",
+			reason: "Establishment should keep an Active state, leave an Inactive one out, and take Active from a package that asks for it.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
 					MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
@@ -690,41 +1235,21 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 						}
 						return kerrors.NewNotFound(schema.GroupResource{}, obj.GetName())
 					},
-					MockUpdate: func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
-						// Verify the merge logic for all combinations
-						if mrd, ok := obj.(*v1alpha1.ManagedResourceDefinition); ok {
-							switch mrd.GetName() {
-							case "active-to-unset":
-								// Existing: Active, Desired: Unset (not active) -> Expected: Active (preserve existing)
-								if mrd.Spec.State != v1alpha1.ManagedResourceDefinitionActive {
-									return errors.Errorf("expected state to be Active for active-to-unset, got %s", mrd.Spec.State)
-								}
-							case "active-to-active":
-								// Existing: Active, Desired: Active -> Expected: Active (use desired)
-								if mrd.Spec.State != v1alpha1.ManagedResourceDefinitionActive {
-									return errors.Errorf("expected state to be Active for active-to-active, got %s", mrd.Spec.State)
-								}
-							case "active-to-inactive":
-								// Existing: Active, Desired: Inactive (not active) -> Expected: Active (preserve existing)
-								if mrd.Spec.State != v1alpha1.ManagedResourceDefinitionActive {
-									return errors.Errorf("expected state to be Active for active-to-inactive, got %s", mrd.Spec.State)
-								}
-							case "inactive-to-unset":
-								// Existing: Inactive, Desired: Unset (not active) -> Expected: Inactive (preserve existing)
-								if mrd.Spec.State != v1alpha1.ManagedResourceDefinitionInactive {
-									return errors.Errorf("expected state to be Inactive for inactive-to-unset, got %s", mrd.Spec.State)
-								}
-							case "inactive-to-active":
-								// Existing: Inactive, Desired: Active -> Expected: Active (use desired)
-								if mrd.Spec.State != v1alpha1.ManagedResourceDefinitionActive {
-									return errors.Errorf("expected state to be Active for inactive-to-active, got %s", mrd.Spec.State)
-								}
-							case "inactive-to-inactive":
-								// Existing: Inactive, Desired: Inactive (not active) -> Expected: Inactive (preserve existing)
-								if mrd.Spec.State != v1alpha1.ManagedResourceDefinitionInactive {
-									return errors.Errorf("expected state to be Inactive for inactive-to-inactive, got %s", mrd.Spec.State)
-								}
-							}
+					MockPatch: func(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+						u, ok := obj.(*unstructured.Unstructured)
+						if !ok {
+							return errors.Errorf("expected unstructured apply object, got %T", obj)
+						}
+						want := map[string]string{
+							"active-to-unset":      "Active",
+							"active-to-active":     "Active",
+							"active-to-inactive":   "Active",
+							"inactive-to-unset":    "",
+							"inactive-to-active":   "Active",
+							"inactive-to-inactive": "",
+						}
+						if got, _, _ := unstructured.NestedString(u.Object, "spec", "state"); got != want[u.GetName()] {
+							return errors.Errorf("expected spec.state %q for %s, got %q", want[u.GetName()], u.GetName(), got)
 						}
 						return nil
 					},
@@ -1147,7 +1672,6 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 
 	prAPIVersion := v1.ProviderRevisionGroupVersionKind.GroupVersion().String()
 
-	// The revision that wants to take control.
 	newParent := func() *v1.ProviderRevision {
 		pr := &v1.ProviderRevision{
 			ObjectMeta: metav1.ObjectMeta{
@@ -1161,7 +1685,6 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		return pr
 	}
 
-	// The controlling owner reference newParent() wants.
 	want := metav1.OwnerReference{
 		APIVersion:         prAPIVersion,
 		Kind:               v1.ProviderRevisionGroupVersionKind.Kind,
@@ -1171,7 +1694,6 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		BlockOwnerDeletion: new(true),
 	}
 
-	// A controlling owner reference held by the revision we're replacing.
 	outgoing := metav1.OwnerReference{
 		APIVersion:         prAPIVersion,
 		Kind:               v1.ProviderRevisionGroupVersionKind.Kind,
@@ -1181,8 +1703,7 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		BlockOwnerDeletion: new(true),
 	}
 
-	// The parent package's owner reference, which every established object
-	// carries alongside the revision's, and which we must never touch.
+	// The parent package's reference, which must never be touched.
 	pkgOwner := metav1.OwnerReference{
 		APIVersion:         v1.ProviderGroupVersionKind.GroupVersion().String(),
 		Kind:               v1.ProviderGroupVersionKind.Kind,
@@ -1192,8 +1713,7 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		BlockOwnerDeletion: new(true),
 	}
 
-	// The same reference, as an older version of Crossplane would have written
-	// it, through the API version it served our type at back then.
+	// outgoing as an older Crossplane wrote it, through the v1beta1 API version.
 	outgoingOldAPIVersion := func() metav1.OwnerReference {
 		r := outgoing
 		r.APIVersion = "pkg.crossplane.io/v1beta1"
@@ -1201,7 +1721,6 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		return r
 	}()
 
-	// The same reference, demoted to a plain owner.
 	released := func() metav1.OwnerReference {
 		r := outgoing
 		r.Controller = new(false)
@@ -1209,7 +1728,6 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		return r
 	}()
 
-	// The older-API-version reference, demoted to a plain owner.
 	releasedOldAPIVersion := func() metav1.OwnerReference {
 		r := outgoingOldAPIVersion
 		r.Controller = new(false)
@@ -1217,7 +1735,6 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		return r
 	}()
 
-	// Returns a revision with the supplied UID, package label, and desired state.
 	revision := func(uid types.UID, pkg string, state v1.PackageRevisionDesiredState) func(context.Context, client.ObjectKey, client.Object) error {
 		return func(_ context.Context, key client.ObjectKey, obj client.Object) error {
 			pr, ok := obj.(*v1.ProviderRevision)
