@@ -265,3 +265,22 @@ func TestDag(_ *testing.T) {
 	d := NewMapDag()
 	d.AddNode(&simpleNode{identifier: "hi"})
 }
+
+func TestAddEdgeMissingFromNode(t *testing.T) {
+	for name, d := range map[string]DAG{
+		"MapDag":          NewMapDag(),
+		"MapUpgradingDag": NewUpgradingMapDag(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := d.AddEdge("crossplane/missing", &simpleNode{identifier: "crossplane/present"})
+			if err == nil {
+				t.Fatal("AddEdge(...): expected an error for a missing from node, got nil")
+			}
+
+			want := "node crossplane/missing does not exist"
+			if diff := cmp.Diff(want, err.Error()); diff != "" {
+				t.Errorf("AddEdge(...): -want error, +got error:\n%s", diff)
+			}
+		})
+	}
+}
