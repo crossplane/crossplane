@@ -23,7 +23,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -135,11 +134,11 @@ func TestFindUsageOf(t *testing.T) {
 					MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 						switch l := obj.(type) {
 						case *v1beta1.UsageList:
-							l.Items = []v1beta1.Usage{{ObjectMeta: metav1.ObjectMeta{Name: "usage"}}}
+							l.Items = []v1beta1.Usage{{Name: "usage"}}
 						case *v1beta1.ClusterUsageList:
-							l.Items = []v1beta1.ClusterUsage{{ObjectMeta: metav1.ObjectMeta{Name: "cluster-usage"}}}
+							l.Items = []v1beta1.ClusterUsage{{Name: "cluster-usage"}}
 						case *legacy.UsageList: //nolint:staticcheck // Deprecated but still supported.
-							l.Items = []legacy.Usage{{ObjectMeta: metav1.ObjectMeta{Name: "legacy-usage"}}} //nolint:staticcheck // See above.
+							l.Items = []legacy.Usage{{Name: "legacy-usage"}} //nolint:staticcheck // See above.
 						default:
 							return errors.New("shouldn't happen")
 						}
@@ -156,13 +155,13 @@ func TestFindUsageOf(t *testing.T) {
 			want: want{
 				u: []protection.Usage{
 					&protection.InternalUsage{
-						Usage: v1beta1.Usage{ObjectMeta: metav1.ObjectMeta{Name: "usage"}},
+						Name: "usage",
 					},
 					&protection.InternalClusterUsage{
-						ClusterUsage: v1beta1.ClusterUsage{ObjectMeta: metav1.ObjectMeta{Name: "cluster-usage"}},
+						Name: "cluster-usage",
 					},
 					&protection.InternalLegacyUsage{
-						Usage: legacy.Usage{ObjectMeta: metav1.ObjectMeta{Name: "legacy-usage"}}, //nolint:staticcheck // Deprecated but still supported.
+						Name: "legacy-usage",
 					},
 				},
 			},

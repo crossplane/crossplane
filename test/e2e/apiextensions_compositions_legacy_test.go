@@ -59,7 +59,7 @@ func TestLegacyComposition(t *testing.T) {
 				funcs.ResourcesHaveFieldValueWithin(1*time.Minute, manifests, "claim.yaml", "status.coolerField", "I'M COOLER!"),
 			).
 			Assess("ConnectionSecretCreated",
-				funcs.ResourceHasFieldValueWithin(30*time.Second, &v1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "basic-secret"}}, "data[super]", "c2VjcmV0Cg=="),
+				funcs.ResourceHasFieldValueWithin(30*time.Second, &v1.Secret{Namespace: "default", Name: "basic-secret"}, "data[super]", "c2VjcmV0Cg=="),
 			).
 			WithTeardown("DeleteClaim", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "claim.yaml", metav1.DeletePropagationForeground),

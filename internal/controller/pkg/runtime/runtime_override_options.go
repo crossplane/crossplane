@@ -363,15 +363,13 @@ func ServiceWithClusterIP(clusterIP string) ServiceOverride {
 func mountTLSSecret(secret, volName, mountPath, envName string, d *appsv1.Deployment) {
 	v := corev1.Volume{
 		Name: volName,
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{
-				SecretName: secret,
-				Items: []corev1.KeyToPath{
-					// These are known and validated keys in TLS secrets.
-					{Key: corev1.TLSCertKey, Path: corev1.TLSCertKey},
-					{Key: corev1.TLSPrivateKeyKey, Path: corev1.TLSPrivateKeyKey},
-					{Key: initializer.SecretKeyCACert, Path: initializer.SecretKeyCACert},
-				},
+		Secret: &corev1.SecretVolumeSource{
+			SecretName: secret,
+			Items: []corev1.KeyToPath{
+				// These are known and validated keys in TLS secrets.
+				{Key: corev1.TLSCertKey, Path: corev1.TLSCertKey},
+				{Key: corev1.TLSPrivateKeyKey, Path: corev1.TLSPrivateKeyKey},
+				{Key: initializer.SecretKeyCACert, Path: initializer.SecretKeyCACert},
 			},
 		},
 	}

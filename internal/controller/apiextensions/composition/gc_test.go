@@ -43,10 +43,8 @@ func TestGarbageCollect(t *testing.T) {
 
 	newComp := func(limit *int64) *v1.Composition {
 		return &v1.Composition{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "cool-composition",
-				UID:  types.UID("no-you-uid"),
-			},
+			Name: "cool-composition",
+			UID:  types.UID("no-you-uid"),
 			Spec: v1.CompositionSpec{
 				CompositeTypeRef: v1.TypeReference{
 					APIVersion: "example.org/v1",
@@ -61,14 +59,12 @@ func TestGarbageCollect(t *testing.T) {
 	// above composition.
 	newRev := func(n int64, labels map[string]string) v1.CompositionRevision {
 		return v1.CompositionRevision{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:   fmt.Sprintf("cool-composition-%d", n),
-				Labels: labels,
-				OwnerReferences: []metav1.OwnerReference{{
-					UID:        "no-you-uid",
-					Controller: &ctrl,
-				}},
-			},
+			Name:   fmt.Sprintf("cool-composition-%d", n),
+			Labels: labels,
+			OwnerReferences: []metav1.OwnerReference{{
+				UID:        "no-you-uid",
+				Controller: &ctrl,
+			}},
 			Spec: v1.CompositionRevisionSpec{Revision: n},
 		}
 	}
@@ -185,8 +181,8 @@ func TestGarbageCollect(t *testing.T) {
 			args: args{
 				comp: newComp(nil),
 				revs: append(revs(2), v1.CompositionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: "someone-elses"},
-					Spec:       v1.CompositionRevisionSpec{Revision: 3},
+					Name: "someone-elses",
+					Spec: v1.CompositionRevisionSpec{Revision: 3},
 				}),
 			},
 			want: want{},

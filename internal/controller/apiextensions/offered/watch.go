@@ -23,7 +23,6 @@ import (
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -104,6 +103,6 @@ func addClaim(obj runtime.Object, queue adder) {
 
 	cp := &composite.Unstructured{Unstructured: *u, Schema: composite.SchemaLegacy}
 	if ref := cp.GetClaimReference(); ref != nil {
-		queue.Add(reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}})
+		queue.Add(reconcile.Request{Namespace: ref.Namespace, Name: ref.Name})
 	}
 }

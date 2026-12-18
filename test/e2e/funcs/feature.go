@@ -124,7 +124,7 @@ func DeploymentBecomesAvailableWithin(d time.Duration, namespace, name string) f
 	return func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
 		t.Helper()
 
-		dp := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+		dp := &appsv1.Deployment{Namespace: namespace, Name: name}
 		t.Logf("Waiting %s for deployment %s/%s to become Available...", d, dp.GetNamespace(), dp.GetName())
 
 		start := time.Now()
@@ -146,7 +146,7 @@ func DeploymentPodIsRunningMustNotChangeWithin(d time.Duration, namespace, name 
 	return func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
 		t.Helper()
 
-		dp := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+		dp := &appsv1.Deployment{Namespace: namespace, Name: name}
 		t.Logf("Ensuring deployment %s/%s has running pod that does not change within %s", dp.GetNamespace(), dp.GetName(), d.String())
 
 		start := time.Now()
@@ -202,7 +202,7 @@ func checkArgExistsWithin(d time.Duration, arg string, wantExist bool, namespace
 	return func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
 		t.Helper()
 
-		dp := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+		dp := &appsv1.Deployment{Namespace: namespace, Name: name}
 		t.Logf("Waiting %s for pod in deployment %s/%s to have arg %s exist=%t...", d, dp.GetNamespace(), dp.GetName(), arg, wantExist)
 
 		start := time.Now()

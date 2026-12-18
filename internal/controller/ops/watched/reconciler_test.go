@@ -100,10 +100,8 @@ func TestReconcile(t *testing.T) {
 					MockCreate: test.NewMockCreateFn(nil),
 				},
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-watch",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.WatchOperationSpec{
 						Watch: v1alpha1.WatchSpec{
 							APIVersion: "v1",
@@ -146,10 +144,8 @@ func TestReconcile(t *testing.T) {
 					MockGet: test.NewMockGetFn(errBoom),
 				},
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-watch",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.WatchOperationSpec{
 						Watch: v1alpha1.WatchSpec{
 							APIVersion: "v1",
@@ -189,10 +185,8 @@ func TestReconcile(t *testing.T) {
 					},
 				},
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-watch",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.WatchOperationSpec{
 						Watch: v1alpha1.WatchSpec{
 							APIVersion: "v1",
@@ -239,12 +233,10 @@ func TestReconcile(t *testing.T) {
 					},
 				},
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-						UID:  types.UID("test-uid"),
-						Annotations: map[string]string{
-							"crossplane.io/paused": "true",
-						},
+					Name: "test-watch",
+					UID:  types.UID("test-uid"),
+					Annotations: map[string]string{
+						"crossplane.io/paused": "true",
 					},
 					Spec: v1alpha1.WatchOperationSpec{
 						Watch: v1alpha1.WatchSpec{
@@ -291,10 +283,8 @@ func TestReconcile(t *testing.T) {
 					},
 				},
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-watch",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.WatchOperationSpec{
 						Watch: v1alpha1.WatchSpec{
 							APIVersion: "v1",
@@ -339,10 +329,8 @@ func TestReconcile(t *testing.T) {
 					MockList: test.NewMockListFn(errBoom),
 				},
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-watch",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.WatchOperationSpec{
 						Watch: v1alpha1.WatchSpec{
 							APIVersion: "v1",
@@ -408,10 +396,8 @@ func TestReconcile(t *testing.T) {
 					MockCreate: test.NewMockCreateFn(nil),
 				},
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-watch",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.WatchOperationSpec{
 						Watch: v1alpha1.WatchSpec{
 							APIVersion: "v1",
@@ -483,13 +469,11 @@ func TestReconcile(t *testing.T) {
 								Kind:    "Pod",
 							})
 							expectedName := OperationName(&v1alpha1.WatchOperation{
-								ObjectMeta: metav1.ObjectMeta{Name: "test-watch"},
+								Name: "test-watch",
 							}, watched)
 							ol.Items = []v1alpha1.Operation{
 								{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: expectedName,
-									},
+									Name: expectedName,
 								},
 							}
 							return nil
@@ -498,10 +482,8 @@ func TestReconcile(t *testing.T) {
 					},
 				},
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-watch",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.WatchOperationSpec{
 						Watch: v1alpha1.WatchSpec{
 							APIVersion: "v1",
@@ -559,9 +541,7 @@ func TestOperationName(t *testing.T) {
 			reason: "Should create deterministic name from WatchOperation name and watched resource UID/version",
 			args: args{
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-					},
+					Name: "test-watch",
 				},
 				watched: &unstructured.Unstructured{
 					Object: map[string]any{
@@ -584,9 +564,7 @@ func TestOperationName(t *testing.T) {
 			reason: "Should create different name for different resource version",
 			args: args{
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-					},
+					Name: "test-watch",
 				},
 				watched: &unstructured.Unstructured{
 					Object: map[string]any{
@@ -609,9 +587,7 @@ func TestOperationName(t *testing.T) {
 			reason: "Should create unique names for synthetic deleted resources with deletion timestamp",
 			args: args{
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-					},
+					Name: "test-watch",
 				},
 				watched: &unstructured.Unstructured{
 					Object: map[string]any{
@@ -661,10 +637,8 @@ func TestNewOperation(t *testing.T) {
 			reason: "Should inject watched resource into all pipeline steps",
 			args: args{
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-watch",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.WatchOperationSpec{
 						OperationTemplate: v1alpha1.OperationTemplate{
 							ObjectMeta: metav1.ObjectMeta{
@@ -700,28 +674,26 @@ func TestNewOperation(t *testing.T) {
 			},
 			want: want{
 				op: &v1alpha1.Operation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch-abcdef1",
-						Labels: map[string]string{
-							"template":                       "label",
-							v1alpha1.LabelWatchOperationName: "test-watch",
-						},
-						Annotations: map[string]string{
-							v1alpha1.AnnotationWatchedResourceAPIVersion:      "v1",
-							v1alpha1.AnnotationWatchedResourceKind:            "Pod",
-							v1alpha1.AnnotationWatchedResourceName:            "test-pod",
-							v1alpha1.AnnotationWatchedResourceNamespace:       "default",
-							v1alpha1.AnnotationWatchedResourceResourceVersion: "",
-						},
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								APIVersion:         "ops.crossplane.io/v1alpha1",
-								Kind:               "WatchOperation",
-								Name:               "test-watch",
-								UID:                types.UID("test-uid"),
-								Controller:         new(true),
-								BlockOwnerDeletion: new(true),
-							},
+					Name: "test-watch-abcdef1",
+					Labels: map[string]string{
+						"template":                       "label",
+						v1alpha1.LabelWatchOperationName: "test-watch",
+					},
+					Annotations: map[string]string{
+						v1alpha1.AnnotationWatchedResourceAPIVersion:      "v1",
+						v1alpha1.AnnotationWatchedResourceKind:            "Pod",
+						v1alpha1.AnnotationWatchedResourceName:            "test-pod",
+						v1alpha1.AnnotationWatchedResourceNamespace:       "default",
+						v1alpha1.AnnotationWatchedResourceResourceVersion: "",
+					},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion:         "ops.crossplane.io/v1alpha1",
+							Kind:               "WatchOperation",
+							Name:               "test-watch",
+							UID:                types.UID("test-uid"),
+							Controller:         new(true),
+							BlockOwnerDeletion: new(true),
 						},
 					},
 					Spec: v1alpha1.OperationSpec{
@@ -753,10 +725,8 @@ func TestNewOperation(t *testing.T) {
 			reason: "Should inject cluster-scoped watched resource without namespace",
 			args: args{
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-watch",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.WatchOperationSpec{
 						OperationTemplate: v1alpha1.OperationTemplate{
 							Spec: v1alpha1.OperationSpec{
@@ -786,26 +756,24 @@ func TestNewOperation(t *testing.T) {
 			},
 			want: want{
 				op: &v1alpha1.Operation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch-abcdef1",
-						Labels: map[string]string{
-							v1alpha1.LabelWatchOperationName: "test-watch",
-						},
-						Annotations: map[string]string{
-							v1alpha1.AnnotationWatchedResourceAPIVersion:      "v1",
-							v1alpha1.AnnotationWatchedResourceKind:            "Node",
-							v1alpha1.AnnotationWatchedResourceName:            "test-node",
-							v1alpha1.AnnotationWatchedResourceResourceVersion: "",
-						},
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								APIVersion:         "ops.crossplane.io/v1alpha1",
-								Kind:               "WatchOperation",
-								Name:               "test-watch",
-								UID:                types.UID("test-uid"),
-								Controller:         new(true),
-								BlockOwnerDeletion: new(true),
-							},
+					Name: "test-watch-abcdef1",
+					Labels: map[string]string{
+						v1alpha1.LabelWatchOperationName: "test-watch",
+					},
+					Annotations: map[string]string{
+						v1alpha1.AnnotationWatchedResourceAPIVersion:      "v1",
+						v1alpha1.AnnotationWatchedResourceKind:            "Node",
+						v1alpha1.AnnotationWatchedResourceName:            "test-node",
+						v1alpha1.AnnotationWatchedResourceResourceVersion: "",
+					},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion:         "ops.crossplane.io/v1alpha1",
+							Kind:               "WatchOperation",
+							Name:               "test-watch",
+							UID:                types.UID("test-uid"),
+							Controller:         new(true),
+							BlockOwnerDeletion: new(true),
 						},
 					},
 					Spec: v1alpha1.OperationSpec{
@@ -836,10 +804,8 @@ func TestNewOperation(t *testing.T) {
 			reason: "Should preserve existing requirements while adding watched resource",
 			args: args{
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-watch",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.WatchOperationSpec{
 						OperationTemplate: v1alpha1.OperationTemplate{
 							Spec: v1alpha1.OperationSpec{
@@ -880,27 +846,25 @@ func TestNewOperation(t *testing.T) {
 			},
 			want: want{
 				op: &v1alpha1.Operation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch-abcdef1",
-						Labels: map[string]string{
-							v1alpha1.LabelWatchOperationName: "test-watch",
-						},
-						Annotations: map[string]string{
-							v1alpha1.AnnotationWatchedResourceAPIVersion:      "v1",
-							v1alpha1.AnnotationWatchedResourceKind:            "Pod",
-							v1alpha1.AnnotationWatchedResourceName:            "test-pod",
-							v1alpha1.AnnotationWatchedResourceNamespace:       "default",
-							v1alpha1.AnnotationWatchedResourceResourceVersion: "",
-						},
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								APIVersion:         "ops.crossplane.io/v1alpha1",
-								Kind:               "WatchOperation",
-								Name:               "test-watch",
-								UID:                types.UID("test-uid"),
-								Controller:         new(true),
-								BlockOwnerDeletion: new(true),
-							},
+					Name: "test-watch-abcdef1",
+					Labels: map[string]string{
+						v1alpha1.LabelWatchOperationName: "test-watch",
+					},
+					Annotations: map[string]string{
+						v1alpha1.AnnotationWatchedResourceAPIVersion:      "v1",
+						v1alpha1.AnnotationWatchedResourceKind:            "Pod",
+						v1alpha1.AnnotationWatchedResourceName:            "test-pod",
+						v1alpha1.AnnotationWatchedResourceNamespace:       "default",
+						v1alpha1.AnnotationWatchedResourceResourceVersion: "",
+					},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion:         "ops.crossplane.io/v1alpha1",
+							Kind:               "WatchOperation",
+							Name:               "test-watch",
+							UID:                types.UID("test-uid"),
+							Controller:         new(true),
+							BlockOwnerDeletion: new(true),
 						},
 					},
 					Spec: v1alpha1.OperationSpec{
@@ -938,10 +902,8 @@ func TestNewOperation(t *testing.T) {
 			reason: "Should create Operation with synthetic resource version for deleted resource",
 			args: args{
 				wo: &v1alpha1.WatchOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-watch",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.WatchOperationSpec{
 						OperationTemplate: v1alpha1.OperationTemplate{
 							Spec: v1alpha1.OperationSpec{
@@ -974,27 +936,25 @@ func TestNewOperation(t *testing.T) {
 			},
 			want: want{
 				op: &v1alpha1.Operation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-watch-abcdef1",
-						Labels: map[string]string{
-							v1alpha1.LabelWatchOperationName: "test-watch",
-						},
-						Annotations: map[string]string{
-							v1alpha1.AnnotationWatchedResourceAPIVersion:      "v1",
-							v1alpha1.AnnotationWatchedResourceKind:            "Pod",
-							v1alpha1.AnnotationWatchedResourceName:            "test-pod",
-							v1alpha1.AnnotationWatchedResourceNamespace:       "default",
-							v1alpha1.AnnotationWatchedResourceResourceVersion: v1alpha1.SyntheticResourceVersionDeleted,
-						},
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								APIVersion:         "ops.crossplane.io/v1alpha1",
-								Kind:               "WatchOperation",
-								Name:               "test-watch",
-								UID:                types.UID("test-uid"),
-								Controller:         new(true),
-								BlockOwnerDeletion: new(true),
-							},
+					Name: "test-watch-abcdef1",
+					Labels: map[string]string{
+						v1alpha1.LabelWatchOperationName: "test-watch",
+					},
+					Annotations: map[string]string{
+						v1alpha1.AnnotationWatchedResourceAPIVersion:      "v1",
+						v1alpha1.AnnotationWatchedResourceKind:            "Pod",
+						v1alpha1.AnnotationWatchedResourceName:            "test-pod",
+						v1alpha1.AnnotationWatchedResourceNamespace:       "default",
+						v1alpha1.AnnotationWatchedResourceResourceVersion: v1alpha1.SyntheticResourceVersionDeleted,
+					},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion:         "ops.crossplane.io/v1alpha1",
+							Kind:               "WatchOperation",
+							Name:               "test-watch",
+							UID:                types.UID("test-uid"),
+							Controller:         new(true),
+							BlockOwnerDeletion: new(true),
 						},
 					},
 					Spec: v1alpha1.OperationSpec{

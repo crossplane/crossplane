@@ -196,7 +196,7 @@
               pkgs.coreutils
               pkgs.gnused
               pkgs.ncurses
-              pkgs.unstable.go_1_26
+              pkgs.unstable.go_1_27
               pkgs.golangci-lint
               pkgs.kubectl
               pkgs.kubernetes-helm
@@ -208,7 +208,7 @@
               # Code generation
               pkgs.buf
               pkgs.helm-docs
-              pkgs.goverter
+              pkgs.unstable.goverter
               pkgs.protoc-gen-go
               pkgs.protoc-gen-go-grpc
               pkgs.kubernetes-controller-tools

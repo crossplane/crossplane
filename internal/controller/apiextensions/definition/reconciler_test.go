@@ -954,7 +954,7 @@ func TestControllerNeedsRestart(t *testing.T) {
 			reason: "Should return false when no Established condition exists",
 			args: args{
 				d: &v1.CompositeResourceDefinition{
-					ObjectMeta: metav1.ObjectMeta{Generation: 5},
+					Generation: 5,
 				},
 			},
 			want: want{restart: false},
@@ -964,7 +964,7 @@ func TestControllerNeedsRestart(t *testing.T) {
 			args: args{
 				d: func() *v1.CompositeResourceDefinition {
 					d := &v1.CompositeResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{Generation: 5},
+						Generation: 5,
 					}
 					d.SetConditions(v1.TerminatingComposite())
 					return d
@@ -977,7 +977,7 @@ func TestControllerNeedsRestart(t *testing.T) {
 			args: args{
 				d: func() *v1.CompositeResourceDefinition {
 					d := &v1.CompositeResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{Generation: 5},
+						Generation: 5,
 					}
 					c := v1.WatchingComposite()
 					c.ObservedGeneration = 0
@@ -992,7 +992,7 @@ func TestControllerNeedsRestart(t *testing.T) {
 			args: args{
 				d: func() *v1.CompositeResourceDefinition {
 					d := &v1.CompositeResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{Generation: 5},
+						Generation: 5,
 					}
 					c := v1.WatchingComposite()
 					c.ObservedGeneration = 5
@@ -1007,7 +1007,7 @@ func TestControllerNeedsRestart(t *testing.T) {
 			args: args{
 				d: func() *v1.CompositeResourceDefinition {
 					d := &v1.CompositeResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{Generation: 5},
+						Generation: 5,
 					}
 					c := v1.WatchingComposite()
 					c.ObservedGeneration = 3

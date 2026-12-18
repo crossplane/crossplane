@@ -249,12 +249,12 @@ func TestReconcile(t *testing.T) {
 								l := o.(*v1.ProviderRevisionList)
 								l.Items = []v1.ProviderRevision{
 									{
-										ObjectMeta: metav1.ObjectMeta{UID: familyUID},
-										Spec:       v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{Package: "cool/other-provider:v1.0.0"}},
+										UID:  familyUID,
+										Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{Package: "cool/other-provider:v1.0.0"}},
 									},
 									{
-										ObjectMeta: metav1.ObjectMeta{UID: familyUID},
-										Spec:       v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{Package: "evil/other-provider:v1.0.0"}},
+										UID:  familyUID,
+										Spec: v1.ProviderRevisionSpec{PackageRevisionSpec: v1.PackageRevisionSpec{Package: "evil/other-provider:v1.0.0"}},
 									},
 								}
 								return nil
@@ -325,8 +325,8 @@ func TestDefinedResources(t *testing.T) {
 		want []Resource
 	}{
 		"Empty":           {want: []Resource{}},
-		"InvalidName":     {crds: []metav1.PartialObjectMetadata{{ObjectMeta: metav1.ObjectMeta{Name: "invalid"}}}, want: []Resource{}},
-		"DefinedResource": {crds: []metav1.PartialObjectMetadata{{ObjectMeta: metav1.ObjectMeta{Name: "pinballs.example.org"}}}, want: []Resource{{Group: "example.org", Plural: "pinballs"}}},
+		"InvalidName":     {crds: []metav1.PartialObjectMetadata{{Name: "invalid"}}, want: []Resource{}},
+		"DefinedResource": {crds: []metav1.PartialObjectMetadata{{Name: "pinballs.example.org"}}, want: []Resource{{Group: "example.org", Plural: "pinballs"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if diff := cmp.Diff(tc.want, DefinedResources(tc.crds)); diff != "" {
@@ -344,45 +344,33 @@ func TestClusterRolesDiffer(t *testing.T) {
 	}{
 		"Equal": {
 			current: &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{"a": "a"},
-				},
-				Rules: []rbacv1.PolicyRule{{}},
+				Labels: map[string]string{"a": "a"},
+				Rules:  []rbacv1.PolicyRule{{}},
 			},
 			desired: &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{"a": "a"},
-				},
-				Rules: []rbacv1.PolicyRule{{}},
+				Labels: map[string]string{"a": "a"},
+				Rules:  []rbacv1.PolicyRule{{}},
 			},
 			want: false,
 		},
 		"LabelsDiffer": {
 			current: &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{"a": "a"},
-				},
-				Rules: []rbacv1.PolicyRule{{}},
+				Labels: map[string]string{"a": "a"},
+				Rules:  []rbacv1.PolicyRule{{}},
 			},
 			desired: &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{"b": "b"},
-				},
-				Rules: []rbacv1.PolicyRule{{}},
+				Labels: map[string]string{"b": "b"},
+				Rules:  []rbacv1.PolicyRule{{}},
 			},
 			want: true,
 		},
 		"RulesDiffer": {
 			current: &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{"a": "a"},
-				},
-				Rules: []rbacv1.PolicyRule{{}},
+				Labels: map[string]string{"a": "a"},
+				Rules:  []rbacv1.PolicyRule{{}},
 			},
 			desired: &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{"a": "a"},
-				},
+				Labels: map[string]string{"a": "a"},
 			},
 			want: true,
 		},
