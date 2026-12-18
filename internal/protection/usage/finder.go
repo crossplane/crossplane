@@ -89,7 +89,7 @@ func NewFinder(r client.Reader, fi client.FieldIndexer) (*Finder, error) {
 		if u.Spec.Of.ResourceRef == nil || u.Spec.Of.ResourceRef.Name == "" {
 			return []string{}
 		}
-		return []string{indexVal(u.Spec.Of.APIVersion, u.Spec.Of.Kind, u.Spec.Of.ResourceRef.Name, "")}
+		return []string{indexVal(u.Spec.Of.APIVersion, u.Spec.Of.Kind, u.Spec.Of.ResourceRef.Name, ptr.Deref(u.Spec.Of.ResourceRef.Namespace, ""))}
 	}); err != nil {
 		return nil, err
 	}

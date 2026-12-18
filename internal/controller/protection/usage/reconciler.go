@@ -63,19 +63,20 @@ const (
 	inUseLabelKey        = "crossplane.io/in-use"
 	detailsAnnotationKey = "crossplane.io/usage-details"
 
-	errGetUsage             = "cannot get usage"
-	errResolveSelectors     = "cannot resolve selectors"
-	errFindUsages           = "cannot find usages"
-	errGetUsing             = "cannot get using"
-	errGetUsed              = "cannot get used"
-	errAddOwnerToUsage      = "cannot update usage resource with owner ref"
-	errAddDetailsAnnotation = "cannot update usage resource with details annotation"
-	errAddInUseLabel        = "cannot add in use label to the used resource"
-	errRemoveInUseLabel     = "cannot remove in use label from the used resource"
-	errAddFinalizer         = "cannot add finalizer"
-	errRemoveFinalizer      = "cannot remove finalizer"
-	errUpdateStatus         = "cannot update status of usage"
-	errParseAPIVersion      = "cannot parse APIVersion"
+	errGetUsage                 = "cannot get usage"
+	errResolveSelectors         = "cannot resolve selectors"
+	errFindUsages               = "cannot find usages"
+	errGetUsing                 = "cannot get using"
+	errGetUsed                  = "cannot get used"
+	errAddOwnerToUsage          = "cannot update usage resource with owner ref"
+	errAddDetailsAnnotation     = "cannot update usage resource with details annotation"
+	errAddInUseLabel            = "cannot add in use label to the used resource"
+	errRemoveInUseLabel         = "cannot remove in use label from the used resource"
+	errAddFinalizer             = "cannot add finalizer"
+	errRemoveFinalizer          = "cannot remove finalizer"
+	errUpdateStatus             = "cannot update status of usage"
+	errParseAPIVersion          = "cannot parse APIVersion"
+	errNamespacedUsageClusterOf = "a namespaced Usage cannot protect a cluster scoped resource; use a ClusterUsage with spec.of.resourceRef.namespace instead"
 )
 
 // Event reasons.
@@ -312,6 +313,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		Name:       of.ResourceRef.Name,
 		APIVersion: of.APIVersion,
 	}))
+
+	// A namespaced Usage must not protect a cluster scoped resource. Anyone
+	// who can create a Usage in one namespace could otherwise block deletion
+	// of any cluster scoped resource. Cross scoped protection is only allowed
+	// through a cluster scoped ClusterUsage. See #7249.
+	if uu.GetNamespace() != "" && of.ResourceRef != nil && of.ResourceRef.Namespace == nil {
+		isNs, err := r.client.IsObjectNamespaced(used)
+		if err != nil {
+			log.Debug(errGetUsed, "error", err)
+			err = errors.Wrap(err, errGetUsed)
+			r.record.Event(uu, event.Warning(reasonGetUsed, err))
+
+			return reconcile.Result{}, err
+		}
+		if !isNs {
+			err := errors.New(errNamespacedUsageClusterOf)
+			status.MarkConditions(xpv2.ReconcileError(err))
+			r.record.Event(uu, event.Warning(reasonGetUsed, err))
+
+			// Don't return the error: the Usage is invalid, not the
+			// reconcile, so avoid requeueing with backoff.
+			return reconcile.Result{}, r.client.Status().Update(ctx, uu)
+		}
+	}
 
 	if meta.WasDeleted(uu) {
 		// Note (turkenh): A Usage can be composed as part of a Composition

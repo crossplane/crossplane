@@ -1014,6 +1014,56 @@ func TestReconcile(t *testing.T) {
 				r: reconcile.Result{RequeueAfter: 30 * time.Second},
 			},
 		},
+		"NamespacedUsageForClusterScopedResourceRejected": {
+			reason: "A namespaced Usage must not protect a cluster scoped resource, so no in use label is added and the Usage reports an error.",
+			args: args{
+				mgr: &fake.Manager{},
+				u:   func() protection.Usage { return &protection.InternalUsage{} },
+				f: FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
+					return nil, nil
+				}),
+				opts: []ReconcilerOption{
+					WithClientApplicator(xpresource.ClientApplicator{
+						Client: &test.MockClient{
+							MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+								if o, ok := obj.(*v1beta1.Usage); ok {
+									o.SetName("usage")
+									o.SetNamespace("foo")
+									o.Spec.Of.APIVersion = "example.org/v1"
+									o.Spec.Of.Kind = "ClusterKind"
+									o.Spec.Of.ResourceRef = &v1beta1.NamespacedResourceRef{Name: "bar"}
+									return nil
+								}
+								if o, ok := obj.(*composed.Unstructured); ok {
+									o.SetAPIVersion("example.org/v1")
+									o.SetKind("ClusterKind")
+									o.SetName("bar")
+									return nil
+								}
+								return errors.New("unexpected object type")
+							}),
+							MockIsObjectNamespaced: test.NewMockIsObjectNamespacedFn(nil, false),
+							MockUpdate: test.NewMockUpdateFn(nil, func(obj client.Object) error {
+								t.Errorf("expected no update of the used resource, got %T", obj)
+								return nil
+							}),
+							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+						},
+					}),
+					WithSelectorResolver(fakeSelectorResolver{
+						resourceSelectorFn: func(_ context.Context, _ protection.Usage) error {
+							return nil
+						},
+					}),
+					WithFinalizer(xpresource.FinalizerFns{AddFinalizerFn: func(_ context.Context, _ xpresource.Object) error {
+						return nil
+					}}),
+				},
+			},
+			want: want{
+				r: reconcile.Result{},
+			},
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
