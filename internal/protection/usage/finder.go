@@ -129,7 +129,7 @@ func (f *Finder) FindUsageOf(ctx context.Context, o Object) ([]protection.Usage,
 	}
 
 	cul := &v1beta1.ClusterUsageList{}
-	if err := f.client.List(ctx, cul, client.MatchingFields{indexKey: indexVal(o.GetAPIVersion(), o.GetKind(), o.GetName(), "")}); err != nil {
+	if err := f.client.List(ctx, cul, client.MatchingFields{indexKey: indexVal(o.GetAPIVersion(), o.GetKind(), o.GetName(), o.GetNamespace())}); err != nil {
 		return nil, errors.Wrapf(err, "cannot list %s", v1beta1.ClusterUsageGroupVersionKind)
 	}
 
