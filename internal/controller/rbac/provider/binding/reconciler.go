@@ -228,10 +228,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	n := roles.SystemClusterRoleName(pr.GetName())
 	ref := meta.AsController(meta.TypedReferenceTo(pr, v1.ProviderRevisionGroupVersionKind))
 	rb := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            n,
-			OwnerReferences: []metav1.OwnerReference{ref},
-		},
+		Name:            n,
+		OwnerReferences: []metav1.OwnerReference{ref},
 		RoleRef: rbacv1.RoleRef{
 			APIGroup: rbacv1.GroupName,
 			Kind:     kindClusterRole,

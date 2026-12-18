@@ -89,9 +89,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						op := &v1alpha1.Operation{
-							ObjectMeta: metav1.ObjectMeta{
-								DeletionTimestamp: new(metav1.Now()),
-							},
+							DeletionTimestamp: new(metav1.Now()),
 						}
 						op.DeepCopyInto(obj.(*v1alpha1.Operation))
 

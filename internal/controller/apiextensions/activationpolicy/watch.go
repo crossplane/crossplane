@@ -19,7 +19,6 @@ package activationpolicy
 import (
 	"context"
 
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -51,7 +50,7 @@ func EnqueueActivationPolicyForManagedResourceDefinition(kube client.Client, log
 				log.Debug("Enqueuing for managed resource definition",
 					"mrd-name", mrd.GetName(),
 					"policy-name", policy.GetName())
-				matches = append(matches, reconcile.Request{NamespacedName: types.NamespacedName{Name: policy.GetName()}})
+				matches = append(matches, reconcile.Request{Name: policy.GetName()})
 			}
 		}
 

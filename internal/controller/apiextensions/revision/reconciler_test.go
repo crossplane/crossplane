@@ -23,7 +23,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -90,9 +89,7 @@ func TestReconcile(t *testing.T) {
 						MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 							rev := obj.(*v1.CompositionRevision)
 							*rev = v1.CompositionRevision{
-								ObjectMeta: metav1.ObjectMeta{
-									Name: "test-revision",
-								},
+								Name: "test-revision",
 								Spec: v1.CompositionRevisionSpec{
 									Pipeline: []v1.PipelineStep{
 										{
@@ -133,9 +130,7 @@ func TestReconcile(t *testing.T) {
 						MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 							rev := obj.(*v1.CompositionRevision)
 							*rev = v1.CompositionRevision{
-								ObjectMeta: metav1.ObjectMeta{
-									Name: "test-revision",
-								},
+								Name: "test-revision",
 								Spec: v1.CompositionRevisionSpec{
 									Pipeline: []v1.PipelineStep{
 										{

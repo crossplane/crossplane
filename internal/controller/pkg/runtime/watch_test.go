@@ -39,8 +39,8 @@ func TestEnqueueProviderRevisionsForMRDs(t *testing.T) {
 
 	mrd := func(state extv1alpha1.ManagedResourceDefinitionState, owner *metav1.OwnerReference) *extv1alpha1.ManagedResourceDefinition {
 		m := &extv1alpha1.ManagedResourceDefinition{
-			ObjectMeta: metav1.ObjectMeta{Name: "buckets.example.org"},
-			Spec:       extv1alpha1.ManagedResourceDefinitionSpec{State: state},
+			Name: "buckets.example.org",
+			Spec: extv1alpha1.ManagedResourceDefinitionSpec{State: state},
 		}
 		if owner != nil {
 			m.OwnerReferences = []metav1.OwnerReference{*owner}
@@ -65,7 +65,7 @@ func TestEnqueueProviderRevisionsForMRDs(t *testing.T) {
 		"ActiveMRDControlledByProviderRevision": {
 			reason: "An active MRD controlled by a provider revision should enqueue that revision.",
 			obj:    mrd(extv1alpha1.ManagedResourceDefinitionActive, controller),
-			want:   []reconcile.Request{{NamespacedName: types.NamespacedName{Name: revisionName}}},
+			want:   []reconcile.Request{{Name: revisionName}},
 		},
 		"InactiveMRD": {
 			reason: "An inactive MRD should not enqueue anything.",

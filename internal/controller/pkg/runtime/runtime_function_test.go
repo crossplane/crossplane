@@ -75,10 +75,8 @@ func TestFunctionPreHook(t *testing.T) {
 				manifests: &MockManifestBuilder{
 					ServiceFn: func(_ ...ServiceOverride) *corev1.Service {
 						return &corev1.Service{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:      "some-service",
-								Namespace: "some-namespace",
-							},
+							Name:      "some-service",
+							Namespace: "some-namespace",
 						}
 					},
 					TLSServerSecretFn: func() *corev1.Secret {
@@ -121,17 +119,17 @@ func TestFunctionPreHook(t *testing.T) {
 			args: args{
 				pkg: &pkgmetav1.Function{},
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: incoming.Name, UID: incoming.UID},
+					Name: incoming.Name, UID: incoming.UID,
 					Spec: v1.FunctionRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{DesiredState: v1.PackageRevisionActive},
 					},
 				},
 				manifests: &MockManifestBuilder{
 					ServiceFn: func(_ ...ServiceOverride) *corev1.Service {
-						return &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+						return &corev1.Service{
 							Name:      "shared-service",
 							Namespace: "some-namespace",
-						}}
+						}
 					},
 					// The builder returns nil for the secret until the revision knows
 					// what its secret is called.
@@ -151,7 +149,7 @@ func TestFunctionPreHook(t *testing.T) {
 			},
 			want: want{
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: incoming.Name, UID: incoming.UID},
+					Name: incoming.Name, UID: incoming.UID,
 					Spec: v1.FunctionRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{DesiredState: v1.PackageRevisionActive},
 					},
@@ -166,7 +164,7 @@ func TestFunctionPreHook(t *testing.T) {
 			args: args{
 				pkg: &pkgmetav1.Function{},
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: incoming.Name, UID: incoming.UID},
+					Name: incoming.Name, UID: incoming.UID,
 					Spec: v1.FunctionRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{DesiredState: v1.PackageRevisionActive},
 						PackageRevisionRuntimeSpec: v1.PackageRevisionRuntimeSpec{
@@ -176,17 +174,17 @@ func TestFunctionPreHook(t *testing.T) {
 				},
 				manifests: &MockManifestBuilder{
 					ServiceFn: func(_ ...ServiceOverride) *corev1.Service {
-						return &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+						return &corev1.Service{
 							Name:            "shared-service",
 							Namespace:       "some-namespace",
 							OwnerReferences: []metav1.OwnerReference{incoming},
-						}}
+						}
 					},
 					TLSServerSecretFn: func() *corev1.Secret {
-						return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+						return &corev1.Secret{
 							Name:            "server-tls",
 							OwnerReferences: []metav1.OwnerReference{incoming},
-						}}
+						}
 					},
 				},
 				client: &test.MockClient{
@@ -209,7 +207,7 @@ func TestFunctionPreHook(t *testing.T) {
 			},
 			want: want{
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: incoming.Name, UID: incoming.UID},
+					Name: incoming.Name, UID: incoming.UID,
 					Spec: v1.FunctionRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{DesiredState: v1.PackageRevisionActive},
 						PackageRevisionRuntimeSpec: v1.PackageRevisionRuntimeSpec{
@@ -796,23 +794,17 @@ func TestFunctionDeactivateHook(t *testing.T) {
 				manifests: &MockManifestBuilder{
 					ServiceAccountFn: func(_ ...ServiceAccountOverride) *corev1.ServiceAccount {
 						return &corev1.ServiceAccount{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "some-sa",
-							},
+							Name: "some-sa",
 						}
 					},
 					DeploymentFn: func(_ string, _ ...DeploymentOverride) *appsv1.Deployment {
 						return &appsv1.Deployment{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "some-deployment",
-							},
+							Name: "some-deployment",
 						}
 					},
 					ServiceFn: func(overrides ...ServiceOverride) *corev1.Service {
 						s := &corev1.Service{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "some-service",
-							},
+							Name: "some-service",
 						}
 						for _, o := range overrides {
 							o(s)
@@ -821,9 +813,7 @@ func TestFunctionDeactivateHook(t *testing.T) {
 					},
 					TLSServerSecretFn: func() *corev1.Secret {
 						return &corev1.Secret{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "server-tls",
-							},
+							Name: "server-tls",
 						}
 					},
 				},
@@ -856,22 +846,18 @@ func TestFunctionDeactivateHook(t *testing.T) {
 			reason: "Should not delete deployment controlled by a different package revision.",
 			args: args{
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "inactive-uid",
-					},
+					UID: "inactive-uid",
 				},
 				manifests: &MockManifestBuilder{
 					ServiceAccountFn: func(_ ...ServiceAccountOverride) *corev1.ServiceAccount {
-						return &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "some-sa"}}
+						return &corev1.ServiceAccount{Name: "some-sa"}
 					},
 					DeploymentFn: func(_ string, _ ...DeploymentOverride) *appsv1.Deployment {
-						return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "some-deployment"}}
+						return &appsv1.Deployment{Name: "some-deployment"}
 					},
 					ServiceFn: func(overrides ...ServiceOverride) *corev1.Service {
 						s := &corev1.Service{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "some-service",
-							},
+							Name: "some-service",
 						}
 						for _, o := range overrides {
 							o(s)
@@ -880,9 +866,7 @@ func TestFunctionDeactivateHook(t *testing.T) {
 					},
 					TLSServerSecretFn: func() *corev1.Secret {
 						return &corev1.Secret{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "server-tls",
-							},
+							Name: "server-tls",
 						}
 					},
 				},
@@ -907,9 +891,7 @@ func TestFunctionDeactivateHook(t *testing.T) {
 			},
 			want: want{
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "inactive-uid",
-					},
+					UID: "inactive-uid",
 				},
 			},
 		},

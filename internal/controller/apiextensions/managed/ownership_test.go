@@ -40,8 +40,8 @@ import (
 
 func TestReconcileCRDOwnership(t *testing.T) {
 	mrd := newMRD()
-	installer := meta.AsController(meta.TypedReferenceTo(&pkgv1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "provider", UID: "provider-uid"}}, pkgv1.ProviderRevisionGroupVersionKind))
-	provider := meta.AsOwner(meta.TypedReferenceTo(&pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "provider", UID: "package-uid"}}, pkgv1.ProviderGroupVersionKind))
+	installer := meta.AsController(meta.TypedReferenceTo(&pkgv1.ProviderRevision{Name: "provider", UID: "provider-uid"}, pkgv1.ProviderRevisionGroupVersionKind))
+	provider := meta.AsOwner(meta.TypedReferenceTo(&pkgv1.Provider{Name: "provider", UID: "package-uid"}, pkgv1.ProviderGroupVersionKind))
 	mrd.OwnerReferences = []metav1.OwnerReference{installer, provider}
 	mrdOwner := meta.AsOwner(meta.TypedReferenceTo(mrd, v1alpha1.ManagedResourceDefinitionGroupVersionKind))
 	wrongUID := mrdOwner

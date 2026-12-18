@@ -22,7 +22,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -151,7 +150,7 @@ func TestAddClaim(t *testing.T) {
 				return &cp.Unstructured
 			}(),
 			queue: addFn(func(got reconcile.Request) {
-				want := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}}
+				want := reconcile.Request{Namespace: ns, Name: name}
 				if diff := cmp.Diff(want, got); diff != "" {
 					t.Errorf("-want, +got:\n%s", diff)
 				}

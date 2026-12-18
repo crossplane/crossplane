@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -77,7 +76,7 @@ func EnqueuePackagesForImageConfig(kube client.Client, l v1.PackageList, log log
 						"package-type", fmt.Sprintf("%T", pkg),
 						"package-name", pkg.GetName(),
 						"image-config-name", ic.GetName())
-					matches = append(matches, reconcile.Request{NamespacedName: types.NamespacedName{Name: pkg.GetName()}})
+					matches = append(matches, reconcile.Request{Name: pkg.GetName()})
 				}
 			}
 		}

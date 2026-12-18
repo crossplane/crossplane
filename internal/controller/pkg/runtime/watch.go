@@ -5,7 +5,6 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -44,7 +43,7 @@ func EnqueuePackageRevisionsForRuntimeConfig(kube client.Client, l v1.PackageRev
 
 			ref := rt.GetRuntimeConfigRef()
 			if ref != nil && ref.Name == rc.GetName() {
-				matches = append(matches, reconcile.Request{NamespacedName: types.NamespacedName{Name: rev.GetName()}})
+				matches = append(matches, reconcile.Request{Name: rev.GetName()})
 			}
 		}
 
@@ -76,7 +75,7 @@ func EnqueueProviderRevisionsForMRDs(log logging.Logger) handler.EventHandler {
 
 		log.Debug("Enqueuing provider revision for activated managed resource definition", "mrd", mrd.GetName(), "provider-revision", owner.Name)
 
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner.Name}}}
+		return []reconcile.Request{{Name: owner.Name}}
 	})
 }
 
