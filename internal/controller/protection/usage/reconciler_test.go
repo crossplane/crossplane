@@ -1113,6 +1113,57 @@ func TestReconcile(t *testing.T) {
 				r: reconcile.Result{},
 			},
 		},
+		"DeletingClusterUsageNamespaceScopeMismatchReachesCleanup": {
+			reason: "A deleting ClusterUsage with a namespace/scope mismatch must reach deletion cleanup so its finalizer is released, instead of being rejected forever.",
+			args: args{
+				mgr: &fake.Manager{},
+				u:   func() protection.Usage { return &protection.InternalClusterUsage{} },
+				f: FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
+					return nil, nil
+				}),
+				opts: []ReconcilerOption{
+					WithClientApplicator(xpresource.ClientApplicator{
+						Client: &test.MockClient{
+							MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+								if o, ok := obj.(*v1beta1.ClusterUsage); ok {
+									o.SetName("cu")
+									o.SetDeletionTimestamp(&now)
+									o.Spec.Of.APIVersion = "example.org/v1"
+									o.Spec.Of.Kind = "ClusterKind"
+									o.Spec.Of.ResourceRef = &v1beta1.NamespacedResourceRef{Name: "bar", Namespace: new("foo")}
+									return nil
+								}
+								if o, ok := obj.(*composed.Unstructured); ok {
+									o.SetAPIVersion("example.org/v1")
+									o.SetKind("ClusterKind")
+									o.SetName("bar")
+									o.SetLabels(map[string]string{inUseLabelKey: "true"})
+									return nil
+								}
+								return errors.New("unexpected object type")
+							}),
+							MockIsObjectNamespaced: test.NewMockIsObjectNamespacedFn(nil, false),
+							MockUpdate:             test.NewMockUpdateFn(nil),
+							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(obj client.Object) error {
+								t.Errorf("expected no status update from the rejection path, got %T", obj)
+								return nil
+							}),
+						},
+					}),
+					WithSelectorResolver(fakeSelectorResolver{
+						resourceSelectorFn: func(_ context.Context, _ protection.Usage) error {
+							return nil
+						},
+					}),
+					WithFinalizer(xpresource.FinalizerFns{RemoveFinalizerFn: func(_ context.Context, _ xpresource.Object) error {
+						return nil
+					}}),
+				},
+			},
+			want: want{
+				r: reconcile.Result{},
+			},
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -343,7 +343,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		ns := ptr.Deref(of.ResourceRef.Namespace, "")
 		_, clusterScopedUsage := u.(*protection.InternalClusterUsage)
 		switch {
-		case clusterScopedUsage && isNs != (ns != ""):
+		case clusterScopedUsage && isNs != (ns != "") && !meta.WasDeleted(uu):
 			err := errors.New(errClusterUsageNamespaceScope)
 			status.MarkConditions(xpv2.ReconcileError(err), xpv2.Unavailable().WithMessage(err.Error()))
 			r.record.Event(uu, event.Warning(reasonGetUsed, err))
