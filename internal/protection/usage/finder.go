@@ -79,7 +79,16 @@ func NewFinder(r client.Reader, fi client.FieldIndexer) (*Finder, error) {
 		if u.Spec.Of.ResourceRef == nil || u.Spec.Of.ResourceRef.Name == "" {
 			return []string{}
 		}
-		return []string{indexVal(u.Spec.Of.APIVersion, u.Spec.Of.Kind, u.Spec.Of.ResourceRef.Name, ptr.Deref(u.Spec.Of.ResourceRef.Namespace, u.GetNamespace()))}
+		ns := ptr.Deref(u.Spec.Of.ResourceRef.Namespace, u.GetNamespace())
+		if u.GetNamespace() != "" && ns == "" {
+			// A namespaced Usage with an explicitly empty referent namespace
+			// is never valid: a cluster scoped target is rejected by the
+			// reconciler, and a namespaced target can't be found with an empty
+			// namespace. Indexing it under the cluster scope key would let it
+			// keep a target's in-use label alive. See #7249.
+			return []string{}
+		}
+		return []string{indexVal(u.Spec.Of.APIVersion, u.Spec.Of.Kind, u.Spec.Of.ResourceRef.Name, ns)}
 	}); err != nil {
 		return nil, err
 	}

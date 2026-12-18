@@ -63,20 +63,21 @@ const (
 	inUseLabelKey        = "crossplane.io/in-use"
 	detailsAnnotationKey = "crossplane.io/usage-details"
 
-	errGetUsage                 = "cannot get usage"
-	errResolveSelectors         = "cannot resolve selectors"
-	errFindUsages               = "cannot find usages"
-	errGetUsing                 = "cannot get using"
-	errGetUsed                  = "cannot get used"
-	errAddOwnerToUsage          = "cannot update usage resource with owner ref"
-	errAddDetailsAnnotation     = "cannot update usage resource with details annotation"
-	errAddInUseLabel            = "cannot add in use label to the used resource"
-	errRemoveInUseLabel         = "cannot remove in use label from the used resource"
-	errAddFinalizer             = "cannot add finalizer"
-	errRemoveFinalizer          = "cannot remove finalizer"
-	errUpdateStatus             = "cannot update status of usage"
-	errParseAPIVersion          = "cannot parse APIVersion"
-	errNamespacedUsageClusterOf = "a namespaced Usage cannot protect a cluster scoped resource; use a ClusterUsage with spec.of.resourceRef.namespace instead"
+	errGetUsage                   = "cannot get usage"
+	errResolveSelectors           = "cannot resolve selectors"
+	errFindUsages                 = "cannot find usages"
+	errGetUsing                   = "cannot get using"
+	errGetUsed                    = "cannot get used"
+	errAddOwnerToUsage            = "cannot update usage resource with owner ref"
+	errAddDetailsAnnotation       = "cannot update usage resource with details annotation"
+	errAddInUseLabel              = "cannot add in use label to the used resource"
+	errRemoveInUseLabel           = "cannot remove in use label from the used resource"
+	errAddFinalizer               = "cannot add finalizer"
+	errRemoveFinalizer            = "cannot remove finalizer"
+	errUpdateStatus               = "cannot update status of usage"
+	errParseAPIVersion            = "cannot parse APIVersion"
+	errNamespacedUsageClusterOf   = "a namespaced Usage cannot protect a cluster scoped resource; use a ClusterUsage without spec.of.resourceRef.namespace instead"
+	errClusterUsageNamespaceScope = "ClusterUsage spec.of.resourceRef.namespace must be set if and only if the target resource is namespaced"
 )
 
 // Event reasons.
@@ -314,15 +315,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		APIVersion: of.APIVersion,
 	}))
 
-	// A namespaced Usage must not protect a cluster scoped resource. Anyone
+	// A Usage's namespace must agree with the target's scope.
+	//
+	// A namespaced Usage must not protect a cluster scoped resource: anyone
 	// who can create a Usage in one namespace could otherwise block deletion
 	// of any cluster scoped resource. Cross scoped protection is only allowed
 	// through a cluster scoped ClusterUsage. See #7249.
 	//
-	// Check the target's scope for every namespaced Usage, independent of
-	// whether spec.of.resourceRef.namespace is set: an explicit empty
-	// namespace would otherwise bypass this check.
-	if uu.GetNamespace() != "" && of.ResourceRef != nil {
+	// A ClusterUsage has no namespace of its own, so its reference must name a
+	// namespace exactly when the target is namespaced. Otherwise the target is
+	// labeled but the deletion lookup (which uses the target's namespace) can
+	// never find the ClusterUsage.
+	//
+	// This checks the target's scope independent of whether
+	// spec.of.resourceRef.namespace is set: an explicit empty namespace would
+	// otherwise bypass it.
+	if of.ResourceRef != nil {
 		isNs, err := r.client.IsObjectNamespaced(used)
 		if err != nil {
 			log.Debug(errGetUsed, "error", err)
@@ -331,15 +339,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			return reconcile.Result{}, err
 		}
-		// A deleting Usage still needs to reach deletion cleanup, where its
-		// finalizer is removed, so only reject one that isn't deleting.
-		if !isNs && !meta.WasDeleted(uu) {
-			err := errors.New(errNamespacedUsageClusterOf)
+		ns := ptr.Deref(of.ResourceRef.Namespace, "")
+		_, clusterScopedUsage := u.(*protection.InternalClusterUsage)
+		switch {
+		case clusterScopedUsage && isNs != (ns != ""):
+			err := errors.New(errClusterUsageNamespaceScope)
 			status.MarkConditions(xpv2.ReconcileError(err), xpv2.Unavailable().WithMessage(err.Error()))
 			r.record.Event(uu, event.Warning(reasonGetUsed, err))
 
 			// Don't return the error: the Usage is invalid, not the
 			// reconcile, so avoid requeueing with backoff.
+			return reconcile.Result{}, r.client.Status().Update(ctx, uu)
+		case !clusterScopedUsage && !isNs && !meta.WasDeleted(uu):
+			// A deleting Usage still needs to reach deletion cleanup, where
+			// its finalizer is removed, so only reject one that isn't deleting.
+			err := errors.New(errNamespacedUsageClusterOf)
+			status.MarkConditions(xpv2.ReconcileError(err), xpv2.Unavailable().WithMessage(err.Error()))
+			r.record.Event(uu, event.Warning(reasonGetUsed, err))
+
 			return reconcile.Result{}, r.client.Status().Update(ctx, uu)
 		}
 	}
