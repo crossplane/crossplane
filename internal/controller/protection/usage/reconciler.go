@@ -78,6 +78,7 @@ const (
 	errParseAPIVersion            = "cannot parse APIVersion"
 	errNamespacedUsageClusterOf   = "a namespaced Usage cannot protect a cluster scoped resource; use a ClusterUsage without spec.of.resourceRef.namespace instead"
 	errClusterUsageNamespaceScope = "ClusterUsage spec.of.resourceRef.namespace must be set if and only if the target resource is namespaced"
+	errDeleteUsage                = "cannot delete usage"
 )
 
 // Event reasons.
@@ -551,6 +552,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		// Get the using resource
 		if err := r.client.Get(ctx, client.ObjectKeyFromObject(using), using); err != nil {
+			// A cluster scoped Usage can't be owned by a namespaced using
+			// resource, so Kubernetes GC will never delete it. Retire it here
+			// once its using resource is gone; the deletion path then
+			// releases the in-use label and the finalizer.
+			if kerrors.IsNotFound(err) && uu.GetNamespace() != "" && using.GetNamespace() != "" {
+				if derr := r.client.Delete(ctx, uu); xpresource.IgnoreNotFound(derr) != nil {
+					return reconcile.Result{}, errors.Wrap(derr, errDeleteUsage)
+				}
+
+				return reconcile.Result{}, nil
+			}
+
 			log.Debug(errGetUsing, "error", err)
 			err = errors.Wrap(err, errGetUsing)
 			r.record.Event(uu, event.Warning(reasonGetUsing, err))
