@@ -53,7 +53,7 @@ func TestRenderClusterRoles(t *testing.T) {
 		"DoesNotOfferClaim": {
 			reason: "An XRD that does not offer a claim should produce ClusterRoles that grant access to only the composite",
 			d: &v1.CompositeResourceDefinition{
-				ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid},
+				Name: name, UID: uid,
 				Spec: v1.CompositeResourceDefinitionSpec{
 					Group: group,
 					Names: extv1.CustomResourceDefinitionNames{Plural: pluralXR},
@@ -61,12 +61,10 @@ func TestRenderClusterRoles(t *testing.T) {
 			},
 			want: []rbacv1.ClusterRole{
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixSystem,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToSystem: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixSystem,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToSystem: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -82,15 +80,13 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixEdit,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToAdmin:   valTrue,
-							keyAggregateToNSAdmin: valTrue,
-							keyAggregateToEdit:    valTrue,
-							keyAggregateToNSEdit:  valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixEdit,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToAdmin:   valTrue,
+						keyAggregateToNSAdmin: valTrue,
+						keyAggregateToEdit:    valTrue,
+						keyAggregateToNSEdit:  valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -101,13 +97,11 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixView,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToView:   valTrue,
-							keyAggregateToNSView: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixView,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToView:   valTrue,
+						keyAggregateToNSView: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -118,12 +112,10 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixBrowse,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToBrowse: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixBrowse,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToBrowse: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -138,7 +130,7 @@ func TestRenderClusterRoles(t *testing.T) {
 		"OffersClaim": {
 			reason: "An XRD that offers a claim should produce ClusterRoles that grant access to that claim",
 			d: &v1.CompositeResourceDefinition{
-				ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid},
+				Name: name, UID: uid,
 				Spec: v1.CompositeResourceDefinitionSpec{
 					Group:      group,
 					Names:      extv1.CustomResourceDefinitionNames{Plural: pluralXR},
@@ -147,12 +139,10 @@ func TestRenderClusterRoles(t *testing.T) {
 			},
 			want: []rbacv1.ClusterRole{
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixSystem,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToSystem: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixSystem,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToSystem: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -178,15 +168,13 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixEdit,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToAdmin:   valTrue,
-							keyAggregateToNSAdmin: valTrue,
-							keyAggregateToEdit:    valTrue,
-							keyAggregateToNSEdit:  valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixEdit,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToAdmin:   valTrue,
+						keyAggregateToNSAdmin: valTrue,
+						keyAggregateToEdit:    valTrue,
+						keyAggregateToNSEdit:  valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -202,13 +190,11 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixView,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToView:   valTrue,
-							keyAggregateToNSView: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixView,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToView:   valTrue,
+						keyAggregateToNSView: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -225,12 +211,10 @@ func TestRenderClusterRoles(t *testing.T) {
 				},
 				{
 					// The browse role never includes claims.
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixBrowse,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToBrowse: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixBrowse,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToBrowse: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -245,7 +229,7 @@ func TestRenderClusterRoles(t *testing.T) {
 		"ServesScale": {
 			reason: "An XRD that serves the scale subresource should produce an edit ClusterRole that grants access to the composite's scale subresource",
 			d: &v1.CompositeResourceDefinition{
-				ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid},
+				Name: name, UID: uid,
 				Spec: v1.CompositeResourceDefinitionSpec{
 					Group: group,
 					Names: extv1.CustomResourceDefinitionNames{Plural: pluralXR},
@@ -263,12 +247,10 @@ func TestRenderClusterRoles(t *testing.T) {
 			},
 			want: []rbacv1.ClusterRole{
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixSystem,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToSystem: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixSystem,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToSystem: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -284,15 +266,13 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixEdit,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToAdmin:   valTrue,
-							keyAggregateToNSAdmin: valTrue,
-							keyAggregateToEdit:    valTrue,
-							keyAggregateToNSEdit:  valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixEdit,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToAdmin:   valTrue,
+						keyAggregateToNSAdmin: valTrue,
+						keyAggregateToEdit:    valTrue,
+						keyAggregateToNSEdit:  valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -308,13 +288,11 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixView,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToView:   valTrue,
-							keyAggregateToNSView: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixView,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToView:   valTrue,
+						keyAggregateToNSView: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -325,12 +303,10 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixBrowse,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToBrowse: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixBrowse,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToBrowse: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -345,7 +321,7 @@ func TestRenderClusterRoles(t *testing.T) {
 		"UnservedVersionDeclaresScale": {
 			reason: "An XRD that declares the scale subresource only on an unserved version should not grant access to the composite's scale subresource",
 			d: &v1.CompositeResourceDefinition{
-				ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid},
+				Name: name, UID: uid,
 				Spec: v1.CompositeResourceDefinitionSpec{
 					Group: group,
 					Names: extv1.CustomResourceDefinitionNames{Plural: pluralXR},
@@ -363,12 +339,10 @@ func TestRenderClusterRoles(t *testing.T) {
 			},
 			want: []rbacv1.ClusterRole{
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixSystem,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToSystem: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixSystem,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToSystem: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -384,15 +358,13 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixEdit,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToAdmin:   valTrue,
-							keyAggregateToNSAdmin: valTrue,
-							keyAggregateToEdit:    valTrue,
-							keyAggregateToNSEdit:  valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixEdit,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToAdmin:   valTrue,
+						keyAggregateToNSAdmin: valTrue,
+						keyAggregateToEdit:    valTrue,
+						keyAggregateToNSEdit:  valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -403,13 +375,11 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixView,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToView:   valTrue,
-							keyAggregateToNSView: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixView,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToView:   valTrue,
+						keyAggregateToNSView: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -420,12 +390,10 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixBrowse,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToBrowse: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixBrowse,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToBrowse: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -440,7 +408,7 @@ func TestRenderClusterRoles(t *testing.T) {
 		"OffersClaimAndServesScale": {
 			reason: "An XRD that offers a claim and serves the scale subresource should produce an edit ClusterRole that grants access to the composite's and the claim's scale subresources",
 			d: &v1.CompositeResourceDefinition{
-				ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid},
+				Name: name, UID: uid,
 				Spec: v1.CompositeResourceDefinitionSpec{
 					Group:      group,
 					Names:      extv1.CustomResourceDefinitionNames{Plural: pluralXR},
@@ -459,12 +427,10 @@ func TestRenderClusterRoles(t *testing.T) {
 			},
 			want: []rbacv1.ClusterRole{
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixSystem,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToSystem: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixSystem,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToSystem: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -490,15 +456,13 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixEdit,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToAdmin:   valTrue,
-							keyAggregateToNSAdmin: valTrue,
-							keyAggregateToEdit:    valTrue,
-							keyAggregateToNSEdit:  valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixEdit,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToAdmin:   valTrue,
+						keyAggregateToNSAdmin: valTrue,
+						keyAggregateToEdit:    valTrue,
+						keyAggregateToNSEdit:  valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -524,13 +488,11 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixView,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToView:   valTrue,
-							keyAggregateToNSView: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixView,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToView:   valTrue,
+						keyAggregateToNSView: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -546,12 +508,10 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            namePrefix + name + nameSuffixBrowse,
-						OwnerReferences: []metav1.OwnerReference{owner},
-						Labels: map[string]string{
-							keyAggregateToBrowse: valTrue,
-						},
+					Name:            namePrefix + name + nameSuffixBrowse,
+					OwnerReferences: []metav1.OwnerReference{owner},
+					Labels: map[string]string{
+						keyAggregateToBrowse: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{

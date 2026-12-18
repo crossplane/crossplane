@@ -53,7 +53,7 @@ func init() {
 }
 
 func TestOperation(t *testing.T) {
-	cm := &v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "cool-map"}}
+	cm := &v1.ConfigMap{Namespace: "default", Name: "cool-map"}
 
 	manifests := "test/e2e/manifests/ops/operations/simple"
 	environment.Test(t,
@@ -128,8 +128,8 @@ func TestOperationRetryLogic(t *testing.T) {
 }
 
 func TestOperationMultiStepPipeline(t *testing.T) {
-	cmA := &v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "multi-step-configmap-a"}}
-	cmB := &v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "multi-step-configmap-b"}}
+	cmA := &v1.ConfigMap{Namespace: "default", Name: "multi-step-configmap-a"}
+	cmB := &v1.ConfigMap{Namespace: "default", Name: "multi-step-configmap-b"}
 
 	manifests := "test/e2e/manifests/ops/operations/pipeline"
 	environment.Test(t,
@@ -415,11 +415,11 @@ func TestWatchOperationResourceChanges(t *testing.T) {
 }
 
 func TestOperationFunctionByOCIRef(t *testing.T) {
-	cm := &v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "oci-ref-map"}}
+	cm := &v1.ConfigMap{Namespace: "default", Name: "oci-ref-map"}
 
 	// The parent Function's name is derived from the package repository
 	// (crossplane-contrib/function-dummy) via xpkg.ToDNSLabel.
-	parentFunction := &pkgv1.Function{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-contrib-function-dummy"}}
+	parentFunction := &pkgv1.Function{Name: "crossplane-contrib-function-dummy"}
 
 	manifests := "test/e2e/manifests/ops/operations/function-oci-ref"
 	environment.Test(t,

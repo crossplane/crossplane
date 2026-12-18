@@ -60,9 +60,7 @@ func TestLatestCreateTime(t *testing.T) {
 			args: args{
 				ops: []v1alpha1.Operation{
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							CreationTimestamp: metav1.Time{Time: now},
-						},
+						CreationTimestamp: metav1.Time{Time: now},
 					},
 				},
 			},
@@ -75,19 +73,13 @@ func TestLatestCreateTime(t *testing.T) {
 			args: args{
 				ops: []v1alpha1.Operation{
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							CreationTimestamp: metav1.Time{Time: earlier},
-						},
+						CreationTimestamp: metav1.Time{Time: earlier},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							CreationTimestamp: metav1.Time{Time: later},
-						},
+						CreationTimestamp: metav1.Time{Time: later},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							CreationTimestamp: metav1.Time{Time: now},
-						},
+						CreationTimestamp: metav1.Time{Time: now},
 					},
 				},
 			},
@@ -265,7 +257,7 @@ func TestWithReason(t *testing.T) {
 				reason: v1alpha1.ReasonPipelineSuccess,
 				ops: []v1alpha1.Operation{
 					{
-						ObjectMeta: metav1.ObjectMeta{Name: "op1"},
+						Name: "op1",
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -289,7 +281,7 @@ func TestWithReason(t *testing.T) {
 				reason: v1alpha1.ReasonPipelineSuccess,
 				ops: []v1alpha1.Operation{
 					{
-						ObjectMeta: metav1.ObjectMeta{Name: "op1"},
+						Name: "op1",
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -302,7 +294,7 @@ func TestWithReason(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{Name: "op2"},
+						Name: "op2",
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -315,7 +307,7 @@ func TestWithReason(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{Name: "op3"},
+						Name: "op3",
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -332,7 +324,7 @@ func TestWithReason(t *testing.T) {
 			want: want{
 				filtered: []v1alpha1.Operation{
 					{
-						ObjectMeta: metav1.ObjectMeta{Name: "op1"},
+						Name: "op1",
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -345,7 +337,7 @@ func TestWithReason(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{Name: "op3"},
+						Name: "op3",
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -398,7 +390,7 @@ func TestMarkGarbage(t *testing.T) {
 				keepFailed:    0,
 				ops: []v1alpha1.Operation{
 					{
-						ObjectMeta: metav1.ObjectMeta{Name: "op1"},
+						Name: "op1",
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -411,7 +403,7 @@ func TestMarkGarbage(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{Name: "op2"},
+						Name: "op2",
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -428,7 +420,7 @@ func TestMarkGarbage(t *testing.T) {
 			want: want{
 				del: []v1alpha1.Operation{
 					{
-						ObjectMeta: metav1.ObjectMeta{Name: "op1"},
+						Name: "op1",
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -441,7 +433,7 @@ func TestMarkGarbage(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{Name: "op2"},
+						Name: "op2",
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -463,10 +455,8 @@ func TestMarkGarbage(t *testing.T) {
 				keepFailed:    0,
 				ops: []v1alpha1.Operation{
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "op1",
-							CreationTimestamp: metav1.Time{Time: latest},
-						},
+						Name:              "op1",
+						CreationTimestamp: metav1.Time{Time: latest},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -479,10 +469,8 @@ func TestMarkGarbage(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "op2",
-							CreationTimestamp: metav1.Time{Time: earlier},
-						},
+						Name:              "op2",
+						CreationTimestamp: metav1.Time{Time: earlier},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -495,10 +483,8 @@ func TestMarkGarbage(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "op3",
-							CreationTimestamp: metav1.Time{Time: now},
-						},
+						Name:              "op3",
+						CreationTimestamp: metav1.Time{Time: now},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -515,10 +501,8 @@ func TestMarkGarbage(t *testing.T) {
 			want: want{
 				del: []v1alpha1.Operation{
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "op2",
-							CreationTimestamp: metav1.Time{Time: earlier},
-						},
+						Name:              "op2",
+						CreationTimestamp: metav1.Time{Time: earlier},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -531,10 +515,8 @@ func TestMarkGarbage(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "op3",
-							CreationTimestamp: metav1.Time{Time: now},
-						},
+						Name:              "op3",
+						CreationTimestamp: metav1.Time{Time: now},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -556,10 +538,8 @@ func TestMarkGarbage(t *testing.T) {
 				keepFailed:    1,
 				ops: []v1alpha1.Operation{
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "op1",
-							CreationTimestamp: metav1.Time{Time: latest},
-						},
+						Name:              "op1",
+						CreationTimestamp: metav1.Time{Time: latest},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -572,10 +552,8 @@ func TestMarkGarbage(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "op2",
-							CreationTimestamp: metav1.Time{Time: earlier},
-						},
+						Name:              "op2",
+						CreationTimestamp: metav1.Time{Time: earlier},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -592,10 +570,8 @@ func TestMarkGarbage(t *testing.T) {
 			want: want{
 				del: []v1alpha1.Operation{
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "op2",
-							CreationTimestamp: metav1.Time{Time: earlier},
-						},
+						Name:              "op2",
+						CreationTimestamp: metav1.Time{Time: earlier},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -618,10 +594,8 @@ func TestMarkGarbage(t *testing.T) {
 				ops: []v1alpha1.Operation{
 					// 3 succeeded operations (latest first after sorting)
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "succeeded1",
-							CreationTimestamp: metav1.Time{Time: latest},
-						},
+						Name:              "succeeded1",
+						CreationTimestamp: metav1.Time{Time: latest},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -634,10 +608,8 @@ func TestMarkGarbage(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "succeeded2",
-							CreationTimestamp: metav1.Time{Time: now},
-						},
+						Name:              "succeeded2",
+						CreationTimestamp: metav1.Time{Time: now},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -650,10 +622,8 @@ func TestMarkGarbage(t *testing.T) {
 						},
 					},
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "succeeded3",
-							CreationTimestamp: metav1.Time{Time: earlier},
-						},
+						Name:              "succeeded3",
+						CreationTimestamp: metav1.Time{Time: earlier},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -667,10 +637,8 @@ func TestMarkGarbage(t *testing.T) {
 					},
 					// 1 failed operation (should be deleted - keepFailed=0)
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "failed1",
-							CreationTimestamp: metav1.Time{Time: now.Add(-30 * time.Minute)},
-						},
+						Name:              "failed1",
+						CreationTimestamp: metav1.Time{Time: now.Add(-30 * time.Minute)},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -684,10 +652,8 @@ func TestMarkGarbage(t *testing.T) {
 					},
 					// 1 running operation (should be kept)
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "running1",
-							CreationTimestamp: metav1.Time{Time: now.Add(-15 * time.Minute)},
-						},
+						Name:              "running1",
+						CreationTimestamp: metav1.Time{Time: now.Add(-15 * time.Minute)},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -701,10 +667,8 @@ func TestMarkGarbage(t *testing.T) {
 					},
 					// 1 operation with no condition (should be kept)
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "no-condition",
-							CreationTimestamp: metav1.Time{Time: now.Add(-45 * time.Minute)},
-						},
+						Name:              "no-condition",
+						CreationTimestamp: metav1.Time{Time: now.Add(-45 * time.Minute)},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{},
@@ -717,10 +681,8 @@ func TestMarkGarbage(t *testing.T) {
 				del: []v1alpha1.Operation{
 					// Failed operation (keepFailed=0 means delete all failed)
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "failed1",
-							CreationTimestamp: metav1.Time{Time: now.Add(-30 * time.Minute)},
-						},
+						Name:              "failed1",
+						CreationTimestamp: metav1.Time{Time: now.Add(-30 * time.Minute)},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{
@@ -734,10 +696,8 @@ func TestMarkGarbage(t *testing.T) {
 					},
 					// Oldest succeeded operation (beyond the 2 we keep)
 					{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              "succeeded3",
-							CreationTimestamp: metav1.Time{Time: earlier},
-						},
+						Name:              "succeeded3",
+						CreationTimestamp: metav1.Time{Time: earlier},
 						Status: v1alpha1.OperationStatus{
 							ConditionedStatus: xpv2.ConditionedStatus{
 								Conditions: []xpv2.Condition{

@@ -181,13 +181,13 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*appsv1.DeploymentList)
 								l.Items = []appsv1.Deployment{{
-									ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{
+									OwnerReferences: []metav1.OwnerReference{{
 										APIVersion: v1.SchemeGroupVersion.String(),
 										Kind:       v1.ProviderRevisionKind,
 										Name:       "cool-provider",
 										UID:        types.UID("cool-uid"),
 										Controller: new(true),
-									}}},
+									}},
 								}}
 								return nil
 							}),
@@ -247,10 +247,10 @@ func TestReconcile(t *testing.T) {
 func TestReconcileSubjects(t *testing.T) {
 	const namespace = "crossplane-system"
 
-	pr := &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{
+	pr := &v1.ProviderRevision{
 		Name: "cool-provider",
 		UID:  types.UID("cool-uid"),
-	}}
+	}
 	controller := metav1.OwnerReference{
 		APIVersion: v1.SchemeGroupVersion.String(),
 		Kind:       v1.ProviderRevisionKind,
@@ -272,11 +272,9 @@ func TestReconcileSubjects(t *testing.T) {
 
 	deployment := func(name, ns, sa string, ref metav1.OwnerReference) appsv1.Deployment {
 		return appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            name,
-				Namespace:       ns,
-				OwnerReferences: []metav1.OwnerReference{ref},
-			},
+			Name:            name,
+			Namespace:       ns,
+			OwnerReferences: []metav1.OwnerReference{ref},
 			Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{ServiceAccountName: sa},
 			}},
@@ -347,7 +345,7 @@ func TestInNamespace(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := p.Create(ctrlevent.CreateEvent{Object: &appsv1.Deployment{
-				ObjectMeta: metav1.ObjectMeta{Namespace: tc.namespace},
+				Namespace: tc.namespace,
 			}})
 			if got != tc.want {
 				t.Errorf("inNamespace(%q): got %t, want %t", tc.namespace, got, tc.want)

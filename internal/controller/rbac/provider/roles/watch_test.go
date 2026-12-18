@@ -24,7 +24,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -65,34 +64,32 @@ func TestEnqueueRequestForAllRevisionsInFamily(t *testing.T) {
 			queue: addFn(func(_ reconcile.Request) { t.Errorf("queue.Add() called unexpectedly") }),
 		},
 		"ListError": {
-			obj: &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{
+			obj: &v1.ProviderRevision{
 				Labels: map[string]string{v1.LabelProviderFamily: family},
-			}},
+			},
 			client: &test.MockClient{
 				MockList: test.NewMockListFn(errBoom),
 			},
 			queue: addFn(func(_ reconcile.Request) { t.Errorf("queue.Add() called unexpectedly") }),
 		},
 		"SuccessfulEnqueue": {
-			obj: &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{
+			obj: &v1.ProviderRevision{
 				Labels: map[string]string{v1.LabelProviderFamily: family},
-			}},
+			},
 			client: &test.MockClient{
 				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 					l := obj.(*v1.ProviderRevisionList)
 					l.Items = []v1.ProviderRevision{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:   prName,
-								Labels: map[string]string{v1.LabelProviderFamily: family},
-							},
+							Name:   prName,
+							Labels: map[string]string{v1.LabelProviderFamily: family},
 						},
 					}
 					return nil
 				}),
 			},
 			queue: addFn(func(got reconcile.Request) {
-				want := reconcile.Request{NamespacedName: types.NamespacedName{Name: prName}}
+				want := reconcile.Request{Name: prName}
 				if diff := cmp.Diff(want, got); diff != "" {
 					t.Errorf("-want, +got:\n%s\n", diff)
 				}
@@ -111,10 +108,10 @@ func TestCRDEventsReconcileOwnersAndFamilies(t *testing.T) {
 	if err := v1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	old := &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "old", UID: "old-uid", Labels: map[string]string{v1.LabelProviderFamily: "old-family"}}}
-	oldFamily := &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "old-family", UID: "old-family-uid", Labels: old.Labels}}
-	next := &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "next", UID: "next-uid", Labels: map[string]string{v1.LabelProviderFamily: "next-family"}}}
-	nextFamily := &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "next-family", UID: "next-family-uid", Labels: next.Labels}}
+	old := &v1.ProviderRevision{Name: "old", UID: "old-uid", Labels: map[string]string{v1.LabelProviderFamily: "old-family"}}
+	oldFamily := &v1.ProviderRevision{Name: "old-family", UID: "old-family-uid", Labels: old.Labels}
+	next := &v1.ProviderRevision{Name: "next", UID: "next-uid", Labels: map[string]string{v1.LabelProviderFamily: "next-family"}}
+	nextFamily := &v1.ProviderRevision{Name: "next-family", UID: "next-family-uid", Labels: next.Labels}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(old, oldFamily, next, nextFamily).Build()
 	e := &EnqueueRequestForAllRevisionsInFamily{client: c}
 	h := handler.EnqueueRequestsFromMapFunc(e.ForCRD)

@@ -23,7 +23,6 @@ import (
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/structpb"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -109,7 +108,7 @@ func TestAsStruct(t *testing.T) {
 		"ConfigMap": {
 			reason: "It should be possible to convert a real, not unstructured, resource to a struct",
 			o: &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "cool-map"},
+				Name: "cool-map",
 			},
 			want: want{
 				s: MustStruct(map[string]any{
@@ -195,7 +194,7 @@ func TestFromStruct(t *testing.T) {
 			},
 			want: want{
 				o: &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{Name: "cool-map"},
+					Name: "cool-map",
 				},
 			},
 		},

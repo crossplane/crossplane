@@ -51,10 +51,8 @@ func TestCRDAsUnstructured(t *testing.T) {
 			reason: "Should build CRD with minimal required fields",
 			args: args{
 				mrd: &v1alpha1.ManagedResourceDefinition{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "databases.example.com",
-						UID:  types.UID(mrdUID),
-					},
+					Name: "databases.example.com",
+					UID:  types.UID(mrdUID),
 					Spec: v1alpha1.ManagedResourceDefinitionSpec{
 						CustomResourceDefinitionSpec: v1alpha1.CustomResourceDefinitionSpec{
 							Group: "example.com",
@@ -113,10 +111,8 @@ func TestCRDAsUnstructured(t *testing.T) {
 			reason: "Should include all optional fields when present",
 			args: args{
 				mrd: &v1alpha1.ManagedResourceDefinition{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "databases.example.com",
-						UID:  types.UID(mrdUID),
-					},
+					Name: "databases.example.com",
+					UID:  types.UID(mrdUID),
 					Spec: v1alpha1.ManagedResourceDefinitionSpec{
 						CustomResourceDefinitionSpec: v1alpha1.CustomResourceDefinitionSpec{
 							Group: "example.com",
@@ -246,10 +242,8 @@ func TestCRDAsUnstructured(t *testing.T) {
 			reason: "Should sort versions alphabetically",
 			args: args{
 				mrd: &v1alpha1.ManagedResourceDefinition{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "databases.example.com",
-						UID:  types.UID(mrdUID),
-					},
+					Name: "databases.example.com",
+					UID:  types.UID(mrdUID),
 					Spec: v1alpha1.ManagedResourceDefinitionSpec{
 						CustomResourceDefinitionSpec: v1alpha1.CustomResourceDefinitionSpec{
 							Group: "example.com",
@@ -329,18 +323,16 @@ func TestCRDAsUnstructured(t *testing.T) {
 			reason: "Should propagate controller owner from MRD to CRD",
 			args: args{
 				mrd: &v1alpha1.ManagedResourceDefinition{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "databases.example.com",
-						UID:  types.UID(mrdUID),
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								APIVersion:         "pkg.crossplane.io/v1",
-								Kind:               "ProviderRevision",
-								Name:               "provider-example-abc123",
-								UID:                types.UID(providerRevisionUID),
-								Controller:         new(true),
-								BlockOwnerDeletion: new(true),
-							},
+					Name: "databases.example.com",
+					UID:  types.UID(mrdUID),
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion:         "pkg.crossplane.io/v1",
+							Kind:               "ProviderRevision",
+							Name:               "provider-example-abc123",
+							UID:                types.UID(providerRevisionUID),
+							Controller:         new(true),
+							BlockOwnerDeletion: new(true),
 						},
 					},
 					Spec: v1alpha1.ManagedResourceDefinitionSpec{
@@ -409,10 +401,8 @@ func TestCRDAsUnstructured(t *testing.T) {
 			reason: "Should return error for invalid JSON schema",
 			args: args{
 				mrd: &v1alpha1.ManagedResourceDefinition{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "databases.example.com",
-						UID:  types.UID(mrdUID),
-					},
+					Name: "databases.example.com",
+					UID:  types.UID(mrdUID),
 					Spec: v1alpha1.ManagedResourceDefinitionSpec{
 						CustomResourceDefinitionSpec: v1alpha1.CustomResourceDefinitionSpec{
 							Group: "example.com",

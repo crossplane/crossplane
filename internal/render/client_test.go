@@ -23,7 +23,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -338,9 +337,9 @@ func TestInMemoryClientListTyped(t *testing.T) {
 	}
 
 	want := []corev1.ConfigMap{{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
-		ObjectMeta: metav1.ObjectMeta{Name: "cm-1", Namespace: "default", Labels: map[string]string{"app": "foo"}},
-		Data:       map[string]string{"cool": "very"},
+		APIVersion: "v1", Kind: "ConfigMap",
+		Name: "cm-1", Namespace: "default", Labels: map[string]string{"app": "foo"},
+		Data: map[string]string{"cool": "very"},
 	}}
 	if diff := cmp.Diff(want, got.Items); diff != "" {
 		t.Errorf("List(...): -want items, +got:\n%s", diff)

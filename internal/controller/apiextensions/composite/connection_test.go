@@ -24,7 +24,6 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -82,7 +81,7 @@ func TestSecretConnectionDetailsFetcher(t *testing.T) {
 			},
 			args: args{
 				o: &fake.Composed{
-					ConnectionSecretWriterTo: fake.ConnectionSecretWriterTo{Ref: sref},
+					Ref: sref,
 				},
 			},
 			want: want{
@@ -96,7 +95,7 @@ func TestSecretConnectionDetailsFetcher(t *testing.T) {
 			},
 			args: args{
 				o: &fake.Composed{
-					ConnectionSecretWriterTo: fake.ConnectionSecretWriterTo{Ref: sref},
+					Ref: sref,
 				},
 			},
 			want: want{
@@ -119,7 +118,7 @@ func TestSecretConnectionDetailsFetcher(t *testing.T) {
 			},
 			args: args{
 				o: &fake.Composed{
-					ConnectionSecretWriterTo: fake.ConnectionSecretWriterTo{Ref: sref},
+					Ref: sref,
 				},
 			},
 			want: want{
@@ -145,8 +144,8 @@ func TestSecretConnectionDetailsFetcher(t *testing.T) {
 			},
 			args: args{
 				o: &fake.Composed{
-					ObjectMeta:               metav1.ObjectMeta{Namespace: "baz"},
-					ConnectionSecretWriterTo: fake.ConnectionSecretWriterTo{Ref: sref},
+					Namespace: "baz",
+					Ref:       sref,
 				},
 			},
 			want: want{

@@ -21,7 +21,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -84,9 +83,7 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-fn-abc123",
-							},
+							Name: "test-fn-abc123",
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 									Package:      "example.org/test-fn:v1",
@@ -118,9 +115,7 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "different-fn-abc123",
-							},
+							Name: "different-fn-abc123",
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 									Package:      "example.org/different-fn:v1",
@@ -152,9 +147,7 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-fn-abc123",
-							},
+							Name: "test-fn-abc123",
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 									Package:      "example.org/test-fn:v1",
@@ -186,9 +179,7 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-fn-abc123",
-							},
+							Name: "test-fn-abc123",
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 									Package:      "example.org/test-fn:v1",
@@ -220,9 +211,7 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-fn-abc123",
-							},
+							Name: "test-fn-abc123",
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 									// No package reference.
@@ -254,9 +243,7 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 				MockList: test.NewMockListFn(nil, func(obj client.ObjectList) error {
 					obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "fn1-abc123",
-							},
+							Name: "fn1-abc123",
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 									Package:      "example.org/fn1:v1",
@@ -270,9 +257,7 @@ func TestRevisionCapabilityChecker(t *testing.T) {
 							},
 						},
 						{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "fn2-def456",
-							},
+							Name: "fn2-def456",
 							Spec: pkgv1.FunctionRevisionSpec{
 								PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 									Package:      "example.org/fn2:v1",

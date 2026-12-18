@@ -64,11 +64,9 @@ var (
 // RenderClusterRoles returns ClusterRoles for the supplied XRD.
 func RenderClusterRoles(d *v1.CompositeResourceDefinition) []rbacv1.ClusterRole {
 	system := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: namePrefix + d.GetName() + nameSuffixSystem,
-			Labels: map[string]string{
-				keyAggregateToSystem: valTrue,
-			},
+		Name: namePrefix + d.GetName() + nameSuffixSystem,
+		Labels: map[string]string{
+			keyAggregateToSystem: valTrue,
 		},
 		Rules: []rbacv1.PolicyRule{
 			{
@@ -94,17 +92,15 @@ func RenderClusterRoles(d *v1.CompositeResourceDefinition) []rbacv1.ClusterRole 
 	}
 
 	edit := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: namePrefix + d.GetName() + nameSuffixEdit,
-			Labels: map[string]string{
-				// Edit rules aggregate to admin too. Currently edit and admin
-				// differ only in their base roles.
-				keyAggregateToAdmin:   valTrue,
-				keyAggregateToNSAdmin: valTrue,
+		Name: namePrefix + d.GetName() + nameSuffixEdit,
+		Labels: map[string]string{
+			// Edit rules aggregate to admin too. Currently edit and admin
+			// differ only in their base roles.
+			keyAggregateToAdmin:   valTrue,
+			keyAggregateToNSAdmin: valTrue,
 
-				keyAggregateToEdit:   valTrue,
-				keyAggregateToNSEdit: valTrue,
-			},
+			keyAggregateToEdit:   valTrue,
+			keyAggregateToNSEdit: valTrue,
 		},
 		Rules: []rbacv1.PolicyRule{
 			{
@@ -119,12 +115,10 @@ func RenderClusterRoles(d *v1.CompositeResourceDefinition) []rbacv1.ClusterRole 
 	}
 
 	view := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: namePrefix + d.GetName() + nameSuffixView,
-			Labels: map[string]string{
-				keyAggregateToView:   valTrue,
-				keyAggregateToNSView: valTrue,
-			},
+		Name: namePrefix + d.GetName() + nameSuffixView,
+		Labels: map[string]string{
+			keyAggregateToView:   valTrue,
+			keyAggregateToNSView: valTrue,
 		},
 		Rules: []rbacv1.PolicyRule{
 			{
@@ -139,11 +133,9 @@ func RenderClusterRoles(d *v1.CompositeResourceDefinition) []rbacv1.ClusterRole 
 	}
 
 	browse := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: namePrefix + d.GetName() + nameSuffixBrowse,
-			Labels: map[string]string{
-				keyAggregateToBrowse: valTrue,
-			},
+		Name: namePrefix + d.GetName() + nameSuffixBrowse,
+		Labels: map[string]string{
+			keyAggregateToBrowse: valTrue,
 		},
 		Rules: []rbacv1.PolicyRule{
 			{

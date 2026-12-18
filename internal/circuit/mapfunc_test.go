@@ -93,8 +93,8 @@ func TestNewSelfDeleteResetMapFunc(t *testing.T) {
 			args: args{
 				wrapped: func(_ context.Context, _ client.Object) []reconcile.Request {
 					return []reconcile.Request{
-						{NamespacedName: types.NamespacedName{Name: "xr-1", Namespace: "ns-1"}},
-						{NamespacedName: types.NamespacedName{Name: "xr-2", Namespace: "ns-2"}},
+						{Name: "xr-1", Namespace: "ns-1"},
+						{Name: "xr-2", Namespace: "ns-2"},
 					}
 				},
 				obj: func() client.Object {
@@ -106,8 +106,8 @@ func TestNewSelfDeleteResetMapFunc(t *testing.T) {
 				}(),
 			},
 			wantRequests: []reconcile.Request{
-				{NamespacedName: types.NamespacedName{Name: "xr-1", Namespace: "ns-1"}},
-				{NamespacedName: types.NamespacedName{Name: "xr-2", Namespace: "ns-2"}},
+				{Name: "xr-1", Namespace: "ns-1"},
+				{Name: "xr-2", Namespace: "ns-2"},
 			},
 			wantResetTargets: []types.NamespacedName{
 				{Name: "xr-1", Namespace: "ns-1"},
