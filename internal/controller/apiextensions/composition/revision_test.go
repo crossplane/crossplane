@@ -29,9 +29,7 @@ import (
 
 func TestNewCompositionRevision(t *testing.T) {
 	comp := &v1.Composition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "coolcomp",
-		},
+		Name: "coolcomp",
 	}
 
 	var (
@@ -41,20 +39,18 @@ func TestNewCompositionRevision(t *testing.T) {
 
 	ctrl := true
 	want := &v1.CompositionRevision{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: fmt.Sprintf("%s-%s", comp.GetName(), hash[0:7]),
-			Labels: map[string]string{
-				v1.LabelCompositionName: comp.GetName(),
-				v1.LabelCompositionHash: hash[0:63],
-			},
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion:         v1.SchemeGroupVersion.String(),
-				Kind:               v1.CompositionKind,
-				Name:               comp.GetName(),
-				Controller:         &ctrl,
-				BlockOwnerDeletion: &ctrl,
-			}},
+		Name: fmt.Sprintf("%s-%s", comp.GetName(), hash[0:7]),
+		Labels: map[string]string{
+			v1.LabelCompositionName: comp.GetName(),
+			v1.LabelCompositionHash: hash[0:63],
 		},
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion:         v1.SchemeGroupVersion.String(),
+			Kind:               v1.CompositionKind,
+			Name:               comp.GetName(),
+			Controller:         &ctrl,
+			BlockOwnerDeletion: &ctrl,
+		}},
 		// NOTE(negz): We're intentionally not testing most of the spec of this
 		// type. We don't want to test generated code, and we've historically
 		// demonstrated that it's tough to remember to update these conversion
@@ -72,14 +68,12 @@ func TestNewCompositionRevision(t *testing.T) {
 
 func TestNewCompositionRevisionPropagatesLabelsAndAnnotations(t *testing.T) {
 	comp := &v1.Composition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "coolcomp",
-			Annotations: map[string]string{
-				"foo": "bar",
-			},
-			Labels: map[string]string{
-				"baz": "qux",
-			},
+		Name: "coolcomp",
+		Annotations: map[string]string{
+			"foo": "bar",
+		},
+		Labels: map[string]string{
+			"baz": "qux",
 		},
 	}
 

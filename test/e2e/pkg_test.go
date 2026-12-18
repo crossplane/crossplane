@@ -173,7 +173,7 @@ func TestProviderUpgrade(t *testing.T) {
 			// https://github.com/crossplane/crossplane/issues/6804
 			Assess("CRDOwnerReferencesUpdated",
 				funcs.ResourceValidatedWithin(1*time.Minute,
-					&k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"}},
+					&k8sapiextensionsv1.CustomResourceDefinition{Name: "nopresources.nop.crossplane.io"},
 					func(obj k8s.Object) bool {
 						crd := obj.(*k8sapiextensionsv1.CustomResourceDefinition)
 
@@ -313,7 +313,7 @@ func TestProviderUpgradeInactiveRevisionHoldsControl(t *testing.T) {
 				// Wait for the pause to take effect, so the revision can't
 				// relinquish control once the upgrade deactivates it.
 				return funcs.ResourceHasConditionWithin(1*time.Minute,
-					&pkgv1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: outgoingName}},
+					&pkgv1.ProviderRevision{Name: outgoingName},
 					xpv2.ReconcilePaused(),
 				)(ctx, t, c)
 			}).
@@ -466,35 +466,29 @@ func TestDeploymentRuntimeConfig(t *testing.T) {
 			).
 			Assess("ServiceAccountNamedProperly",
 				funcs.ResourceCreatedWithin(10*time.Second, &corev1.ServiceAccount{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "ibelieveicanfly",
-						Namespace: namespace,
-					},
+					Name:      "ibelieveicanfly",
+					Namespace: namespace,
 				})).
 			Assess("ServiceNamedProperly",
 				funcs.ResourceCreatedWithin(10*time.Second, &corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "letscomplicateitfurther",
-						Namespace: namespace,
-					},
+					Name:      "letscomplicateitfurther",
+					Namespace: namespace,
 				})).
 			Assess("DeploymentNamedProperly",
 				funcs.ResourceCreatedWithin(10*time.Second, &appsv1.Deployment{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "iamfreetochoose",
-						Namespace: namespace,
-					},
+					Name:      "iamfreetochoose",
+					Namespace: namespace,
 				})).
 			Assess("DeploymentHasSpecFromDeploymentRuntimeConfig", funcs.AllOf(
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "iamfreetochoose", Namespace: namespace}}, "spec.replicas", int64(2)),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "iamfreetochoose", Namespace: namespace}}, "spec.template.metadata.labels.some-pod-labels", "cool-label"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "iamfreetochoose", Namespace: namespace}}, "spec.template.metadata.annotations.some-pod-annotations", "cool-annotation"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "iamfreetochoose", Namespace: namespace}}, "spec.template.spec.containers[0].resources.limits.memory", "2Gi"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "iamfreetochoose", Namespace: namespace}}, "spec.template.spec.containers[0].resources.limits.memory", "2Gi"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "iamfreetochoose", Namespace: namespace}}, "spec.template.spec.containers[0].resources.requests.cpu", "100m"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "iamfreetochoose", Namespace: namespace}}, "spec.template.spec.containers[0].volumeMounts[0].name", "shared-volume"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "iamfreetochoose", Namespace: namespace}}, "spec.template.spec.containers[1].name", "sidecar"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "iamfreetochoose", Namespace: namespace}}, "spec.template.spec.volumes[0].name", "shared-volume"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "iamfreetochoose", Namespace: namespace}, "spec.replicas", int64(2)),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "iamfreetochoose", Namespace: namespace}, "spec.template.metadata.labels.some-pod-labels", "cool-label"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "iamfreetochoose", Namespace: namespace}, "spec.template.metadata.annotations.some-pod-annotations", "cool-annotation"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "iamfreetochoose", Namespace: namespace}, "spec.template.spec.containers[0].resources.limits.memory", "2Gi"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "iamfreetochoose", Namespace: namespace}, "spec.template.spec.containers[0].resources.limits.memory", "2Gi"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "iamfreetochoose", Namespace: namespace}, "spec.template.spec.containers[0].resources.requests.cpu", "100m"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "iamfreetochoose", Namespace: namespace}, "spec.template.spec.containers[0].volumeMounts[0].name", "shared-volume"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "iamfreetochoose", Namespace: namespace}, "spec.template.spec.containers[1].name", "sidecar"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "iamfreetochoose", Namespace: namespace}, "spec.template.spec.volumes[0].name", "shared-volume"),
 			)).
 			WithTeardown("DeleteXR", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "xr.yaml", metav1.DeletePropagationForeground),
@@ -539,59 +533,47 @@ func TestImageConfigRuntimeConfig(t *testing.T) {
 				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "function.yaml", pkgv1.Healthy(), pkgv1.Active())).
 			Assess("ServiceAccountNamedFromImageConfig",
 				funcs.ResourceCreatedWithin(10*time.Second, &corev1.ServiceAccount{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "image-config-sa",
-						Namespace: namespace,
-					},
+					Name:      "image-config-sa",
+					Namespace: namespace,
 				})).
 			Assess("ServiceNamedFromImageConfig",
 				funcs.ResourceCreatedWithin(10*time.Second, &corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "image-config-service",
-						Namespace: namespace,
-					},
+					Name:      "image-config-service",
+					Namespace: namespace,
 				})).
 			Assess("DeploymentNamedFromImageConfig",
 				funcs.ResourceCreatedWithin(10*time.Second, &appsv1.Deployment{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "image-config-deployment",
-						Namespace: namespace,
-					},
+					Name:      "image-config-deployment",
+					Namespace: namespace,
 				})).
 			Assess("DeploymentHasSpecFromImageConfigRuntimeConfig", funcs.AllOf(
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "image-config-deployment", Namespace: namespace}}, "spec.replicas", int64(3)),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "image-config-deployment", Namespace: namespace}}, "spec.template.metadata.labels.image-config-label", "from-image-config"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "image-config-deployment", Namespace: namespace}}, "spec.template.metadata.annotations.image-config-annotation", "applied-via-image-config"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "image-config-deployment", Namespace: namespace}}, "spec.template.spec.containers[0].resources.limits.memory", "1Gi"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "image-config-deployment", Namespace: namespace}}, "spec.template.spec.containers[0].resources.requests.cpu", "50m"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "image-config-deployment", Namespace: namespace}, "spec.replicas", int64(3)),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "image-config-deployment", Namespace: namespace}, "spec.template.metadata.labels.image-config-label", "from-image-config"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "image-config-deployment", Namespace: namespace}, "spec.template.metadata.annotations.image-config-annotation", "applied-via-image-config"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "image-config-deployment", Namespace: namespace}, "spec.template.spec.containers[0].resources.limits.memory", "1Gi"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "image-config-deployment", Namespace: namespace}, "spec.template.spec.containers[0].resources.requests.cpu", "50m"),
 			)).
 			Assess("FunctionServiceAccountNamedFromImageConfig",
 				funcs.ResourceCreatedWithin(10*time.Second, &corev1.ServiceAccount{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "function-image-config-sa",
-						Namespace: namespace,
-					},
+					Name:      "function-image-config-sa",
+					Namespace: namespace,
 				})).
 			Assess("FunctionServiceNamedFromImageConfig",
 				funcs.ResourceCreatedWithin(10*time.Second, &corev1.Service{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "function-image-config-service",
-						Namespace: namespace,
-					},
+					Name:      "function-image-config-service",
+					Namespace: namespace,
 				})).
 			Assess("FunctionDeploymentNamedFromImageConfig",
 				funcs.ResourceCreatedWithin(10*time.Second, &appsv1.Deployment{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "function-image-config-deployment",
-						Namespace: namespace,
-					},
+					Name:      "function-image-config-deployment",
+					Namespace: namespace,
 				})).
 			Assess("FunctionDeploymentHasSpecFromImageConfigRuntimeConfig", funcs.AllOf(
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "function-image-config-deployment", Namespace: namespace}}, "spec.replicas", int64(2)),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "function-image-config-deployment", Namespace: namespace}}, "spec.template.metadata.labels.function-image-config-label", "from-function-image-config"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "function-image-config-deployment", Namespace: namespace}}, "spec.template.metadata.annotations.function-image-config-annotation", "applied-via-function-image-config"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "function-image-config-deployment", Namespace: namespace}}, "spec.template.spec.containers[0].resources.limits.memory", "512Mi"),
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "function-image-config-deployment", Namespace: namespace}}, "spec.template.spec.containers[0].resources.requests.cpu", "25m"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "function-image-config-deployment", Namespace: namespace}, "spec.replicas", int64(2)),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "function-image-config-deployment", Namespace: namespace}, "spec.template.metadata.labels.function-image-config-label", "from-function-image-config"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "function-image-config-deployment", Namespace: namespace}, "spec.template.metadata.annotations.function-image-config-annotation", "applied-via-function-image-config"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "function-image-config-deployment", Namespace: namespace}, "spec.template.spec.containers[0].resources.limits.memory", "512Mi"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "function-image-config-deployment", Namespace: namespace}, "spec.template.spec.containers[0].resources.requests.cpu", "25m"),
 			)).
 			WithTeardown("DeleteConfiguration", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration.yaml", metav1.DeletePropagationForeground),
@@ -601,7 +583,7 @@ func TestImageConfigRuntimeConfig(t *testing.T) {
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-dependency.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(3*time.Minute, manifests, "provider-dependency.yaml"),
 				// Ensure the CRD installed by provider-nop is also gone.
-				funcs.ResourceDeletedWithin(3*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"}}),
+				funcs.ResourceDeletedWithin(3*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{Name: "nopresources.nop.crossplane.io"}),
 			)).
 			WithTeardown("DeleteFunction", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "function.yaml", metav1.DeletePropagationForeground),
@@ -646,10 +628,10 @@ func TestExternallyManagedServiceAccount(t *testing.T) {
 				funcs.ResourcesHaveFieldValueWithin(1*time.Minute, manifests, "xr.yaml", "status.coolerField", "I'M COOLER!"),
 			).
 			Assess("ExternalServiceAccountIsNotOwned",
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "external-sa", Namespace: namespace}}, "metadata.ownerReferences", funcs.NotFound),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &corev1.ServiceAccount{Name: "external-sa", Namespace: namespace}, "metadata.ownerReferences", funcs.NotFound),
 			).
 			Assess("DeploymentHasSpecFromDeploymentRuntimeConfig",
-				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "provider-runtime", Namespace: namespace}}, "spec.template.spec.serviceAccountName", "external-sa"),
+				funcs.ResourceHasFieldValueWithin(10*time.Second, &appsv1.Deployment{Name: "provider-runtime", Namespace: namespace}, "spec.template.spec.serviceAccountName", "external-sa"),
 			).
 			WithTeardown("DeleteXR", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "xr.yaml", metav1.DeletePropagationForeground),
@@ -723,7 +705,7 @@ func TestUpgradeDependencyVersion(t *testing.T) {
 			Assess("UpdateConfiguration",
 				funcs.ApplyResources(FieldManager, manifests, "configuration-updated.yaml")).
 			Assess("ProviderUpgradedToNewVersionAndHealthy", funcs.AllOf(
-				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-contrib-provider-nop"}}, "spec.package", "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1"),
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Provider{Name: "crossplane-contrib-provider-nop"}, "spec.package", "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1"),
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "provider.yaml", pkgv1.Healthy(), pkgv1.Active()))).
 			Assess("ConfigurationIsStillHealthy",
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "configuration-updated.yaml", pkgv1.Healthy(), pkgv1.Active())).
@@ -774,9 +756,9 @@ func TestUpgradeDependencyVersionSharedTransitive(t *testing.T) {
 			Assess("UpdateConfigurationB",
 				funcs.ApplyResources(FieldManager, manifests, "configuration-b-updated.yaml")).
 			Assess("DepsUpgradedToNewVersionAndHealthy", funcs.AllOf(
-				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Configuration{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-e2e-transitive-dep1"}}, "spec.package", "xpkg.crossplane.io/crossplane/e2e-transitive-dep1:v0.0.2"),
-				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Configuration{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-e2e-transitive-dep2"}}, "spec.package", "xpkg.crossplane.io/crossplane/e2e-transitive-dep2:v0.0.2"),
-				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Configuration{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-e2e-transitive-transitive"}}, "spec.package", "xpkg.crossplane.io/crossplane/e2e-transitive-transitive:v0.0.2"),
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Configuration{Name: "crossplane-e2e-transitive-dep1"}, "spec.package", "xpkg.crossplane.io/crossplane/e2e-transitive-dep1:v0.0.2"),
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Configuration{Name: "crossplane-e2e-transitive-dep2"}, "spec.package", "xpkg.crossplane.io/crossplane/e2e-transitive-dep2:v0.0.2"),
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Configuration{Name: "crossplane-e2e-transitive-transitive"}, "spec.package", "xpkg.crossplane.io/crossplane/e2e-transitive-transitive:v0.0.2"),
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "deps.yaml", pkgv1.Healthy(), pkgv1.Active()),
 			)).
 			Assess("ConfigurationsAreStillHealthy", funcs.AllOf(
@@ -832,9 +814,9 @@ func TestUpgradeDependencyVersionSharedTransitiveNoop(t *testing.T) {
 			Assess("UpdateConfigurationB",
 				funcs.ApplyResources(FieldManager, manifests, "configuration-b-updated.yaml")).
 			Assess("DepsUpgradedToNewVersionAndHealthy", funcs.AllOf(
-				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Configuration{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-e2e-transitive-dep1"}}, "spec.package", "xpkg.crossplane.io/crossplane/e2e-transitive-dep1:v0.0.3"),
-				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Configuration{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-e2e-transitive-dep2"}}, "spec.package", "xpkg.crossplane.io/crossplane/e2e-transitive-dep2:v0.0.3"),
-				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Configuration{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-e2e-transitive-transitive"}}, "spec.package", "xpkg.crossplane.io/crossplane/e2e-transitive-transitive:v0.0.3"),
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Configuration{Name: "crossplane-e2e-transitive-dep1"}, "spec.package", "xpkg.crossplane.io/crossplane/e2e-transitive-dep1:v0.0.3"),
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Configuration{Name: "crossplane-e2e-transitive-dep2"}, "spec.package", "xpkg.crossplane.io/crossplane/e2e-transitive-dep2:v0.0.3"),
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Configuration{Name: "crossplane-e2e-transitive-transitive"}, "spec.package", "xpkg.crossplane.io/crossplane/e2e-transitive-transitive:v0.0.3"),
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "deps.yaml", pkgv1.Healthy(), pkgv1.Active()),
 			)).
 			Assess("ConfigurationsAreStillHealthy", funcs.AllOf(
@@ -881,7 +863,7 @@ func TestUpgradeDependencyDigest(t *testing.T) {
 			Assess("UpdateConfiguration",
 				funcs.ApplyResources(FieldManager, manifests, "configuration-updated.yaml")).
 			Assess("ProviderUpgradedToNewDigestAndHealthy", funcs.AllOf(
-				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-contrib-provider-nop"}}, "spec.package", "xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904"),
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Provider{Name: "crossplane-contrib-provider-nop"}, "spec.package", "xpkg.upbound.io/crossplane-contrib/provider-nop@sha256:ecc25c121431dfc7058754427f97c034ecde26d4aafa0da16d258090e0443904"),
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "provider.yaml", pkgv1.Healthy(), pkgv1.Active()))).
 			Assess("ConfigurationIsStillHealthy",
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "configuration-updated.yaml", pkgv1.Healthy(), pkgv1.Active())).
@@ -927,7 +909,7 @@ func TestUpgradeAlreadyExistsDependency(t *testing.T) {
 			Assess("ConfigurationIsHealthy",
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "configuration.yaml", pkgv1.Healthy(), pkgv1.Active())).
 			Assess("ProviderUpgradedToNewVersionAndHealthy", funcs.AllOf(
-				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "cool-provider"}}, "spec.package", "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1"),
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Provider{Name: "cool-provider"}, "spec.package", "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.2.1"),
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "provider.yaml", pkgv1.Healthy(), pkgv1.Active()))).
 			Assess("ConfigurationIsStillHealthy",
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "configuration.yaml", pkgv1.Healthy(), pkgv1.Active())).
@@ -1017,7 +999,7 @@ func TestDowngrade(t *testing.T) {
 			Assess("RequiredConfigurationIsHealthy",
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "configuration-nop.yaml", pkgv1.Healthy(), pkgv1.Active())).
 			Assess("ProviderDowngradedToNewVersionAndHealthy", funcs.AllOf(
-				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-contrib-provider-nop"}}, "spec.package", "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1"),
+				funcs.ResourceHasFieldValueWithin(2*time.Minute, &pkgv1.Provider{Name: "crossplane-contrib-provider-nop"}, "spec.package", "xpkg.upbound.io/crossplane-contrib/provider-nop:v0.3.1"),
 				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "provider.yaml", pkgv1.Healthy(), pkgv1.Active()))).
 			WithTeardown("DeleteConfiguration", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "configuration.yaml", metav1.DeletePropagationForeground),
@@ -1071,7 +1053,7 @@ func TestImageConfigAuth(t *testing.T) {
 				// We wait until the configuration revision is gone, otherwise
 				// the provider we will be deleting next might come back as a
 				// result of the configuration revision being reconciled again.
-				funcs.ResourceDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevision{ObjectMeta: metav1.ObjectMeta{Name: "e2e-configuration-with-private-dependency-e5b6aa4500c3"}}),
+				funcs.ResourceDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevision{Name: "e2e-configuration-with-private-dependency-e5b6aa4500c3"}),
 			)).
 			// Dependencies are not automatically deleted.
 			WithTeardown("DeleteProvider", funcs.AllOf(
@@ -1080,7 +1062,7 @@ func TestImageConfigAuth(t *testing.T) {
 				// Provider is a copy of provider-nop, so waiting until nop
 				// CRD is gone is sufficient to ensure the provider completely
 				// deleted including all revisions.
-				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"}}),
+				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{Name: "nopresources.nop.crossplane.io"}),
 			)).Feature(),
 	)
 }
@@ -1107,12 +1089,12 @@ func TestImageConfigVerificationWithKey(t *testing.T) {
 			Assess("SignatureVerificationFailed", funcs.AllOf(
 				// Verification fails before the revision is created, so only the
 				// Configuration exists and it's stuck unpacking.
-				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Configuration{ObjectMeta: metav1.ObjectMeta{Name: "e2e-configuration-signed-with-key"}}, pkgv1.Unpacking(), pkgv1.Unhealthy()),
+				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Configuration{Name: "e2e-configuration-signed-with-key"}, pkgv1.Unpacking(), pkgv1.Unhealthy()),
 			)).
 			Assess("SignatureVerificationSucceeded", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "configuration-signed.yaml"),
-				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.ConfigurationRevision{ObjectMeta: metav1.ObjectMeta{Name: "e2e-configuration-signed-with-key-1765fb139d01"}}, pkgv1.RevisionHealthy()),
-				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Configuration{ObjectMeta: metav1.ObjectMeta{Name: "e2e-configuration-signed-with-key"}}, pkgv1.Active(), pkgv1.Healthy()),
+				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.ConfigurationRevision{Name: "e2e-configuration-signed-with-key-1765fb139d01"}, pkgv1.RevisionHealthy()),
+				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Configuration{Name: "e2e-configuration-signed-with-key"}, pkgv1.Active(), pkgv1.Healthy()),
 			)).
 			WithTeardown("DeletePackageAndImageConfig", funcs.AllOf(
 				funcs.DeleteResources(manifests, "image-config.yaml"),
@@ -1144,12 +1126,12 @@ func TestImageConfigVerificationKeyless(t *testing.T) {
 			Assess("SignatureVerificationFailed", funcs.AllOf(
 				// Verification fails before the revision is created, so only the
 				// Provider exists and it's stuck unpacking.
-				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "e2e-provider-signed-keyless"}}, pkgv1.Unpacking(), pkgv1.Unhealthy()),
+				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Provider{Name: "e2e-provider-signed-keyless"}, pkgv1.Unpacking(), pkgv1.Unhealthy()),
 			)).
 			Assess("SignatureVerificationSucceeded", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "provider-signed.yaml"),
-				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "e2e-provider-signed-keyless-37f3300ebfa7"}}, pkgv1.RevisionHealthy()),
-				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "e2e-provider-signed-keyless"}}, pkgv1.Active(), pkgv1.Healthy()),
+				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.ProviderRevision{Name: "e2e-provider-signed-keyless-37f3300ebfa7"}, pkgv1.RevisionHealthy()),
+				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Provider{Name: "e2e-provider-signed-keyless"}, pkgv1.Active(), pkgv1.Healthy()),
 			)).
 			WithTeardown("DeletePackageAndImageConfig", funcs.AllOf(
 				funcs.DeleteResources(manifests, "image-config.yaml"),
@@ -1158,7 +1140,7 @@ func TestImageConfigVerificationKeyless(t *testing.T) {
 				// Providers are a copy of provider-nop, so waiting until nop
 				// CRD is gone is sufficient to ensure the provider completely
 				// deleted including all revisions.
-				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"}}),
+				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{Name: "nopresources.nop.crossplane.io"}),
 			)).Feature(),
 	)
 }
@@ -1186,12 +1168,12 @@ func TestImageConfigAttestationVerificationPrivateKeylessCosignV2(t *testing.T) 
 			Assess("SignatureVerificationFailed", funcs.AllOf(
 				// Verification fails before the revision is created, so only the
 				// Provider exists and it's stuck unpacking.
-				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "e2e-private-provider-signed-keyless-v2"}}, pkgv1.Unpacking(), pkgv1.Unhealthy()),
+				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Provider{Name: "e2e-private-provider-signed-keyless-v2"}, pkgv1.Unpacking(), pkgv1.Unhealthy()),
 			)).
 			Assess("SignatureVerificationSucceeded", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "provider-signed-cosign-v2.yaml"),
-				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "e2e-private-provider-signed-keyless-v2-37f3300ebfa7"}}, pkgv1.RevisionHealthy()),
-				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "e2e-private-provider-signed-keyless-v2"}}, pkgv1.Active(), pkgv1.Healthy()),
+				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.ProviderRevision{Name: "e2e-private-provider-signed-keyless-v2-37f3300ebfa7"}, pkgv1.RevisionHealthy()),
+				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Provider{Name: "e2e-private-provider-signed-keyless-v2"}, pkgv1.Active(), pkgv1.Healthy()),
 			)).
 			WithTeardown("DeletePackageAndImageConfig", funcs.AllOf(
 				funcs.DeleteResources(manifests, "image-config.yaml"),
@@ -1200,7 +1182,7 @@ func TestImageConfigAttestationVerificationPrivateKeylessCosignV2(t *testing.T) 
 				// Providers are a copy of provider-nop, so waiting until nop
 				// CRD is gone is sufficient to ensure the provider completely
 				// deleted including all revisions.
-				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"}}),
+				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{Name: "nopresources.nop.crossplane.io"}),
 			)).Feature(),
 	)
 }
@@ -1223,8 +1205,8 @@ func TestImageConfigAttestationVerificationPrivateKeylessCosignV3(t *testing.T) 
 			)).
 			Assess("SignatureVerificationSucceeded", funcs.AllOf(
 				funcs.ApplyResources(FieldManager, manifests, "provider-signed-cosign-v3.yaml"),
-				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "e2e-private-provider-signed-keyless-v3-37f3300ebfa7"}}, pkgv1.RevisionHealthy()),
-				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Provider{ObjectMeta: metav1.ObjectMeta{Name: "e2e-private-provider-signed-keyless-v3"}}, pkgv1.Active(), pkgv1.Healthy()),
+				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.ProviderRevision{Name: "e2e-private-provider-signed-keyless-v3-37f3300ebfa7"}, pkgv1.RevisionHealthy()),
+				funcs.ResourceHasConditionWithin(2*time.Minute, &pkgv1.Provider{Name: "e2e-private-provider-signed-keyless-v3"}, pkgv1.Active(), pkgv1.Healthy()),
 			)).
 			WithTeardown("DeletePackageAndImageConfig", funcs.AllOf(
 				funcs.DeleteResources(manifests, "image-config.yaml"),
@@ -1233,7 +1215,7 @@ func TestImageConfigAttestationVerificationPrivateKeylessCosignV3(t *testing.T) 
 				// Providers are a copy of provider-nop, so waiting until nop
 				// CRD is gone is sufficient to ensure the provider completely
 				// deleted including all revisions.
-				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"}}),
+				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{Name: "nopresources.nop.crossplane.io"}),
 			)).Feature(),
 	)
 }
@@ -1277,7 +1259,7 @@ func TestImageConfigRewrite(t *testing.T) {
 				// We wait until the configuration revision is gone, otherwise
 				// the provider we will be deleting next might come back as a
 				// result of the configuration revision being reconciled again.
-				funcs.ResourceDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevision{ObjectMeta: metav1.ObjectMeta{Name: "e2e-rewrite-8c444e8bcd1e"}}),
+				funcs.ResourceDeletedWithin(1*time.Minute, &pkgv1.ConfigurationRevision{Name: "e2e-rewrite-8c444e8bcd1e"}),
 			)).
 			// Dependencies are not automatically deleted.
 			WithTeardown("DeleteProvider", funcs.AllOf(
@@ -1286,7 +1268,7 @@ func TestImageConfigRewrite(t *testing.T) {
 				// Provider is provider-nop, so waiting until nop CRD is gone is
 				// sufficient to ensure the provider completely deleted
 				// including all revisions.
-				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"}}),
+				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{Name: "nopresources.nop.crossplane.io"}),
 			)).Feature(),
 	)
 }
@@ -1309,7 +1291,7 @@ func TestCommonAnnotationsAndLabels(t *testing.T) {
 			WithTeardown("DeleteProvider", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "provider-common-annotations-and-labels.yaml", metav1.DeletePropagationForeground),
 				funcs.ResourcesDeletedWithin(1*time.Minute, manifests, "provider-common-annotations-and-labels.yaml"),
-				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "nopresources.nop.crossplane.io"}}),
+				funcs.ResourceDeletedWithin(2*time.Minute, &k8sapiextensionsv1.CustomResourceDefinition{Name: "nopresources.nop.crossplane.io"}),
 			)).
 			Feature(),
 	)

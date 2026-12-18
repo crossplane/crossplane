@@ -147,12 +147,10 @@ func (h *Handler) Handle(ctx context.Context, request admission.Request) admissi
 		}
 
 		return admission.Response{
-			AdmissionResponse: admissionv1.AdmissionResponse{
-				Allowed: false,
-				Result: &metav1.Status{
-					Code:   int32(http.StatusConflict),
-					Reason: metav1.StatusReason(msg),
-				},
+			Allowed: false,
+			Result: &metav1.Status{
+				Code:   int32(http.StatusConflict),
+				Reason: metav1.StatusReason(msg),
 			},
 		}
 	default:

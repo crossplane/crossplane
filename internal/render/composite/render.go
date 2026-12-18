@@ -220,10 +220,10 @@ func Render(ctx context.Context, log logging.Logger, in *renderv1alpha1.Composit
 		composite.WithLogger(log),
 	)
 
-	req := reconcile.Request{NamespacedName: types.NamespacedName{
+	req := reconcile.Request{
 		Namespace: xr.GetNamespace(),
 		Name:      xr.GetName(),
-	}}
+	}
 
 	_, rerr := r.Reconcile(ctx, req)
 

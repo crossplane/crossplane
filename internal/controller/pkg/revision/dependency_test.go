@@ -22,7 +22,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -175,9 +174,7 @@ func TestResolve(t *testing.T) {
 				},
 				meta: &pkgmetav1.Configuration{},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.1",
 						DesiredState: v1.PackageRevisionActive,
@@ -227,9 +224,7 @@ func TestResolve(t *testing.T) {
 				},
 				meta: &pkgmetav1.Configuration{},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.2",
 						DesiredState: v1.PackageRevisionActive,
@@ -280,9 +275,7 @@ func TestResolve(t *testing.T) {
 					},
 				},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.1",
 						DesiredState: v1.PackageRevisionActive,
@@ -336,14 +329,10 @@ func TestResolve(t *testing.T) {
 							MockInit: func(_ []dag.Node) ([]dag.Node, error) {
 								return []dag.Node{
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package: "not-here-2",
-										},
+										Package: "not-here-2",
 									},
 									&dag.DependencyNode{
-										Dependency: v1beta1.Dependency{
-											Package: "not-here-3",
-										},
+										Package: "not-here-3",
 									},
 								}, nil
 							},
@@ -373,9 +362,7 @@ func TestResolve(t *testing.T) {
 					},
 				},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.1",
 						DesiredState: v1.PackageRevisionActive,
@@ -440,18 +427,14 @@ func TestResolve(t *testing.T) {
 							MockGetNode: func(s string) (dag.Node, error) {
 								if s == "not-here-1" {
 									return &dag.PackageNode{
-										LockPackage: v1beta1.LockPackage{
-											Source:  "not-here-1",
-											Version: "v0.0.1",
-										},
+										Source:  "not-here-1",
+										Version: "v0.0.1",
 									}, nil
 								}
 								if s == "not-here-2" {
 									return &dag.PackageNode{
-										LockPackage: v1beta1.LockPackage{
-											Source:  "not-here-2",
-											Version: "v0.0.1",
-										},
+										Source:  "not-here-2",
+										Version: "v0.0.1",
 									}, nil
 								}
 								return nil, nil
@@ -477,9 +460,7 @@ func TestResolve(t *testing.T) {
 					},
 				},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.1",
 						DesiredState: v1.PackageRevisionActive,
@@ -553,26 +534,20 @@ func TestResolve(t *testing.T) {
 							MockGetNode: func(s string) (dag.Node, error) {
 								if s == "not-here-1" {
 									return &dag.PackageNode{
-										LockPackage: v1beta1.LockPackage{
-											Source:  "not-here-1",
-											Version: "v0.20.0",
-										},
+										Source:  "not-here-1",
+										Version: "v0.20.0",
 									}, nil
 								}
 								if s == "not-here-2" {
 									return &dag.PackageNode{
-										LockPackage: v1beta1.LockPackage{
-											Source:  "not-here-2",
-											Version: "v0.100.1",
-										},
+										Source:  "not-here-2",
+										Version: "v0.100.1",
 									}, nil
 								}
 								if s == "function-not-here-1" {
 									return &dag.PackageNode{
-										LockPackage: v1beta1.LockPackage{
-											Source:  "function-not-here-1",
-											Version: "v0.1.0",
-										},
+										Source:  "function-not-here-1",
+										Version: "v0.1.0",
 									}, nil
 								}
 
@@ -603,9 +578,7 @@ func TestResolve(t *testing.T) {
 					},
 				},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.1",
 						DesiredState: v1.PackageRevisionActive,
@@ -663,9 +636,7 @@ func TestResolve(t *testing.T) {
 				},
 				meta: &pkgmetav1.Configuration{},
 				pr: &v1.ConfigurationRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "config-nop-a-abc123",
-					},
+					Name: "config-nop-a-abc123",
 					Spec: v1.PackageRevisionSpec{
 						Package:      "xpkg.crossplane.io/hasheddan/config-nop-a:v0.0.1",
 						DesiredState: v1.PackageRevisionActive,

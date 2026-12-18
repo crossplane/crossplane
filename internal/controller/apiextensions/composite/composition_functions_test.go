@@ -31,14 +31,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
-	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
@@ -323,44 +321,36 @@ func TestFunctionCompose(t *testing.T) {
 					Events: []TargetedEvent{
 						// The event with minimum values.
 						{
-							Event: event.Event{
-								Type:    "Normal",
-								Reason:  "ComposeResources",
-								Message: "A result before the fatal result with the default Reason.",
-							},
-							Detail: "Pipeline step \"run-cool-function\"",
-							Target: CompositionTargetComposite,
+							Type:    "Normal",
+							Reason:  "ComposeResources",
+							Message: "A result before the fatal result with the default Reason.",
+							Detail:  "Pipeline step \"run-cool-function\"",
+							Target:  CompositionTargetComposite,
 						},
 						// The event that provides all possible values.
 						{
-							Event: event.Event{
-								Type:    "Normal",
-								Reason:  "SomeReason",
-								Message: "A result before the fatal result with a specific Reason.",
-							},
-							Detail: "Pipeline step \"run-cool-function\"",
-							Target: CompositionTargetCompositeAndClaim,
+							Type:    "Normal",
+							Reason:  "SomeReason",
+							Message: "A result before the fatal result with a specific Reason.",
+							Detail:  "Pipeline step \"run-cool-function\"",
+							Target:  CompositionTargetCompositeAndClaim,
 						},
 					},
 					Conditions: []TargetedCondition{
 						// The condition with minimum values.
 						{
-							Condition: xpv2.Condition{
-								Type:   "DatabaseReady",
-								Status: "False",
-								Reason: "Creating",
-							},
+							Type:   "DatabaseReady",
+							Status: "False",
+							Reason: "Creating",
 							Target: CompositionTargetComposite,
 						},
 						// The condition that provides all possible values.
 						{
-							Condition: xpv2.Condition{
-								Type:    "DeploymentReady",
-								Status:  "True",
-								Reason:  "Available",
-								Message: "The deployment is ready.",
-							},
-							Target: CompositionTargetCompositeAndClaim,
+							Type:    "DeploymentReady",
+							Status:  "True",
+							Reason:  "Available",
+							Message: "The deployment is ready.",
+							Target:  CompositionTargetCompositeAndClaim,
 						},
 					},
 				},
@@ -518,13 +508,11 @@ func TestFunctionCompose(t *testing.T) {
 				err: xerrors.ComposedResourceError{
 					Message: fmt.Sprintf(errFmtGenerateName, "cool-resource"),
 					Composed: &composed.Unstructured{
-						Unstructured: unstructured.Unstructured{
-							Object: map[string]any{
-								"apiVersion": "test.crossplane.io/v1",
-								"kind":       "CoolComposed",
-								"metadata": map[string]any{
-									"generateName": "parent-xr-",
-								},
+						Object: map[string]any{
+							"apiVersion": "test.crossplane.io/v1",
+							"kind":       "CoolComposed",
+							"metadata": map[string]any{
+								"generateName": "parent-xr-",
 							},
 						},
 					},
@@ -829,12 +817,10 @@ func TestFunctionCompose(t *testing.T) {
 					Composed: []ComposedResource{{ResourceName: "ns-resource", Ready: false, Synced: true}},
 					Events: []TargetedEvent{
 						{
-							Event: event.Event{
-								Type:    "Warning",
-								Reason:  reasonNamespaceOverridden,
-								Message: "cannot create composed resource \"ns-resource\" in namespace \"other-namespace\", using XR namespace \"test-namespace\" instead",
-							},
-							Target: CompositionTargetComposite,
+							Type:    "Warning",
+							Reason:  reasonNamespaceOverridden,
+							Message: "cannot create composed resource \"ns-resource\" in namespace \"other-namespace\", using XR namespace \"test-namespace\" instead",
+							Target:  CompositionTargetComposite,
 						},
 					},
 				},
@@ -1137,11 +1123,9 @@ func TestFunctionCompose(t *testing.T) {
 				err: xerrors.ComposedResourceError{
 					Message: fmt.Sprintf(errFmtApplyCD, "uncool-resource"),
 					Composed: &composed.Unstructured{
-						Unstructured: unstructured.Unstructured{
-							Object: map[string]any{
-								"apiVersion": "test.crossplane.io/v1",
-								"kind":       "UncoolComposed",
-							},
+						Object: map[string]any{
+							"apiVersion": "test.crossplane.io/v1",
+							"kind":       "UncoolComposed",
 						},
 					},
 					Err: errBoom,
@@ -1297,7 +1281,7 @@ func TestFunctionCompose(t *testing.T) {
 						r := ComposedResourceStates{
 							"observed-resource-a": ComposedResourceState{
 								Resource: &fake.Composed{
-									ObjectMeta: metav1.ObjectMeta{Name: "observed-resource-a"},
+									Name: "observed-resource-a",
 								},
 							},
 						}
@@ -1357,60 +1341,48 @@ func TestFunctionCompose(t *testing.T) {
 					},
 					Events: []TargetedEvent{
 						{
-							Event: event.Event{
-								Type:    "Normal",
-								Reason:  "ComposeResources",
-								Message: "A normal result",
-							},
-							Detail: "Pipeline step \"run-cool-function\"",
-							Target: CompositionTargetComposite,
+							Type:    "Normal",
+							Reason:  "ComposeResources",
+							Message: "A normal result",
+							Detail:  "Pipeline step \"run-cool-function\"",
+							Target:  CompositionTargetComposite,
 						},
 						{
-							Event: event.Event{
-								Type:    "Warning",
-								Reason:  "ComposeResources",
-								Message: "A warning result",
-							},
-							Detail: "Pipeline step \"run-cool-function\"",
-							Target: CompositionTargetComposite,
+							Type:    "Warning",
+							Reason:  "ComposeResources",
+							Message: "A warning result",
+							Detail:  "Pipeline step \"run-cool-function\"",
+							Target:  CompositionTargetComposite,
 						},
 						{
-							Event: event.Event{
-								Type:    "Warning",
-								Reason:  "ComposeResources",
-								Message: "Pipeline step \"run-cool-function\" returned a result of unknown severity (assuming warning): A result of unspecified severity",
-							},
-							Target: CompositionTargetComposite,
+							Type:    "Warning",
+							Reason:  "ComposeResources",
+							Message: "Pipeline step \"run-cool-function\" returned a result of unknown severity (assuming warning): A result of unspecified severity",
+							Target:  CompositionTargetComposite,
 						},
 						{
-							Event: event.Event{
-								Type:    "Normal",
-								Reason:  "SomeReason",
-								Message: "A result with all values explicitly set.",
-							},
-							Detail: "Pipeline step \"run-cool-function\"",
-							Target: CompositionTargetCompositeAndClaim,
+							Type:    "Normal",
+							Reason:  "SomeReason",
+							Message: "A result with all values explicitly set.",
+							Detail:  "Pipeline step \"run-cool-function\"",
+							Target:  CompositionTargetCompositeAndClaim,
 						},
 					},
 					Conditions: []TargetedCondition{
 						// The condition with minimum values.
 						{
-							Condition: xpv2.Condition{
-								Type:   "DatabaseReady",
-								Status: "False",
-								Reason: "Creating",
-							},
+							Type:   "DatabaseReady",
+							Status: "False",
+							Reason: "Creating",
 							Target: CompositionTargetComposite,
 						},
 						// The condition that provides all possible values.
 						{
-							Condition: xpv2.Condition{
-								Type:    "DeploymentReady",
-								Status:  "True",
-								Reason:  "Available",
-								Message: "The deployment is ready.",
-							},
-							Target: CompositionTargetCompositeAndClaim,
+							Type:    "DeploymentReady",
+							Status:  "True",
+							Reason:  "Available",
+							Message: "The deployment is ready.",
+							Target:  CompositionTargetCompositeAndClaim,
 						},
 					},
 					TTL: 5 * time.Minute,
@@ -1981,21 +1953,17 @@ func TestGarbageCollectComposedResources(t *testing.T) {
 			},
 			args: args{
 				owner: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "cool-xr",
-					},
+					UID: "cool-xr",
 				},
 				observed: ComposedResourceStates{
 					"undesired-resource": ComposedResourceState{Resource: &fake.Composed{
-						ObjectMeta: metav1.ObjectMeta{
-							// This resource isn't controlled by the XR.
-							OwnerReferences: []metav1.OwnerReference{{
-								Controller: new(true),
-								UID:        "a-different-xr",
-								Kind:       "XR",
-								Name:       "different",
-							}},
-						},
+						// This resource isn't controlled by the XR.
+						OwnerReferences: []metav1.OwnerReference{{
+							Controller: new(true),
+							UID:        "a-different-xr",
+							Kind:       "XR",
+							Name:       "different",
+						}},
 					}},
 				},
 			},
@@ -2012,20 +1980,16 @@ func TestGarbageCollectComposedResources(t *testing.T) {
 			},
 			args: args{
 				owner: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "cool-xr",
-					},
+					UID: "cool-xr",
 				},
 				observed: ComposedResourceStates{
 					"undesired-resource": ComposedResourceState{
 						Resource: &fake.Composed{
-							ObjectMeta: metav1.ObjectMeta{
-								// This resource is controlled by the XR.
-								OwnerReferences: []metav1.OwnerReference{{
-									Controller: new(true),
-									UID:        "cool-xr",
-								}},
-							},
+							// This resource is controlled by the XR.
+							OwnerReferences: []metav1.OwnerReference{{
+								Controller: new(true),
+								UID:        "cool-xr",
+							}},
 						},
 					},
 				},
@@ -2044,20 +2008,16 @@ func TestGarbageCollectComposedResources(t *testing.T) {
 			},
 			args: args{
 				owner: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "cool-xr",
-					},
+					UID: "cool-xr",
 				},
 				observed: ComposedResourceStates{
 					"undesired-resource": ComposedResourceState{
 						Resource: &fake.Composed{
-							ObjectMeta: metav1.ObjectMeta{
-								// This resource is controlled by the XR.
-								OwnerReferences: []metav1.OwnerReference{{
-									Controller: new(true),
-									UID:        "cool-xr",
-								}},
-							},
+							// This resource is controlled by the XR.
+							OwnerReferences: []metav1.OwnerReference{{
+								Controller: new(true),
+								UID:        "cool-xr",
+							}},
 						},
 					},
 				},
@@ -2082,25 +2042,21 @@ func TestGarbageCollectComposedResources(t *testing.T) {
 			},
 			args: args{
 				owner: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "cool-xr",
-					},
+					UID: "cool-xr",
 				},
 				observed: ComposedResourceStates{
 					"undesired-resource": ComposedResourceState{
 						Resource: &fake.Composed{
-							ObjectMeta: metav1.ObjectMeta{
-								// This resource is controlled by the XR.
-								OwnerReferences: []metav1.OwnerReference{{
-									Controller: new(true),
-									UID:        "cool-xr",
-								}},
-								// With composed resource labels.
-								Labels: map[string]string{
-									xcrd.LabelKeyNamePrefixForComposed: "cool-xr",
-									xcrd.LabelKeyClaimName:             "cool-claim",
-									xcrd.LabelKeyClaimNamespace:        "cool-namespace",
-								},
+							// This resource is controlled by the XR.
+							OwnerReferences: []metav1.OwnerReference{{
+								Controller: new(true),
+								UID:        "cool-xr",
+							}},
+							// With composed resource labels.
+							Labels: map[string]string{
+								xcrd.LabelKeyNamePrefixForComposed: "cool-xr",
+								xcrd.LabelKeyClaimName:             "cool-claim",
+								xcrd.LabelKeyClaimNamespace:        "cool-namespace",
 							},
 						},
 					},
@@ -2120,20 +2076,16 @@ func TestGarbageCollectComposedResources(t *testing.T) {
 			},
 			args: args{
 				owner: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "cool-xr",
-					},
+					UID: "cool-xr",
 				},
 				observed: ComposedResourceStates{
 					"desired-resource": ComposedResourceState{
 						Resource: &fake.Composed{
-							ObjectMeta: metav1.ObjectMeta{
-								// This resource is controlled by the XR.
-								OwnerReferences: []metav1.OwnerReference{{
-									Controller: new(true),
-									UID:        "cool-xr",
-								}},
-							},
+							// This resource is controlled by the XR.
+							OwnerReferences: []metav1.OwnerReference{{
+								Controller: new(true),
+								UID:        "cool-xr",
+							}},
 						},
 					},
 				},
@@ -2182,34 +2134,26 @@ func TestUpdateResourceRefs(t *testing.T) {
 				drs: ComposedResourceStates{
 					"never-created-c": ComposedResourceState{
 						Resource: &fake.Composed{
-							ObjectMeta: metav1.ObjectMeta{
-								Namespace: "c",
-								Name:      "never-created-c-42",
-							},
+							Namespace: "c",
+							Name:      "never-created-c-42",
 						},
 					},
 					"never-created-b": ComposedResourceState{
 						Resource: &fake.Composed{
-							ObjectMeta: metav1.ObjectMeta{
-								Namespace: "b",
-								Name:      "never-created-b-42",
-							},
+							Namespace: "b",
+							Name:      "never-created-b-42",
 						},
 					},
 					"never-created-b-ns-a": ComposedResourceState{
 						Resource: &fake.Composed{
-							ObjectMeta: metav1.ObjectMeta{
-								Namespace: "a",
-								Name:      "never-created-b-42",
-							},
+							Namespace: "a",
+							Name:      "never-created-b-42",
 						},
 					},
 					"never-created-a": ComposedResourceState{
 						Resource: &fake.Composed{
-							ObjectMeta: metav1.ObjectMeta{
-								// No namespace - cluster scoped.
-								Name: "never-created-a-42",
-							},
+							// No namespace - cluster scoped.
+							Name: "never-created-a-42",
 						},
 					},
 				},
@@ -2231,44 +2175,34 @@ func TestUpdateResourceRefs(t *testing.T) {
 			reason: "We should return a consistently ordered set of references (without namespaces) suitable for a namespaced XR.",
 			args: args{
 				xr: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{
-						// We take the presence of a namespace to mean the XR
-						// is namespaced.
-						Namespace: "default",
-					},
+					// We take the presence of a namespace to mean the XR
+					// is namespaced.
+					Namespace: "default",
 				},
 				drs: ComposedResourceStates{
 					"never-created-c": ComposedResourceState{
 						Resource: &fake.Composed{
-							ObjectMeta: metav1.ObjectMeta{
-								Namespace: "default",
-								Name:      "never-created-c-42",
-							},
+							Namespace: "default",
+							Name:      "never-created-c-42",
 						},
 					},
 					"never-created-b": ComposedResourceState{
 						Resource: &fake.Composed{
-							ObjectMeta: metav1.ObjectMeta{
-								Namespace: "default",
-								Name:      "never-created-b-42",
-							},
+							Namespace: "default",
+							Name:      "never-created-b-42",
 						},
 					},
 					"never-created-a": ComposedResourceState{
 						Resource: &fake.Composed{
-							ObjectMeta: metav1.ObjectMeta{
-								Namespace: "default",
-								Name:      "never-created-a-42",
-							},
+							Namespace: "default",
+							Name:      "never-created-a-42",
 						},
 					},
 				},
 			},
 			want: want{
 				xr: &fake.Composite{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: "default",
-					},
+					Namespace: "default",
 					ComposedResourcesReferencer: fake.ComposedResourcesReferencer{
 						Refs: []corev1.ObjectReference{
 							// The refs shouldn't have namespaces. They're

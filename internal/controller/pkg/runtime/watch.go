@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -39,7 +38,7 @@ func EnqueuePackageRevisionsForRuntimeConfig(kube client.Client, l v1.PackageRev
 
 			ref := rt.GetRuntimeConfigRef()
 			if ref != nil && ref.Name == rc.GetName() {
-				matches = append(matches, reconcile.Request{NamespacedName: types.NamespacedName{Name: rev.GetName()}})
+				matches = append(matches, reconcile.Request{Name: rev.GetName()})
 			}
 		}
 

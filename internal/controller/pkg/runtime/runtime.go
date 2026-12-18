@@ -300,11 +300,9 @@ func (b *DeploymentRuntimeBuilder) TLSClientSecret() *corev1.Secret {
 	}
 
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            *b.revision.GetObservedTLSClientSecretName(),
-			Namespace:       b.namespace,
-			OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(b.revision, b.revision.GetObjectKind().GroupVersionKind()))},
-		},
+		Name:            *b.revision.GetObservedTLSClientSecretName(),
+		Namespace:       b.namespace,
+		OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(b.revision, b.revision.GetObjectKind().GroupVersionKind()))},
 	}
 }
 
@@ -315,11 +313,9 @@ func (b *DeploymentRuntimeBuilder) TLSServerSecret() *corev1.Secret {
 	}
 
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            *b.revision.GetObservedTLSServerSecretName(),
-			Namespace:       b.namespace,
-			OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(b.revision, b.revision.GetObjectKind().GroupVersionKind()))},
-		},
+		Name:            *b.revision.GetObservedTLSServerSecretName(),
+		Namespace:       b.namespace,
+		OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(b.revision, b.revision.GetObjectKind().GroupVersionKind()))},
 	}
 }
 

@@ -93,7 +93,7 @@ func (e *EnqueueRequestForAllRevisionsInFamily) familyRequests(ctx context.Conte
 			continue
 		}
 
-		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: member.GetName()}})
+		requests = append(requests, reconcile.Request{Name: member.GetName()})
 	}
 	return requests
 }

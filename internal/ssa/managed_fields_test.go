@@ -194,16 +194,14 @@ func TestPatchingManagedFieldsUpgrader(t *testing.T) {
 			args: args{
 				ctx: context.Background(),
 				obj: &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{
-						UID:               "test-uid",
-						CreationTimestamp: metav1.Now(),
-						ResourceVersion:   "1",
-						ManagedFields: []metav1.ManagedFieldsEntry{
-							{
-								Manager:    fieldManagerSSA,
-								Operation:  metav1.ManagedFieldsOperationApply,
-								APIVersion: "v1",
-							},
+					UID:               "test-uid",
+					CreationTimestamp: metav1.Now(),
+					ResourceVersion:   "1",
+					ManagedFields: []metav1.ManagedFieldsEntry{
+						{
+							Manager:    fieldManagerSSA,
+							Operation:  metav1.ManagedFieldsOperationApply,
+							APIVersion: "v1",
 						},
 					},
 				},
@@ -240,16 +238,14 @@ func TestPatchingManagedFieldsUpgrader(t *testing.T) {
 			args: args{
 				ctx: context.Background(),
 				obj: &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{
-						UID:               "test-uid",
-						CreationTimestamp: metav1.Now(),
-						ResourceVersion:   "1",
-						ManagedFields: []metav1.ManagedFieldsEntry{
-							{
-								Manager:    fieldManagerOld,
-								Operation:  metav1.ManagedFieldsOperationUpdate,
-								APIVersion: "v1",
-							},
+					UID:               "test-uid",
+					CreationTimestamp: metav1.Now(),
+					ResourceVersion:   "1",
+					ManagedFields: []metav1.ManagedFieldsEntry{
+						{
+							Manager:    fieldManagerOld,
+							Operation:  metav1.ManagedFieldsOperationUpdate,
+							APIVersion: "v1",
 						},
 					},
 				},
@@ -271,16 +267,14 @@ func TestPatchingManagedFieldsUpgrader(t *testing.T) {
 			args: args{
 				ctx: context.Background(),
 				obj: &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{
-						UID:               "test-uid",
-						CreationTimestamp: metav1.Now(),
-						ResourceVersion:   "1",
-						ManagedFields: []metav1.ManagedFieldsEntry{
-							{
-								Manager:    fieldManagerOld,
-								Operation:  metav1.ManagedFieldsOperationUpdate,
-								APIVersion: "v1",
-							},
+					UID:               "test-uid",
+					CreationTimestamp: metav1.Now(),
+					ResourceVersion:   "1",
+					ManagedFields: []metav1.ManagedFieldsEntry{
+						{
+							Manager:    fieldManagerOld,
+							Operation:  metav1.ManagedFieldsOperationUpdate,
+							APIVersion: "v1",
 						},
 					},
 				},
@@ -318,21 +312,19 @@ func TestPatchingManagedFieldsUpgrader(t *testing.T) {
 			args: args{
 				ctx: context.Background(),
 				obj: &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{
-						UID:               "test-uid",
-						CreationTimestamp: metav1.Now(),
-						ResourceVersion:   "2",
-						ManagedFields: []metav1.ManagedFieldsEntry{
-							{
-								Manager:    fieldManagerSSA,
-								Operation:  metav1.ManagedFieldsOperationApply,
-								APIVersion: "v1",
-							},
-							{
-								Manager:    "before-first-apply",
-								Operation:  metav1.ManagedFieldsOperationUpdate,
-								APIVersion: "v1",
-							},
+					UID:               "test-uid",
+					CreationTimestamp: metav1.Now(),
+					ResourceVersion:   "2",
+					ManagedFields: []metav1.ManagedFieldsEntry{
+						{
+							Manager:    fieldManagerSSA,
+							Operation:  metav1.ManagedFieldsOperationApply,
+							APIVersion: "v1",
+						},
+						{
+							Manager:    "before-first-apply",
+							Operation:  metav1.ManagedFieldsOperationUpdate,
+							APIVersion: "v1",
 						},
 					},
 				},
@@ -354,21 +346,19 @@ func TestPatchingManagedFieldsUpgrader(t *testing.T) {
 			args: args{
 				ctx: context.Background(),
 				obj: &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{
-						UID:               "test-uid",
-						CreationTimestamp: metav1.Now(),
-						ResourceVersion:   "2",
-						ManagedFields: []metav1.ManagedFieldsEntry{
-							{
-								Manager:    fieldManagerSSA,
-								Operation:  metav1.ManagedFieldsOperationApply,
-								APIVersion: "v1",
-							},
-							{
-								Manager:    "before-first-apply",
-								Operation:  metav1.ManagedFieldsOperationUpdate,
-								APIVersion: "v1",
-							},
+					UID:               "test-uid",
+					CreationTimestamp: metav1.Now(),
+					ResourceVersion:   "2",
+					ManagedFields: []metav1.ManagedFieldsEntry{
+						{
+							Manager:    fieldManagerSSA,
+							Operation:  metav1.ManagedFieldsOperationApply,
+							APIVersion: "v1",
+						},
+						{
+							Manager:    "before-first-apply",
+							Operation:  metav1.ManagedFieldsOperationUpdate,
+							APIVersion: "v1",
 						},
 					},
 				},
@@ -386,16 +376,14 @@ func TestPatchingManagedFieldsUpgrader(t *testing.T) {
 			args: args{
 				ctx: context.Background(),
 				obj: &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{
-						UID:               "test-uid",
-						CreationTimestamp: metav1.Now(),
-						ResourceVersion:   "1",
-						ManagedFields: []metav1.ManagedFieldsEntry{
-							{
-								Manager:    "apiextensions.crossplane.io/composed/abc123",
-								Operation:  metav1.ManagedFieldsOperationApply,
-								APIVersion: "v1",
-							},
+					UID:               "test-uid",
+					CreationTimestamp: metav1.Now(),
+					ResourceVersion:   "1",
+					ManagedFields: []metav1.ManagedFieldsEntry{
+						{
+							Manager:    "apiextensions.crossplane.io/composed/abc123",
+							Operation:  metav1.ManagedFieldsOperationApply,
+							APIVersion: "v1",
 						},
 					},
 				},
@@ -432,26 +420,24 @@ func TestPatchingManagedFieldsUpgrader(t *testing.T) {
 			args: args{
 				ctx: context.Background(),
 				obj: &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{
-						UID:               "test-uid",
-						CreationTimestamp: metav1.Now(),
-						ResourceVersion:   "1",
-						ManagedFields: []metav1.ManagedFieldsEntry{
-							{
-								Manager:    "crossplane",
-								Operation:  metav1.ManagedFieldsOperationUpdate,
-								APIVersion: "v1",
-							},
-							{
-								Manager:    "kubectl",
-								Operation:  metav1.ManagedFieldsOperationUpdate,
-								APIVersion: "v1",
-							},
-							{
-								Manager:    "some-other-controller",
-								Operation:  metav1.ManagedFieldsOperationUpdate,
-								APIVersion: "v1",
-							},
+					UID:               "test-uid",
+					CreationTimestamp: metav1.Now(),
+					ResourceVersion:   "1",
+					ManagedFields: []metav1.ManagedFieldsEntry{
+						{
+							Manager:    "crossplane",
+							Operation:  metav1.ManagedFieldsOperationUpdate,
+							APIVersion: "v1",
+						},
+						{
+							Manager:    "kubectl",
+							Operation:  metav1.ManagedFieldsOperationUpdate,
+							APIVersion: "v1",
+						},
+						{
+							Manager:    "some-other-controller",
+							Operation:  metav1.ManagedFieldsOperationUpdate,
+							APIVersion: "v1",
 						},
 					},
 				},

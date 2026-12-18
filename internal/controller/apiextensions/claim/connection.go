@@ -106,12 +106,10 @@ func (a *APIConnectionPropagator) PropagateConnection(ctx context.Context, to Lo
 // supplied LocalConnectionSecretOwner, assumed to be of the supplied kind.
 func LocalConnectionSecretFor(o LocalConnectionSecretOwner, kind schema.GroupVersionKind) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       o.GetNamespace(),
-			Name:            o.GetWriteConnectionSecretToReference().Name,
-			OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(o, kind))},
-		},
-		Type: resource.SecretTypeConnection,
-		Data: make(map[string][]byte),
+		Namespace:       o.GetNamespace(),
+		Name:            o.GetWriteConnectionSecretToReference().Name,
+		OwnerReferences: []metav1.OwnerReference{meta.AsController(meta.TypedReferenceTo(o, kind))},
+		Type:            resource.SecretTypeConnection,
+		Data:            make(map[string][]byte),
 	}
 }

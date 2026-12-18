@@ -45,67 +45,57 @@ func TestReconcile(t *testing.T) {
 	ctrl := true
 
 	compDev := &v1.Composition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "cool-composition",
-			UID:  types.UID("no-you-uid"),
-			Labels: map[string]string{
-				"channel": "dev",
-			},
+		Name: "cool-composition",
+		UID:  types.UID("no-you-uid"),
+		Labels: map[string]string{
+			"channel": "dev",
 		},
 	}
 
 	compStaging := &v1.Composition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "cool-composition",
-			UID:  types.UID("no-you-uid"),
-			Labels: map[string]string{
-				"channel": "staging",
-			},
+		Name: "cool-composition",
+		UID:  types.UID("no-you-uid"),
+		Labels: map[string]string{
+			"channel": "staging",
 		},
 	}
 
 	compDevWithAnn := &v1.Composition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "cool-composition",
-			UID:  types.UID("no-you-uid"),
-			Labels: map[string]string{
-				"channel": "dev",
-			},
-			Annotations: map[string]string{
-				"myannotation": "coolannotation",
-			},
+		Name: "cool-composition",
+		UID:  types.UID("no-you-uid"),
+		Labels: map[string]string{
+			"channel": "dev",
+		},
+		Annotations: map[string]string{
+			"myannotation": "coolannotation",
 		},
 	}
 
 	// Not owned by the above composition.
 	rev1 := &v1.CompositionRevision{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: compDev.GetName() + "-1",
-			OwnerReferences: []metav1.OwnerReference{{
-				UID:                "some-other-uid",
-				Controller:         &ctrl,
-				BlockOwnerDeletion: &ctrl,
-			}},
-			Labels: map[string]string{
-				v1.LabelCompositionName: compDev.Name,
-			},
+		Name: compDev.GetName() + "-1",
+		OwnerReferences: []metav1.OwnerReference{{
+			UID:                "some-other-uid",
+			Controller:         &ctrl,
+			BlockOwnerDeletion: &ctrl,
+		}},
+		Labels: map[string]string{
+			v1.LabelCompositionName: compDev.Name,
 		},
 		Spec: v1.CompositionRevisionSpec{Revision: 1},
 	}
 
 	// Owned by the above composition, but with an 'older' hash.
 	rev2 := &v1.CompositionRevision{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: compDev.GetName() + "-2",
-			OwnerReferences: []metav1.OwnerReference{{
-				UID:                compDev.GetUID(),
-				Controller:         &ctrl,
-				BlockOwnerDeletion: &ctrl,
-			}},
-			Labels: map[string]string{
-				v1.LabelCompositionHash: "some-older-hash",
-				v1.LabelCompositionName: compDev.Name,
-			},
+		Name: compDev.GetName() + "-2",
+		OwnerReferences: []metav1.OwnerReference{{
+			UID:                compDev.GetUID(),
+			Controller:         &ctrl,
+			BlockOwnerDeletion: &ctrl,
+		}},
+		Labels: map[string]string{
+			v1.LabelCompositionHash: "some-older-hash",
+			v1.LabelCompositionName: compDev.Name,
 		},
 		Spec: v1.CompositionRevisionSpec{Revision: 2},
 	}
@@ -113,30 +103,26 @@ func TestReconcile(t *testing.T) {
 	// Owned by the above composition, with a current hash. The revision number
 	// indicates it is the current revision, and thus should not be updated.
 	rev3 := &v1.CompositionRevision{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: compDev.GetName() + "-3",
-			OwnerReferences: []metav1.OwnerReference{{
-				UID:                compDev.GetUID(),
-				Controller:         &ctrl,
-				BlockOwnerDeletion: &ctrl,
-			}},
-			Labels: map[string]string{
-				v1.LabelCompositionHash: compDev.Hash()[:63],
-				v1.LabelCompositionName: compDev.Name,
-				"channel":               "dev",
-			},
+		Name: compDev.GetName() + "-3",
+		OwnerReferences: []metav1.OwnerReference{{
+			UID:                compDev.GetUID(),
+			Controller:         &ctrl,
+			BlockOwnerDeletion: &ctrl,
+		}},
+		Labels: map[string]string{
+			v1.LabelCompositionHash: compDev.Hash()[:63],
+			v1.LabelCompositionName: compDev.Name,
+			"channel":               "dev",
 		},
 		Spec: v1.CompositionRevisionSpec{Revision: 3},
 	}
 
 	// Should be owned by the above composition, but ownership was stripped out.
 	rev4 := &v1.CompositionRevision{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: compDev.GetName() + "-4",
-			Labels: map[string]string{
-				v1.LabelCompositionHash: "some-other-hash",
-				v1.LabelCompositionName: compDev.Name,
-			},
+		Name: compDev.GetName() + "-4",
+		Labels: map[string]string{
+			v1.LabelCompositionHash: "some-other-hash",
+			v1.LabelCompositionName: compDev.Name,
 		},
 		Spec: v1.CompositionRevisionSpec{Revision: 2},
 	}
@@ -189,7 +175,7 @@ func TestReconcile(t *testing.T) {
 					Client: &test.MockClient{
 						MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 							now := metav1.Now()
-							*obj.(*v1.Composition) = v1.Composition{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &now}}
+							*obj.(*v1.Composition) = v1.Composition{DeletionTimestamp: &now}
 							return nil
 						}),
 					},
