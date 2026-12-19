@@ -181,6 +181,10 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 		return errors.New("the --registry flag is no longer supported since support for a default registry value has been removed. Please ensure that all packages have fully qualified names that explicitly state their registry. This also applies to all of a packages dependencies")
 	}
 
+	if c.MaxConcurrentPackageEstablishers < 1 {
+		return errors.New("the --max-concurrent-package-establishers flag must be at least 1")
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
