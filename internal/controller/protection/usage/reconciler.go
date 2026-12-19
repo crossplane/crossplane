@@ -424,9 +424,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 				return reconcile.Result{}, err
 			}
-			// There are no "other" usageResource's referencing the used resource,
-			// so we can remove the in-use label from the used resource
-			if len(usages) < 2 {
+			// Remove the label only when no Usage other than this one still
+			// references the used resource. Counting is unreliable: a Usage
+			// that's not indexed under this target's key (e.g. due to a
+			// namespace mismatch) wouldn't be counted, even though it still
+			// protects the resource.
+			others := 0
+			for _, us := range usages {
+				ou := us.Unwrap()
+				if ou.GetName() == uu.GetName() && ou.GetNamespace() == uu.GetNamespace() && ou.GetUID() == uu.GetUID() {
+					continue
+				}
+				others++
+			}
+			if others == 0 {
 				meta.RemoveLabels(used, inUseLabelKey)
 
 				if err = r.client.Update(ctx, used); err != nil {
@@ -556,7 +567,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// resource, so Kubernetes GC will never delete it. Retire it here
 			// once its using resource is gone; the deletion path then
 			// releases the in-use label and the finalizer.
-			if kerrors.IsNotFound(err) && uu.GetNamespace() != "" && using.GetNamespace() != "" {
+			if kerrors.IsNotFound(err) && uu.GetNamespace() == "" && using.GetNamespace() != "" {
 				if derr := r.client.Delete(ctx, uu); xpresource.IgnoreNotFound(derr) != nil {
 					return reconcile.Result{}, errors.Wrap(derr, errDeleteUsage)
 				}
