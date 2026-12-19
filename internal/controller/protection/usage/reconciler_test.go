@@ -37,6 +37,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xcrd"
 
+	legacy "github.com/crossplane/crossplane/apis/v2/apiextensions/v1beta1"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	"github.com/crossplane/crossplane/apis/v2/protection/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/protection"
@@ -1014,10 +1015,216 @@ func TestReconcile(t *testing.T) {
 				r: reconcile.Result{RequeueAfter: 30 * time.Second},
 			},
 		},
+		"NamespacedUsageForClusterScopedResourceRejected": {
+			reason: "A namespaced Usage must not protect a cluster scoped resource, so no in use label is added and the Usage reports an error.",
+			args: args{
+				mgr: &fake.Manager{},
+				u:   func() protection.Usage { return &protection.InternalUsage{} },
+				f: FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
+					return nil, nil
+				}),
+				opts: []ReconcilerOption{
+					WithClientApplicator(xpresource.ClientApplicator{
+						Client: &test.MockClient{
+							MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+								if o, ok := obj.(*v1beta1.Usage); ok {
+									o.SetName("usage")
+									o.SetNamespace("foo")
+									o.Spec.Of.APIVersion = "example.org/v1"
+									o.Spec.Of.Kind = "ClusterKind"
+									o.Spec.Of.ResourceRef = &v1beta1.NamespacedResourceRef{Name: "bar"}
+									return nil
+								}
+								if o, ok := obj.(*composed.Unstructured); ok {
+									o.SetAPIVersion("example.org/v1")
+									o.SetKind("ClusterKind")
+									o.SetName("bar")
+									return nil
+								}
+								return errors.New("unexpected object type")
+							}),
+							MockIsObjectNamespaced: test.NewMockIsObjectNamespacedFn(nil, false),
+							MockUpdate: test.NewMockUpdateFn(nil, func(obj client.Object) error {
+								t.Errorf("expected no update of the used resource, got %T", obj)
+								return nil
+							}),
+							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+						},
+					}),
+					WithSelectorResolver(fakeSelectorResolver{
+						resourceSelectorFn: func(_ context.Context, _ protection.Usage) error {
+							return nil
+						},
+					}),
+					WithFinalizer(xpresource.FinalizerFns{AddFinalizerFn: func(_ context.Context, _ xpresource.Object) error {
+						return nil
+					}}),
+				},
+			},
+			want: want{
+				r: reconcile.Result{},
+			},
+		},
+		"ClusterUsageNamespaceScopeMismatchRejected": {
+			reason: "A ClusterUsage naming a namespace for a cluster scoped target can never match the deletion lookup, so it is rejected and the target is not labeled.",
+			args: args{
+				mgr: &fake.Manager{},
+				u:   func() protection.Usage { return &protection.InternalClusterUsage{} },
+				f: FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
+					return nil, nil
+				}),
+				opts: []ReconcilerOption{
+					WithClientApplicator(xpresource.ClientApplicator{
+						Client: &test.MockClient{
+							MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+								if o, ok := obj.(*v1beta1.ClusterUsage); ok {
+									o.SetName("cu")
+									o.Spec.Of.APIVersion = "example.org/v1"
+									o.Spec.Of.Kind = "ClusterKind"
+									o.Spec.Of.ResourceRef = &v1beta1.NamespacedResourceRef{Name: "bar", Namespace: new("foo")}
+									return nil
+								}
+								if o, ok := obj.(*composed.Unstructured); ok {
+									o.SetAPIVersion("example.org/v1")
+									o.SetKind("ClusterKind")
+									o.SetName("bar")
+									return nil
+								}
+								return errors.New("unexpected object type")
+							}),
+							MockIsObjectNamespaced: test.NewMockIsObjectNamespacedFn(nil, false),
+							MockUpdate: test.NewMockUpdateFn(nil, func(obj client.Object) error {
+								t.Errorf("expected no update of the used resource, got %T", obj)
+								return nil
+							}),
+							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+						},
+					}),
+					WithSelectorResolver(fakeSelectorResolver{
+						resourceSelectorFn: func(_ context.Context, _ protection.Usage) error {
+							return nil
+						},
+					}),
+					WithFinalizer(xpresource.FinalizerFns{AddFinalizerFn: func(_ context.Context, _ xpresource.Object) error {
+						return nil
+					}}),
+				},
+			},
+			want: want{
+				r: reconcile.Result{},
+			},
+		},
+		"DeletingClusterUsageNamespaceScopeMismatchReachesCleanup": {
+			reason: "A deleting ClusterUsage with a namespace/scope mismatch must reach deletion cleanup so its finalizer is released, instead of being rejected forever.",
+			args: args{
+				mgr: &fake.Manager{},
+				u:   func() protection.Usage { return &protection.InternalClusterUsage{} },
+				f: FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
+					return nil, nil
+				}),
+				opts: []ReconcilerOption{
+					WithClientApplicator(xpresource.ClientApplicator{
+						Client: &test.MockClient{
+							MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+								if o, ok := obj.(*v1beta1.ClusterUsage); ok {
+									o.SetName("cu")
+									o.SetDeletionTimestamp(&now)
+									o.Spec.Of.APIVersion = "example.org/v1"
+									o.Spec.Of.Kind = "ClusterKind"
+									o.Spec.Of.ResourceRef = &v1beta1.NamespacedResourceRef{Name: "bar", Namespace: new("foo")}
+									return nil
+								}
+								if o, ok := obj.(*composed.Unstructured); ok {
+									o.SetAPIVersion("example.org/v1")
+									o.SetKind("ClusterKind")
+									o.SetName("bar")
+									o.SetLabels(map[string]string{inUseLabelKey: "true"})
+									return nil
+								}
+								return errors.New("unexpected object type")
+							}),
+							MockIsObjectNamespaced: test.NewMockIsObjectNamespacedFn(nil, false),
+							MockUpdate:             test.NewMockUpdateFn(nil),
+							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(obj client.Object) error {
+								t.Errorf("expected no status update from the rejection path, got %T", obj)
+								return nil
+							}),
+						},
+					}),
+					WithSelectorResolver(fakeSelectorResolver{
+						resourceSelectorFn: func(_ context.Context, _ protection.Usage) error {
+							return nil
+						},
+					}),
+					WithFinalizer(xpresource.FinalizerFns{RemoveFinalizerFn: func(_ context.Context, _ xpresource.Object) error {
+						return nil
+					}}),
+				},
+			},
+			want: want{
+				r: reconcile.Result{},
+			},
+		},
+		"LegacyClusterScopedUsageNotRejected": {
+			reason: "The legacy Usage is cluster scoped, so it must not be rejected as a namespaced Usage protecting a cluster scoped resource.",
+			args: args{
+				mgr: &fake.Manager{},
+				u:   func() protection.Usage { return &protection.InternalLegacyUsage{} },
+				f: FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
+					return nil, nil
+				}),
+				opts: []ReconcilerOption{
+					WithClientApplicator(xpresource.ClientApplicator{
+						Client: &test.MockClient{
+							MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+								if o, ok := obj.(*legacy.Usage); ok { //nolint:staticcheck // Deprecated but still supported.
+									o.SetName("legacy")
+									o.Spec.Of.APIVersion = "example.org/v1"
+									o.Spec.Of.Kind = "ClusterKind"
+									o.Spec.Of.ResourceRef = &legacy.ResourceRef{Name: "bar"}
+									return nil
+								}
+								if o, ok := obj.(*composed.Unstructured); ok {
+									o.SetAPIVersion("example.org/v1")
+									o.SetKind("ClusterKind")
+									o.SetName("bar")
+									return nil
+								}
+								return errors.New("unexpected object type")
+							}),
+							MockIsObjectNamespaced: test.NewMockIsObjectNamespacedFn(nil, false),
+							MockUpdate:             test.NewMockUpdateFn(nil),
+							// On success the reconciler updates status with conditions,
+							// so only the result distinguishes it from the rejection
+							// path (which returns a zero result).
+							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+						},
+					}),
+					WithSelectorResolver(fakeSelectorResolver{
+						resourceSelectorFn: func(_ context.Context, _ protection.Usage) error {
+							return nil
+						},
+					}),
+					WithFinalizer(xpresource.FinalizerFns{AddFinalizerFn: func(_ context.Context, _ xpresource.Object) error {
+						return nil
+					}}),
+					WithPollInterval(30 * time.Second),
+				},
+			},
+			want: want{
+				r: reconcile.Result{RequeueAfter: 30 * time.Second},
+			},
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			// The scope check runs for every Usage with a resource ref. Older
+			// cases don't configure a scope, so default to a namespaced target,
+			// which preserves their behavior. Cases that care set their own.
 			r := NewReconciler(tc.args.mgr, tc.args.u, tc.args.f, tc.args.opts...)
+			if m, ok := r.client.Client.(*test.MockClient); ok && m.MockIsObjectNamespaced == nil {
+				m.MockIsObjectNamespaced = test.NewMockIsObjectNamespacedFn(nil, true)
+			}
 
 			got, err := r.Reconcile(context.Background(), reconcile.Request{})
 			if diff := cmp.Diff(tc.want.err, err, test.EquateErrors()); diff != "" {

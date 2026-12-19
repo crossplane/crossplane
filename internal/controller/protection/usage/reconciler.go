@@ -63,19 +63,22 @@ const (
 	inUseLabelKey        = "crossplane.io/in-use"
 	detailsAnnotationKey = "crossplane.io/usage-details"
 
-	errGetUsage             = "cannot get usage"
-	errResolveSelectors     = "cannot resolve selectors"
-	errFindUsages           = "cannot find usages"
-	errGetUsing             = "cannot get using"
-	errGetUsed              = "cannot get used"
-	errAddOwnerToUsage      = "cannot update usage resource with owner ref"
-	errAddDetailsAnnotation = "cannot update usage resource with details annotation"
-	errAddInUseLabel        = "cannot add in use label to the used resource"
-	errRemoveInUseLabel     = "cannot remove in use label from the used resource"
-	errAddFinalizer         = "cannot add finalizer"
-	errRemoveFinalizer      = "cannot remove finalizer"
-	errUpdateStatus         = "cannot update status of usage"
-	errParseAPIVersion      = "cannot parse APIVersion"
+	errGetUsage                   = "cannot get usage"
+	errResolveSelectors           = "cannot resolve selectors"
+	errFindUsages                 = "cannot find usages"
+	errGetUsing                   = "cannot get using"
+	errGetUsed                    = "cannot get used"
+	errAddOwnerToUsage            = "cannot update usage resource with owner ref"
+	errAddDetailsAnnotation       = "cannot update usage resource with details annotation"
+	errAddInUseLabel              = "cannot add in use label to the used resource"
+	errRemoveInUseLabel           = "cannot remove in use label from the used resource"
+	errAddFinalizer               = "cannot add finalizer"
+	errRemoveFinalizer            = "cannot remove finalizer"
+	errUpdateStatus               = "cannot update status of usage"
+	errParseAPIVersion            = "cannot parse APIVersion"
+	errNamespacedUsageClusterOf   = "a namespaced Usage cannot protect a cluster scoped resource; use a ClusterUsage without spec.of.resourceRef.namespace instead"
+	errClusterUsageNamespaceScope = "ClusterUsage spec.of.resourceRef.namespace must be set if and only if the target resource is namespaced"
+	errDeleteUsage                = "cannot delete usage"
 )
 
 // Event reasons.
@@ -313,6 +316,53 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		APIVersion: of.APIVersion,
 	}))
 
+	// A Usage's namespace must agree with the target's scope.
+	//
+	// A namespaced Usage must not protect a cluster scoped resource: anyone
+	// who can create a Usage in one namespace could otherwise block deletion
+	// of any cluster scoped resource. Cross scoped protection is only allowed
+	// through a cluster scoped ClusterUsage. See #7249.
+	//
+	// A ClusterUsage has no namespace of its own, so its reference must name a
+	// namespace exactly when the target is namespaced. Otherwise the target is
+	// labeled but the deletion lookup (which uses the target's namespace) can
+	// never find the ClusterUsage.
+	//
+	// This checks the target's scope independent of whether
+	// spec.of.resourceRef.namespace is set: an explicit empty namespace would
+	// otherwise bypass it.
+	if of.ResourceRef != nil {
+		isNs, err := r.client.IsObjectNamespaced(used)
+		if err != nil {
+			log.Debug(errGetUsed, "error", err)
+			err = errors.Wrap(err, errGetUsed)
+			r.record.Event(uu, event.Warning(reasonGetUsed, err))
+
+			return reconcile.Result{}, err
+		}
+		ns := ptr.Deref(of.ResourceRef.Namespace, "")
+		_, clusterScopedUsage := u.(*protection.InternalClusterUsage)
+		_, namespacedUsage := u.(*protection.InternalUsage)
+		switch {
+		case clusterScopedUsage && isNs != (ns != "") && !meta.WasDeleted(uu):
+			err := errors.New(errClusterUsageNamespaceScope)
+			status.MarkConditions(xpv2.ReconcileError(err), xpv2.Unavailable().WithMessage(err.Error()))
+			r.record.Event(uu, event.Warning(reasonGetUsed, err))
+
+			// Don't return the error: the Usage is invalid, not the
+			// reconcile, so avoid requeueing with backoff.
+			return reconcile.Result{}, r.client.Status().Update(ctx, uu)
+		case namespacedUsage && !isNs && !meta.WasDeleted(uu):
+			// A deleting Usage still needs to reach deletion cleanup, where
+			// its finalizer is removed, so only reject one that isn't deleting.
+			err := errors.New(errNamespacedUsageClusterOf)
+			status.MarkConditions(xpv2.ReconcileError(err), xpv2.Unavailable().WithMessage(err.Error()))
+			r.record.Event(uu, event.Warning(reasonGetUsed, err))
+
+			return reconcile.Result{}, r.client.Status().Update(ctx, uu)
+		}
+	}
+
 	if meta.WasDeleted(uu) {
 		// Note (turkenh): A Usage can be composed as part of a Composition
 		// together with the using resource. When the composite is deleted, the
@@ -328,7 +378,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// Identify using resource as an unstructured object.
 			using := composed.New(composed.FromReference(v1.ObjectReference{
 				Kind:       by.Kind,
-				Namespace:  uu.GetNamespace(), // Will always be cluster scoped or in the same namespace as the Usage.
+				Namespace:  ptr.Deref(by.ResourceRef.Namespace, uu.GetNamespace()),
 				Name:       by.ResourceRef.Name,
 				APIVersion: by.APIVersion,
 			}))
@@ -375,9 +425,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 				return reconcile.Result{}, err
 			}
-			// There are no "other" usageResource's referencing the used resource,
-			// so we can remove the in-use label from the used resource
-			if len(usages) < 2 {
+			// Remove the label only when no Usage other than this one still
+			// references the used resource. Counting is unreliable: a Usage
+			// that's not indexed under this target's key (e.g. due to a
+			// namespace mismatch) wouldn't be counted, even though it still
+			// protects the resource.
+			others := 0
+			for _, us := range usages {
+				ou := us.Unwrap()
+				if ou.GetName() == uu.GetName() && ou.GetNamespace() == uu.GetNamespace() && ou.GetUID() == uu.GetUID() {
+					continue
+				}
+				others++
+			}
+			if others == 0 {
 				meta.RemoveLabels(used, inUseLabelKey)
 
 				if err = r.client.Update(ctx, used); err != nil {
@@ -496,13 +557,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// Identify using resource as an unstructured object.
 		using := composed.New(composed.FromReference(v1.ObjectReference{
 			Kind:       by.Kind,
-			Namespace:  uu.GetNamespace(), // Will always be cluster scoped or in the same namespace as the Usage.
+			Namespace:  ptr.Deref(by.ResourceRef.Namespace, uu.GetNamespace()),
 			Name:       by.ResourceRef.Name,
 			APIVersion: by.APIVersion,
 		}))
 
 		// Get the using resource
 		if err := r.client.Get(ctx, client.ObjectKeyFromObject(using), using); err != nil {
+			// A cluster scoped Usage can't be owned by a namespaced using
+			// resource, so Kubernetes GC will never delete it. Retire it here
+			// once its using resource is gone; the deletion path then
+			// releases the in-use label and the finalizer.
+			if kerrors.IsNotFound(err) && uu.GetNamespace() == "" && using.GetNamespace() != "" {
+				if derr := r.client.Delete(ctx, uu); xpresource.IgnoreNotFound(derr) != nil {
+					return reconcile.Result{}, errors.Wrap(derr, errDeleteUsage)
+				}
+
+				return reconcile.Result{}, nil
+			}
+
 			log.Debug(errGetUsing, "error", err)
 			err = errors.Wrap(err, errGetUsing)
 			r.record.Event(uu, event.Warning(reasonGetUsing, err))
@@ -510,8 +583,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, err
 		}
 
-		// usageResource should have a finalizer and be owned by the using resource.
-		if !slices.ContainsFunc(uu.GetOwnerReferences(), func(owner metav1.OwnerReference) bool {
+		// usageResource should have a finalizer and be owned by the using
+		// resource. A cluster scoped Usage can't be owned by a namespaced
+		// resource: owner references must be in the same namespace (or the
+		// owner must be cluster scoped), and Kubernetes garbage collection
+		// can't resolve it otherwise.
+		canOwn := uu.GetNamespace() == using.GetNamespace() || using.GetNamespace() == ""
+		if canOwn && !slices.ContainsFunc(uu.GetOwnerReferences(), func(owner metav1.OwnerReference) bool {
 			return owner.UID == using.GetUID()
 		}) {
 			meta.AddOwnerReference(uu, meta.AsOwner(
@@ -533,7 +611,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 	}
 
-	status.MarkConditions(xpv2.Available())
+	// ReconcileSuccess clears a previous rejection error (Synced=False) once
+	// the Usage becomes valid again.
+	status.MarkConditions(xpv2.Available(), xpv2.ReconcileSuccess())
 
 	// We are only watching the Usage itself but not using or used resources.
 	// So, we need to reconcile the Usage periodically to check if the using
