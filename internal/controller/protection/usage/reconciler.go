@@ -342,6 +342,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 		ns := ptr.Deref(of.ResourceRef.Namespace, "")
 		_, clusterScopedUsage := u.(*protection.InternalClusterUsage)
+		_, namespacedUsage := u.(*protection.InternalUsage)
 		switch {
 		case clusterScopedUsage && isNs != (ns != "") && !meta.WasDeleted(uu):
 			err := errors.New(errClusterUsageNamespaceScope)
@@ -351,7 +352,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// Don't return the error: the Usage is invalid, not the
 			// reconcile, so avoid requeueing with backoff.
 			return reconcile.Result{}, r.client.Status().Update(ctx, uu)
-		case !clusterScopedUsage && !isNs && !meta.WasDeleted(uu):
+		case namespacedUsage && !isNs && !meta.WasDeleted(uu):
 			// A deleting Usage still needs to reach deletion cleanup, where
 			// its finalizer is removed, so only reject one that isn't deleting.
 			err := errors.New(errNamespacedUsageClusterOf)

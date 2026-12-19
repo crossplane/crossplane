@@ -37,6 +37,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/test"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/xcrd"
 
+	legacy "github.com/crossplane/crossplane/apis/v2/apiextensions/v1beta1"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	"github.com/crossplane/crossplane/apis/v2/protection/v1beta1"
 	"github.com/crossplane/crossplane/v2/internal/protection"
@@ -1162,6 +1163,56 @@ func TestReconcile(t *testing.T) {
 			},
 			want: want{
 				r: reconcile.Result{},
+			},
+		},
+		"LegacyClusterScopedUsageNotRejected": {
+			reason: "The legacy Usage is cluster scoped, so it must not be rejected as a namespaced Usage protecting a cluster scoped resource.",
+			args: args{
+				mgr: &fake.Manager{},
+				u:   func() protection.Usage { return &protection.InternalLegacyUsage{} },
+				f: FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
+					return nil, nil
+				}),
+				opts: []ReconcilerOption{
+					WithClientApplicator(xpresource.ClientApplicator{
+						Client: &test.MockClient{
+							MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+								if o, ok := obj.(*legacy.Usage); ok { //nolint:staticcheck // Deprecated but still supported.
+									o.SetName("legacy")
+									o.Spec.Of.APIVersion = "example.org/v1"
+									o.Spec.Of.Kind = "ClusterKind"
+									o.Spec.Of.ResourceRef = &legacy.ResourceRef{Name: "bar"}
+									return nil
+								}
+								if o, ok := obj.(*composed.Unstructured); ok {
+									o.SetAPIVersion("example.org/v1")
+									o.SetKind("ClusterKind")
+									o.SetName("bar")
+									return nil
+								}
+								return errors.New("unexpected object type")
+							}),
+							MockIsObjectNamespaced: test.NewMockIsObjectNamespacedFn(nil, false),
+							MockUpdate:             test.NewMockUpdateFn(nil),
+							// On success the reconciler updates status with conditions,
+							// so only the result distinguishes it from the rejection
+							// path (which returns a zero result).
+							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+						},
+					}),
+					WithSelectorResolver(fakeSelectorResolver{
+						resourceSelectorFn: func(_ context.Context, _ protection.Usage) error {
+							return nil
+						},
+					}),
+					WithFinalizer(xpresource.FinalizerFns{AddFinalizerFn: func(_ context.Context, _ xpresource.Object) error {
+						return nil
+					}}),
+					WithPollInterval(30 * time.Second),
+				},
+			},
+			want: want{
+				r: reconcile.Result{RequeueAfter: 30 * time.Second},
 			},
 		},
 	}
