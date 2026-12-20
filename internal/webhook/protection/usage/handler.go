@@ -171,7 +171,12 @@ func inUseMessage(u []protection.Usage) string {
 	}
 
 	if by != nil {
-		return fmt.Sprintf("This resource is in-use by %d usage(s), including the %T %s by resource %s/%s.", len(u), uu, id, by.Kind, by.ResourceRef.Name)
+		if by.ResourceRef != nil {
+			return fmt.Sprintf("This resource is in-use by %d usage(s), including the %T %s by resource %s/%s.", len(u), uu, id, by.Kind, by.ResourceRef.Name)
+		}
+		if by.Kind != "" {
+			return fmt.Sprintf("This resource is in-use by %d usage(s), including the %T %s by resource of kind %s.", len(u), uu, id, by.Kind)
+		}
 	}
 
 	if r := ptr.Deref(first.GetReason(), ""); r != "" {
