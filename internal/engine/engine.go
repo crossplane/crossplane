@@ -81,6 +81,7 @@ type ControllerEngine struct {
 type TrackingInformers interface {
 	cache.Informers
 	ActiveInformers() []schema.GroupVersionKind
+	AreInformersActive(gvks []schema.GroupVersionKind) bool
 }
 
 // Metrics for the controller engine.
@@ -471,63 +472,35 @@ func (e *ControllerEngine) StartWatches(ctx context.Context, name string, ws ...
 		gvks[i] = gvk
 	}
 
-	// It's possible that we didn't explicitly stop a watch, but its backing
-	// informer was removed. This implicitly stops the watch by deleting its
-	// backing listener. If a watch exists but doesn't have an active informer,
-	// we want to restart the watch (and, implicitly, the informer).
+	// Some controllers call StartWatches on every reconcile. Check only the
+	// requested informers before taking the controller's read lock. Removing
+	// an informer stops its listeners but leaves their entries in c.sources.
 	//
-	// There's a potential race here. Another Goroutine could remove an informer
-	// between where we build the map and where we read it to check whether an
-	// informer is active. We wouldn't start a watch when we should. If the
-	// controller calls StartWatches repeatedly (e.g. an XR controller) this
-	// will eventually self-correct.
-	a := e.infs.ActiveInformers()
-
-	activeInformer := make(map[schema.GroupVersionKind]bool, len(a))
-	for _, gvk := range a {
-		activeInformer[gvk] = true
-	}
-
-	// Some controllers will call StartWatches on every reconcile. Most calls
-	// won't actually need to start a new watch. For example an XR controller
-	// would only need to start a new watch if an XR composed a new kind of
-	// resource that no other XR it controls already composes. So, we try to
-	// avoid taking a write lock and blocking all reconciles unless we need to.
-	c.mx.RLock()
-
-	start := false
-
-	for i, w := range ws {
-		wid := WatchID{Type: w.wt, GVK: gvks[i]}
-		// We've already created this watch and the informer backing it is still
-		// running. We don't need to create a new watch.
-		if _, watchExists := c.sources[wid]; watchExists && activeInformer[wid.GVK] {
-			continue
+	// An informer removed after this check may go unnoticed until the
+	// controller calls StartWatches again.
+	if e.infs.AreInformersActive(gvks) {
+		c.mx.RLock()
+		allRunning := true
+		for i, w := range ws {
+			if _, ok := c.sources[WatchID{Type: w.wt, GVK: gvks[i]}]; !ok {
+				allRunning = false
+				break
+			}
 		}
-		// There's at least one watch to start.
-		start = true
+		c.mx.RUnlock()
 
-		break
+		if allRunning {
+			return nil
+		}
 	}
 
-	c.mx.RUnlock()
-
-	// Nothing to start.
-	if !start {
-		return nil
-	}
-
-	// We have at least one watch to start - take the write lock. It's possible
-	// another Goroutine updated this controller's watches since we released the
-	// read lock, so we compute everything again.
+	// Another goroutine may have started a watch or removed an informer
+	// since the initial check. Recheck both under the controller's write lock.
 	c.mx.Lock()
 	defer c.mx.Unlock()
 
-	// Refresh active informers in case they changed between when we lost
-	// the read lock and took the write lock.
-	a = e.infs.ActiveInformers()
-
-	activeInformer = make(map[schema.GroupVersionKind]bool, len(a))
+	a := e.infs.ActiveInformers()
+	activeInformer := make(map[schema.GroupVersionKind]bool, len(a))
 	for _, gvk := range a {
 		activeInformer[gvk] = true
 	}
@@ -536,10 +509,8 @@ func (e *ControllerEngine) StartWatches(ctx context.Context, name string, ws ...
 	for i, w := range ws {
 		wid := WatchID{Type: w.wt, GVK: gvks[i]}
 
-		// We've already created this watch and the informer backing it is still
-		// running. We don't need to create a new watch. We don't debug log this
-		// one - we'll have logged it above unless the watch was added between
-		// releasing the read lock and taking the write lock.
+		// Use the same snapshot for every watch. Restarting an informer for
+		// one watch doesn't restore other watches that shared it.
 		if _, watchExists := c.sources[wid]; watchExists && activeInformer[wid.GVK] {
 			continue
 		}
