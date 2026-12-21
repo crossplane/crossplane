@@ -253,10 +253,10 @@ func Render(ctx context.Context, log logging.Logger, ff *feature.Flags, in *rend
 		composite.WithFeatures(ff),
 	)
 
-	req := reconcile.Request{NamespacedName: types.NamespacedName{
+	req := reconcile.Request{
 		Namespace: xr.GetNamespace(),
 		Name:      xr.GetName(),
-	}}
+	}
 
 	_, rerr := r.Reconcile(ctx, req)
 

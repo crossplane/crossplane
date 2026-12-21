@@ -328,15 +328,13 @@ func (r *Reconciler) ensureFunctionRevision(ctx context.Context, revName, fnName
 	err := r.client.Get(ctx, client.ObjectKey{Name: revName}, rev)
 	if kerrors.IsNotFound(err) {
 		rev = &pkgv1.FunctionRevision{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: revName,
-				Labels: map[string]string{
-					pkgv1.LabelParentPackage: fnName,
-					pkgv1.LabelFunction:      fnName,
-					pkgv1.LabelRevision:      revName,
-				},
-				OwnerReferences: []metav1.OwnerReference{owner},
+			Name: revName,
+			Labels: map[string]string{
+				pkgv1.LabelParentPackage: fnName,
+				pkgv1.LabelFunction:      fnName,
+				pkgv1.LabelRevision:      revName,
 			},
+			OwnerReferences: []metav1.OwnerReference{owner},
 			Spec: pkgv1.FunctionRevisionSpec{
 				PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 					DesiredState: pkgv1.PackageRevisionActive,
@@ -382,10 +380,8 @@ func (r *Reconciler) ensureFunction(ctx context.Context, fnName string, owner me
 	err := r.client.Get(ctx, client.ObjectKey{Name: fnName}, fn)
 	if kerrors.IsNotFound(err) {
 		fn = &pkgv1.Function{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            fnName,
-				OwnerReferences: []metav1.OwnerReference{owner},
-			},
+			Name:            fnName,
+			OwnerReferences: []metav1.OwnerReference{owner},
 		}
 
 		return r.client.Create(ctx, fn)

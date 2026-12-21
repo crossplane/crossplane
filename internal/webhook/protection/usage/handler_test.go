@@ -197,25 +197,21 @@ func TestHandle(t *testing.T) {
 				f: FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
 					usages := []protection.Usage{
 						&protection.InternalUsage{
-							Usage: v1beta1.Usage{
-								ObjectMeta: metav1.ObjectMeta{
-									Namespace: "default",
-									Name:      "used-by-some-resource",
-								},
-								Spec: v1beta1.UsageSpec{
-									Of: v1beta1.NamespacedResource{
-										APIVersion: "nop.crossplane.io/v1alpha1",
-										Kind:       "NopResource",
-										ResourceRef: &v1beta1.NamespacedResourceRef{
-											Name: "used-resource",
-										},
+							Namespace: "default",
+							Name:      "used-by-some-resource",
+							Spec: v1beta1.UsageSpec{
+								Of: v1beta1.NamespacedResource{
+									APIVersion: "nop.crossplane.io/v1alpha1",
+									Kind:       "NopResource",
+									ResourceRef: &v1beta1.NamespacedResourceRef{
+										Name: "used-resource",
 									},
-									By: &v1beta1.Resource{
-										APIVersion: "nop.crossplane.io/v1alpha1",
-										Kind:       "NopResource",
-										ResourceRef: &v1beta1.ResourceRef{
-											Name: "using-resource",
-										},
+								},
+								By: &v1beta1.Resource{
+									APIVersion: "nop.crossplane.io/v1alpha1",
+									Kind:       "NopResource",
+									ResourceRef: &v1beta1.ResourceRef{
+										Name: "using-resource",
 									},
 								},
 							},
@@ -262,20 +258,16 @@ func TestHandle(t *testing.T) {
 				f: FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
 					usages := []protection.Usage{
 						&protection.InternalUsage{
-							Usage: v1beta1.Usage{
-								ObjectMeta: metav1.ObjectMeta{
-									Name: "used-by-some-resource",
-								},
-								Spec: v1beta1.UsageSpec{
-									Of: v1beta1.NamespacedResource{
-										APIVersion: "nop.crossplane.io/v1alpha1",
-										Kind:       "NopResource",
-										ResourceRef: &v1beta1.NamespacedResourceRef{
-											Name: "used-resource",
-										},
+							Name: "used-by-some-resource",
+							Spec: v1beta1.UsageSpec{
+								Of: v1beta1.NamespacedResource{
+									APIVersion: "nop.crossplane.io/v1alpha1",
+									Kind:       "NopResource",
+									ResourceRef: &v1beta1.NamespacedResourceRef{
+										Name: "used-resource",
 									},
-									Reason: &protected,
 								},
+								Reason: &protected,
 							},
 						},
 					}
@@ -320,17 +312,13 @@ func TestHandle(t *testing.T) {
 				f: FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
 					usages := []protection.Usage{
 						&protection.InternalUsage{
-							Usage: v1beta1.Usage{
-								ObjectMeta: metav1.ObjectMeta{
-									Name: "used-by-some-resource",
-								},
-								Spec: v1beta1.UsageSpec{
-									Of: v1beta1.NamespacedResource{
-										APIVersion: "nop.crossplane.io/v1alpha1",
-										Kind:       "NopResource",
-										ResourceRef: &v1beta1.NamespacedResourceRef{
-											Name: "used-resource",
-										},
+							Name: "used-by-some-resource",
+							Spec: v1beta1.UsageSpec{
+								Of: v1beta1.NamespacedResource{
+									APIVersion: "nop.crossplane.io/v1alpha1",
+									Kind:       "NopResource",
+									ResourceRef: &v1beta1.NamespacedResourceRef{
+										Name: "used-resource",
 									},
 								},
 							},

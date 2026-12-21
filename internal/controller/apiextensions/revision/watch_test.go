@@ -22,7 +22,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -40,31 +39,31 @@ func TestEnqueueCompositionRevisionsForFunctionRevision(t *testing.T) {
 
 	revs := []v1.CompositionRevision{
 		{
-			ObjectMeta: metav1.ObjectMeta{Name: "by-name"},
+			Name: "by-name",
 			Spec: v1.CompositionRevisionSpec{Pipeline: []v1.PipelineStep{
 				{Step: "a", FunctionRef: &v1.FunctionReference{Name: "crossplane-contrib-function-cool"}},
 			}},
 		},
 		{
-			ObjectMeta: metav1.ObjectMeta{Name: "by-package"},
+			Name: "by-package",
 			Spec: v1.CompositionRevisionSpec{Pipeline: []v1.PipelineStep{
 				{Step: "a", Function: "xpkg.crossplane.io/crossplane-contrib/function-cool@" + digest},
 			}},
 		},
 		{
-			ObjectMeta: metav1.ObjectMeta{Name: "by-tagged-package"},
+			Name: "by-tagged-package",
 			Spec: v1.CompositionRevisionSpec{Pipeline: []v1.PipelineStep{
 				{Step: "a", Function: "xpkg.crossplane.io/crossplane-contrib/function-cool:v1.0.0@" + digest},
 			}},
 		},
 		{
-			ObjectMeta: metav1.ObjectMeta{Name: "other-registry"},
+			Name: "other-registry",
 			Spec: v1.CompositionRevisionSpec{Pipeline: []v1.PipelineStep{
 				{Step: "a", Function: "registry.example.org/crossplane-contrib/function-cool@" + digest},
 			}},
 		},
 		{
-			ObjectMeta: metav1.ObjectMeta{Name: "other-function"},
+			Name: "other-function",
 			Spec: v1.CompositionRevisionSpec{Pipeline: []v1.PipelineStep{
 				{Step: "a", FunctionRef: &v1.FunctionReference{Name: "function-other"}},
 			}},
@@ -79,10 +78,8 @@ func TestEnqueueCompositionRevisionsForFunctionRevision(t *testing.T) {
 	}
 
 	fr := &pkgv1.FunctionRevision{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   "crossplane-contrib-function-cool-abc123",
-			Labels: map[string]string{pkgv1.LabelParentPackage: "crossplane-contrib-function-cool"},
-		},
+		Name:   "crossplane-contrib-function-cool-abc123",
+		Labels: map[string]string{pkgv1.LabelParentPackage: "crossplane-contrib-function-cool"},
 		Spec: pkgv1.FunctionRevisionSpec{
 			PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 				Package: "xpkg.crossplane.io/crossplane-contrib/function-cool@" + digest,

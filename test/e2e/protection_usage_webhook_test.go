@@ -21,7 +21,6 @@ import (
 	"time"
 
 	admv1 "k8s.io/api/admissionregistration/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/e2e-framework/pkg/features"
 	"sigs.k8s.io/e2e-framework/third_party/helm"
 
@@ -64,7 +63,7 @@ func TestUsageWebhookIgnoreFailurePolicy(t *testing.T) {
 			// with the failurePolicy set via webhooks.usage.failurePolicy.
 			Assess("WebhookHasIgnoreFailurePolicy",
 				funcs.ResourceHasFieldValueWithin(1*time.Minute,
-					&admv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-no-usages"}},
+					&admv1.ValidatingWebhookConfiguration{Name: "crossplane-no-usages"},
 					"webhooks[0].failurePolicy", "Ignore"),
 			).
 
@@ -88,7 +87,7 @@ func TestUsageWebhookIgnoreFailurePolicy(t *testing.T) {
 
 func TestUsageWebhookGatedByUsagesFeature(t *testing.T) {
 	usageWebhookConfig := func() *admv1.ValidatingWebhookConfiguration {
-		return &admv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "crossplane-no-usages"}}
+		return &admv1.ValidatingWebhookConfiguration{Name: "crossplane-no-usages"}
 	}
 
 	environment.Test(t,

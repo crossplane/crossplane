@@ -30,7 +30,6 @@ import (
 	kunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -130,10 +129,10 @@ func Render(ctx context.Context, log logging.Logger, in *renderv1alpha1.Operatio
 		oprec.WithFeatures(ff),
 	)
 
-	req := reconcile.Request{NamespacedName: types.NamespacedName{
+	req := reconcile.Request{
 		Namespace: op.GetNamespace(),
 		Name:      op.GetName(),
-	}}
+	}
 
 	_, rerr := r.Reconcile(ctx, req)
 

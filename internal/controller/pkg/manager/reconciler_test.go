@@ -437,9 +437,7 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*v1.ConfigurationRevisionList)
 								cr := v1.ConfigurationRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: revisionName,
-									},
+									Name: revisionName,
 								}
 								cr.SetConditions(v1.RevisionHealthy())
 								cr.SetDesiredState(v1.PackageRevisionActive)
@@ -505,9 +503,7 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*v1.ConfigurationRevisionList)
 								cr := v1.ConfigurationRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: revisionName,
-									},
+									Name: revisionName,
 								}
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
 								cr.SetConditions(v1.RevisionHealthy())
@@ -591,9 +587,7 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*v1.ConfigurationRevisionList)
 								cr := v1.ConfigurationRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: revisionName,
-									},
+									Name: revisionName,
 								}
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
 								cr.SetRevision(1)
@@ -658,9 +652,7 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*v1.ConfigurationRevisionList)
 								cr := v1.ConfigurationRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: revisionName,
-									},
+									Name: revisionName,
 								}
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
 								cr.SetRevision(1)
@@ -727,9 +719,7 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*v1.ConfigurationRevisionList)
 								cr := v1.ConfigurationRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: revisionName,
-									},
+									Name: revisionName,
 								}
 								cr.SetRevision(3)
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
@@ -739,17 +729,13 @@ func TestReconcile(t *testing.T) {
 									Items: []v1.ConfigurationRevision{
 										cr,
 										{
-											ObjectMeta: metav1.ObjectMeta{
-												Name: "made-the-cut",
-											},
+											Name: "made-the-cut",
 											Spec: v1.PackageRevisionSpec{
 												Revision: 2,
 											},
 										},
 										{
-											ObjectMeta: metav1.ObjectMeta{
-												Name: "missed-the-cut",
-											},
+											Name: "missed-the-cut",
 											Spec: v1.PackageRevisionSpec{
 												Revision: 1,
 											},
@@ -833,9 +819,7 @@ func TestReconcile(t *testing.T) {
 							MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 								l := o.(*v1.ConfigurationRevisionList)
 								cr := v1.ConfigurationRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: revisionName,
-									},
+									Name: revisionName,
 								}
 								cr.SetRevision(3)
 								cr.SetGroupVersionKind(v1.ConfigurationRevisionGroupVersionKind)
@@ -845,18 +829,14 @@ func TestReconcile(t *testing.T) {
 									Items: []v1.ConfigurationRevision{
 										cr,
 										{
-											ObjectMeta: metav1.ObjectMeta{
-												Name: "made-the-cut",
-											},
+											Name: "made-the-cut",
 											Spec: v1.PackageRevisionSpec{
 												Revision:     2,
 												DesiredState: v1.PackageRevisionInactive,
 											},
 										},
 										{
-											ObjectMeta: metav1.ObjectMeta{
-												Name: "missed-the-cut",
-											},
+											Name: "missed-the-cut",
 											Spec: v1.PackageRevisionSpec{
 												Revision:     1,
 												DesiredState: v1.PackageRevisionInactive,
@@ -1026,7 +1006,7 @@ func TestReconcileExternalRevisions(t *testing.T) {
 	testLog := logging.NewLogrLogger(zap.New(zap.UseDevMode(true), zap.WriteTo(io.Discard)).WithName("testlog"))
 
 	rev := func(name string, c ...xpv2.Condition) v1.FunctionRevision {
-		r := v1.FunctionRevision{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		r := v1.FunctionRevision{Name: name}
 		r.SetConditions(c...)
 		return r
 	}
@@ -1125,7 +1105,7 @@ func TestReconcileExternalRevisions(t *testing.T) {
 				conditions: conditions.ObservedGenerationPropagationManager{},
 			}
 
-			if _, err := rec.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "test"}}); err != nil {
+			if _, err := rec.Reconcile(context.Background(), reconcile.Request{Name: "test"}); err != nil {
 				t.Fatalf("\n%s\nr.Reconcile(...): %s", tc.reason, err)
 			}
 
@@ -1169,25 +1149,21 @@ func TestReconcileIgnoresUncontrolledFunctionRevisions(t *testing.T) {
 				}),
 				MockList: test.NewMockListFn(nil, func(o client.ObjectList) error {
 					managed := v1.FunctionRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: revisionName,
-							OwnerReferences: []metav1.OwnerReference{{
-								APIVersion: v1.FunctionGroupVersionKind.GroupVersion().String(),
-								Kind:       v1.FunctionKind,
-								Name:       "test",
-								UID:        "test-uid",
-								Controller: new(true),
-							}},
-						},
+						Name: revisionName,
+						OwnerReferences: []metav1.OwnerReference{{
+							APIVersion: v1.FunctionGroupVersionKind.GroupVersion().String(),
+							Kind:       v1.FunctionKind,
+							Name:       "test",
+							UID:        "test-uid",
+							Controller: new(true),
+						}},
 					}
 					managed.SetConditions(v1.RevisionHealthy(), v1.RuntimeHealthy())
 					managed.SetDesiredState(v1.PackageRevisionActive)
 					managed.SetRevision(1)
 
 					external := v1.FunctionRevision{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "test-external",
-						},
+						Name: "test-external",
 					}
 					external.SetDesiredState(v1.PackageRevisionActive)
 					external.SetRevision(1)
@@ -1221,7 +1197,7 @@ func TestReconcileIgnoresUncontrolledFunctionRevisions(t *testing.T) {
 		conditions: conditions.ObservedGenerationPropagationManager{},
 	}
 
-	if _, err := rec.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "test"}}); err != nil {
+	if _, err := rec.Reconcile(context.Background(), reconcile.Request{Name: "test"}); err != nil {
 		t.Fatalf("r.Reconcile(...): %s", err)
 	}
 

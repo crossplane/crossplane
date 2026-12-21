@@ -147,7 +147,7 @@ in
         pkgs.kubectl
         pkgs.helm-docs
         pkgs.buf
-        pkgs.goverter
+        pkgs.unstable.goverter
         pkgs.protoc-gen-go
         pkgs.protoc-gen-go-grpc
         pkgs.kubernetes-controller-tools
@@ -197,7 +197,7 @@ in
       nativeBuildInputs = [
         pkgs.kubectl
         pkgs.helm-docs
-        pkgs.goverter
+        pkgs.unstable.goverter
         pkgs.kubernetes-controller-tools
       ];
 

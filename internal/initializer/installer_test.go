@@ -23,7 +23,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -88,9 +87,7 @@ func TestInstaller(t *testing.T) {
 							*l = v1.ProviderList{
 								Items: []v1.Provider{
 									{
-										ObjectMeta: metav1.ObjectMeta{
-											Name: p1Name,
-										},
+										Name: p1Name,
 										Spec: v1.ProviderSpec{
 											PackageSpec: v1.PackageSpec{
 												Package: p1,
@@ -103,9 +100,7 @@ func TestInstaller(t *testing.T) {
 							*l = v1.ConfigurationList{
 								Items: []v1.Configuration{
 									{
-										ObjectMeta: metav1.ObjectMeta{
-											Name: c1Name,
-										},
+										Name: c1Name,
 										Spec: v1.ConfigurationSpec{
 											PackageSpec: v1.PackageSpec{
 												Package: c1,
@@ -118,9 +113,7 @@ func TestInstaller(t *testing.T) {
 							*l = v1.FunctionList{
 								Items: []v1.Function{
 									{
-										ObjectMeta: metav1.ObjectMeta{
-											Name: f1Name,
-										},
+										Name: f1Name,
 										Spec: v1.FunctionSpec{
 											PackageSpec: v1.PackageSpec{
 												Package: f1,
@@ -187,9 +180,7 @@ func TestInstaller(t *testing.T) {
 							*l = v1.ProviderList{
 								Items: []v1.Provider{
 									{
-										ObjectMeta: metav1.ObjectMeta{
-											Name: p1Existing,
-										},
+										Name: p1Existing,
 										Spec: v1.ProviderSpec{
 											PackageSpec: v1.PackageSpec{
 												Package: fmt.Sprintf("%s:%s", p1Repo, "v100.100.100"),
@@ -202,9 +193,7 @@ func TestInstaller(t *testing.T) {
 							*l = v1.ConfigurationList{
 								Items: []v1.Configuration{
 									{
-										ObjectMeta: metav1.ObjectMeta{
-											Name: c1Existing,
-										},
+										Name: c1Existing,
 										Spec: v1.ConfigurationSpec{
 											PackageSpec: v1.PackageSpec{
 												Package: fmt.Sprintf("%s:%s", c1Repo, "v100.100.100"),
@@ -217,9 +206,7 @@ func TestInstaller(t *testing.T) {
 							*l = v1.FunctionList{
 								Items: []v1.Function{
 									{
-										ObjectMeta: metav1.ObjectMeta{
-											Name: f1Existing,
-										},
+										Name: f1Existing,
 										Spec: v1.FunctionSpec{
 											PackageSpec: v1.PackageSpec{
 												Package: fmt.Sprintf("%s:%s", f1Repo, "v100.100.100"),
@@ -329,9 +316,7 @@ func TestInstaller(t *testing.T) {
 							*l = v1.ProviderList{
 								Items: []v1.Provider{
 									{
-										ObjectMeta: metav1.ObjectMeta{
-											Name: "other-package",
-										},
+										Name: "other-package",
 										Spec: v1.ProviderSpec{
 											PackageSpec: v1.PackageSpec{
 												Package: fmt.Sprintf("%s:%s", "other-repo", "v100.100.100"),
@@ -339,9 +324,7 @@ func TestInstaller(t *testing.T) {
 										},
 									},
 									{
-										ObjectMeta: metav1.ObjectMeta{
-											Name: "another-package",
-										},
+										Name: "another-package",
 										Spec: v1.ProviderSpec{
 											PackageSpec: v1.PackageSpec{
 												Package: "preloaded-source",
@@ -356,9 +339,7 @@ func TestInstaller(t *testing.T) {
 							*l = v1.FunctionList{
 								Items: []v1.Function{
 									{
-										ObjectMeta: metav1.ObjectMeta{
-											Name: "other-function",
-										},
+										Name: "other-function",
 										Spec: v1.FunctionSpec{
 											PackageSpec: v1.PackageSpec{
 												Package: fmt.Sprintf("%s:%s", "other-repo", "v100.100.100"),
@@ -366,9 +347,7 @@ func TestInstaller(t *testing.T) {
 										},
 									},
 									{
-										ObjectMeta: metav1.ObjectMeta{
-											Name: "another-function",
-										},
+										Name: "another-function",
 										Spec: v1.FunctionSpec{
 											PackageSpec: v1.PackageSpec{
 												Package: "preloaded-source",

@@ -48,7 +48,7 @@ import (
 
 func TestStatusChanged(t *testing.T) {
 	before := &v1alpha1.ManagedResourceDefinitionStatus{
-		ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{
+		Conditions: []xpv2.Condition{
 			{
 				Type:               v1alpha1.TypeEstablished,
 				Status:             corev1.ConditionTrue,
@@ -61,7 +61,7 @@ func TestStatusChanged(t *testing.T) {
 				Reason:             v1alpha1.ReasonHealthy,
 				LastTransitionTime: metav1.NewTime(time.Unix(2, 0)),
 			},
-		}},
+		},
 	}
 
 	reordered := before.DeepCopy()
@@ -106,7 +106,7 @@ func TestStatusChanged(t *testing.T) {
 			args: args{
 				before: &v1alpha1.ManagedResourceDefinitionStatus{},
 				after: &v1alpha1.ManagedResourceDefinitionStatus{
-					ConditionedStatus: xpv2.ConditionedStatus{Conditions: []xpv2.Condition{}},
+					Conditions: []xpv2.Condition{},
 				},
 			},
 			want: want{changed: false},
@@ -568,7 +568,7 @@ func TestReconcile(t *testing.T) {
 			}
 
 			got, err := r.Reconcile(context.Background(), reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: "test-mrd"},
+				Name: "test-mrd",
 			})
 
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
@@ -656,7 +656,7 @@ func TestReconcileCRDControllerHandoff(t *testing.T) {
 	// The live CRD. It's always owned by the MRD, since we refuse to apply to
 	// a CRD we don't already own.
 	crd := func(refs ...metav1.OwnerReference) *extv1.CustomResourceDefinition {
-		return &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{OwnerReferences: append([]metav1.OwnerReference{mrdOwner}, refs...)}}
+		return &extv1.CustomResourceDefinition{OwnerReferences: append([]metav1.OwnerReference{mrdOwner}, refs...)}
 	}
 
 	type args struct {
@@ -768,7 +768,7 @@ func TestReconcileCRDControllerHandoff(t *testing.T) {
 				conditions:    conditions.ObservedGenerationPropagationManager{},
 			}
 
-			if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-mrd"}}); err != nil {
+			if _, err := r.Reconcile(context.Background(), reconcile.Request{Name: "test-mrd"}); err != nil {
 				t.Fatalf("\n%s\nr.Reconcile(...): unexpected error: %v", tc.reason, err)
 			}
 
@@ -785,10 +785,8 @@ type mrdModifier func(mrd *v1alpha1.ManagedResourceDefinition)
 
 func newMRD(m ...mrdModifier) *v1alpha1.ManagedResourceDefinition {
 	mrd := &v1alpha1.ManagedResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "test-mrd",
-			UID:  types.UID("test-uid"),
-		},
+		Name: "test-mrd",
+		UID:  types.UID("test-uid"),
 		Spec: v1alpha1.ManagedResourceDefinitionSpec{
 			State: v1alpha1.ManagedResourceDefinitionActive,
 		},

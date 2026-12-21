@@ -19,7 +19,6 @@ package initializer
 import (
 	"context"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -43,9 +42,7 @@ type LockObject struct{}
 // Run makes sure Lock object exists.
 func (lo *LockObject) Run(ctx context.Context, kube client.Client) error {
 	l := &v1beta1.Lock{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "lock",
-		},
+		Name: "lock",
 	}
 
 	return errors.Wrap(resource.NewAPIPatchingApplicator(kube).Apply(ctx, l), errApplyLock)

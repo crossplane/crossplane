@@ -204,14 +204,10 @@ func (h *FunctionHooks) Deactivate(ctx context.Context, pr v1.PackageRevisionWit
 	//
 	// TODO(adamwg): Delete this for Crossplane v2.6.
 	fnSvc := &corev1.Service{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: corev1.SchemeGroupVersion.Identifier(),
-			Kind:       "Service",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: h.namespace,
-			Name:      h.packageName(pr),
-		},
+		APIVersion: corev1.SchemeGroupVersion.Identifier(),
+		Kind:       "Service",
+		Namespace:  h.namespace,
+		Name:       h.packageName(pr),
 	}
 	if err := deleteRuntimeObjectControlledBy(ctx, h.client.Client, pr, fnSvc); err != nil {
 		return errors.Wrapf(err, errFmtDeleteFunctionService, fnSvc.Name)
@@ -429,15 +425,11 @@ func (h *FunctionHooks) tlsServerSecret(pr v1.PackageRevisionWithRuntime) *corev
 	}
 
 	return &corev1.Secret{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: corev1.SchemeGroupVersion.String(),
-			Kind:       "Secret",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            *pr.GetObservedTLSServerSecretName(),
-			Namespace:       h.namespace,
-			OwnerReferences: []metav1.OwnerReference{h.owner(pr)},
-		},
+		APIVersion:      corev1.SchemeGroupVersion.String(),
+		Kind:            "Secret",
+		Name:            *pr.GetObservedTLSServerSecretName(),
+		Namespace:       h.namespace,
+		OwnerReferences: []metav1.OwnerReference{h.owner(pr)},
 	}
 }
 

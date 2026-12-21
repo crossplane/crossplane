@@ -101,9 +101,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								DeletionTimestamp: new(metav1.Now()),
-							},
+							DeletionTimestamp: new(metav1.Now()),
 						}
 						co.DeepCopyInto(obj.(*v1alpha1.CronOperation))
 						return nil
@@ -120,10 +118,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Annotations: map[string]string{
-									"crossplane.io/paused": "true",
-								},
+							Annotations: map[string]string{
+								"crossplane.io/paused": "true",
 							},
 						}
 						co.DeepCopyInto(obj.(*v1alpha1.CronOperation))
@@ -142,9 +138,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-cron",
-							},
+							Name: "test-cron",
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule: "0 * * * *",
 							},
@@ -167,9 +161,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-cron",
-							},
+							Name: "test-cron",
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule: "invalid-schedule",
 							},
@@ -197,10 +189,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule: "0 18 * * *",
 								TimeZone: new("Europe/Berlin"),
@@ -231,10 +221,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule: "0 * * * *",
 							},
@@ -261,10 +249,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule:                "0 * * * *",
 								StartingDeadlineSeconds: new(int64(60)), // 1 minute deadline
@@ -297,10 +283,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule:          "0 * * * *",
 								ConcurrencyPolicy: ptr.To(v1alpha1.ConcurrencyPolicyForbid),
@@ -314,9 +298,7 @@ func TestReconcile(t *testing.T) {
 						// Add a running operation
 						list.Items = []v1alpha1.Operation{
 							{
-								ObjectMeta: metav1.ObjectMeta{
-									Name: "running-op",
-								},
+								Name: "running-op",
 								Status: v1alpha1.OperationStatus{
 									ConditionedStatus: xpv2.ConditionedStatus{
 										Conditions: []xpv2.Condition{
@@ -356,10 +338,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule:          "0 * * * *",
 								ConcurrencyPolicy: ptr.To(v1alpha1.ConcurrencyPolicyReplace),
@@ -373,9 +353,7 @@ func TestReconcile(t *testing.T) {
 						// Add a running operation
 						list.Items = []v1alpha1.Operation{
 							{
-								ObjectMeta: metav1.ObjectMeta{
-									Name: "running-op",
-								},
+								Name: "running-op",
 								Status: v1alpha1.OperationStatus{
 									ConditionedStatus: xpv2.ConditionedStatus{
 										Conditions: []xpv2.Condition{
@@ -412,10 +390,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule: "0 * * * *",
 								OperationTemplate: v1alpha1.OperationTemplate{
@@ -458,11 +434,9 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								UID:               types.UID("test-uid"),
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							UID:               types.UID("test-uid"),
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule: "0 * * * *",
 								OperationTemplate: v1alpha1.OperationTemplate{
@@ -521,10 +495,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule:               "0 * * * *",
 								SuccessfulHistoryLimit: new(int32(1)),
@@ -539,10 +511,8 @@ func TestReconcile(t *testing.T) {
 						// Add old operations that should be garbage collected
 						list.Items = []v1alpha1.Operation{
 							{
-								ObjectMeta: metav1.ObjectMeta{
-									Name:              "old-op",
-									CreationTimestamp: metav1.Time{Time: past.Add(-2 * time.Hour)},
-								},
+								Name:              "old-op",
+								CreationTimestamp: metav1.Time{Time: past.Add(-2 * time.Hour)},
 								Status: v1alpha1.OperationStatus{
 									ConditionedStatus: xpv2.ConditionedStatus{
 										Conditions: []xpv2.Condition{
@@ -556,10 +526,8 @@ func TestReconcile(t *testing.T) {
 								},
 							},
 							{
-								ObjectMeta: metav1.ObjectMeta{
-									Name:              "newer-op",
-									CreationTimestamp: metav1.Time{Time: past.Add(-1 * time.Hour)},
-								},
+								Name:              "newer-op",
+								CreationTimestamp: metav1.Time{Time: past.Add(-1 * time.Hour)},
 								Status: v1alpha1.OperationStatus{
 									ConditionedStatus: xpv2.ConditionedStatus{
 										Conditions: []xpv2.Condition{
@@ -596,7 +564,7 @@ func TestReconcile(t *testing.T) {
 			r := NewReconciler(tc.params.client, tc.params.opts...)
 
 			got, err := r.Reconcile(context.Background(), reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: "test-cron"},
+				Name: "test-cron",
 			})
 
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
@@ -630,10 +598,8 @@ func TestNewOperation(t *testing.T) {
 			reason: "Should create operation with correct metadata and owner reference",
 			args: args{
 				co: &v1alpha1.CronOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-cron",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-cron",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.CronOperationSpec{
 						OperationTemplate: v1alpha1.OperationTemplate{
 							ObjectMeta: metav1.ObjectMeta{
@@ -659,21 +625,19 @@ func TestNewOperation(t *testing.T) {
 			},
 			want: want{
 				op: &v1alpha1.Operation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-cron-1609459200",
-						Labels: map[string]string{
-							"template":                      "label",
-							v1alpha1.LabelCronOperationName: "test-cron",
-						},
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								APIVersion:         "ops.crossplane.io/v1alpha1",
-								Kind:               "CronOperation",
-								Name:               "test-cron",
-								UID:                types.UID("test-uid"),
-								Controller:         new(true),
-								BlockOwnerDeletion: new(true),
-							},
+					Name: "test-cron-1609459200",
+					Labels: map[string]string{
+						"template":                      "label",
+						v1alpha1.LabelCronOperationName: "test-cron",
+					},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion:         "ops.crossplane.io/v1alpha1",
+							Kind:               "CronOperation",
+							Name:               "test-cron",
+							UID:                types.UID("test-uid"),
+							Controller:         new(true),
+							BlockOwnerDeletion: new(true),
 						},
 					},
 					Spec: v1alpha1.OperationSpec{

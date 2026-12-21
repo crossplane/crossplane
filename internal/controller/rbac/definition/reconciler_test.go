@@ -206,45 +206,33 @@ func TestClusterRolesDiffer(t *testing.T) {
 	}{
 		"Equal": {
 			current: &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{"a": "a"},
-				},
-				Rules: []rbacv1.PolicyRule{{}},
+				Labels: map[string]string{"a": "a"},
+				Rules:  []rbacv1.PolicyRule{{}},
 			},
 			desired: &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{"a": "a"},
-				},
-				Rules: []rbacv1.PolicyRule{{}},
+				Labels: map[string]string{"a": "a"},
+				Rules:  []rbacv1.PolicyRule{{}},
 			},
 			want: false,
 		},
 		"LabelsDiffer": {
 			current: &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{"a": "a"},
-				},
-				Rules: []rbacv1.PolicyRule{{}},
+				Labels: map[string]string{"a": "a"},
+				Rules:  []rbacv1.PolicyRule{{}},
 			},
 			desired: &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{"b": "b"},
-				},
-				Rules: []rbacv1.PolicyRule{{}},
+				Labels: map[string]string{"b": "b"},
+				Rules:  []rbacv1.PolicyRule{{}},
 			},
 			want: true,
 		},
 		"RulesDiffer": {
 			current: &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{"a": "a"},
-				},
-				Rules: []rbacv1.PolicyRule{{}},
+				Labels: map[string]string{"a": "a"},
+				Rules:  []rbacv1.PolicyRule{{}},
 			},
 			desired: &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{"a": "a"},
-				},
+				Labels: map[string]string{"a": "a"},
 			},
 			want: true,
 		},

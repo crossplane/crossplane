@@ -62,10 +62,8 @@ func TestFunctionPreHook(t *testing.T) {
 					Spec: pkgmetav1.FunctionSpec{},
 				},
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:   "some-service-abcdef",
-						Labels: map[string]string{v1.LabelParentPackage: "some-service"},
-					},
+					Name:   "some-service-abcdef",
+					Labels: map[string]string{v1.LabelParentPackage: "some-service"},
 					Spec: v1.FunctionRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{
 							DesiredState: v1.PackageRevisionActive,
@@ -89,10 +87,8 @@ func TestFunctionPreHook(t *testing.T) {
 			},
 			want: want{
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:   "some-service-abcdef",
-						Labels: map[string]string{v1.LabelParentPackage: "some-service"},
-					},
+					Name:   "some-service-abcdef",
+					Labels: map[string]string{v1.LabelParentPackage: "some-service"},
 					Spec: v1.FunctionRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{
 							DesiredState: v1.PackageRevisionActive,
@@ -115,7 +111,7 @@ func TestFunctionPreHook(t *testing.T) {
 			args: args{
 				pkg: &pkgmetav1.Function{},
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: incoming.Name, UID: incoming.UID, Labels: map[string]string{v1.LabelParentPackage: "shared-service"}},
+					Name: incoming.Name, UID: incoming.UID, Labels: map[string]string{v1.LabelParentPackage: "shared-service"},
 					Spec: v1.FunctionRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{DesiredState: v1.PackageRevisionActive},
 					},
@@ -132,7 +128,7 @@ func TestFunctionPreHook(t *testing.T) {
 			},
 			want: want{
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: incoming.Name, UID: incoming.UID, Labels: map[string]string{v1.LabelParentPackage: "shared-service"}},
+					Name: incoming.Name, UID: incoming.UID, Labels: map[string]string{v1.LabelParentPackage: "shared-service"},
 					Spec: v1.FunctionRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{DesiredState: v1.PackageRevisionActive},
 					},
@@ -617,7 +613,7 @@ func TestFunctionDeactivateHook(t *testing.T) {
 			reason: "Should return error if we fail to delete deployment.",
 			args: args{
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: "some-function-1"},
+					Name: "some-function-1",
 				},
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
@@ -635,7 +631,7 @@ func TestFunctionDeactivateHook(t *testing.T) {
 			want: want{
 				err: errors.Wrap(errBoom, errDeleteFunctionDeployment),
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: "some-function-1"},
+					Name: "some-function-1",
 				},
 			},
 		},
@@ -643,7 +639,7 @@ func TestFunctionDeactivateHook(t *testing.T) {
 			reason: "Should return error if we fail to delete service.",
 			args: args{
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: "some-function-1"},
+					Name: "some-function-1",
 				},
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
@@ -661,7 +657,7 @@ func TestFunctionDeactivateHook(t *testing.T) {
 			want: want{
 				err: errors.Wrapf(errBoom, errFmtDeleteFunctionService, "some-function-1"),
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: "some-function-1"},
+					Name: "some-function-1",
 				},
 			},
 		},
@@ -669,7 +665,7 @@ func TestFunctionDeactivateHook(t *testing.T) {
 			reason: "Should return error if we fail to delete secret.",
 			args: args{
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: "some-function-1"},
+					Name: "some-function-1",
 					Status: v1.FunctionRevisionStatus{
 						PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
 							TLSServerSecretName: new("some-secret"),
@@ -692,7 +688,7 @@ func TestFunctionDeactivateHook(t *testing.T) {
 			want: want{
 				err: errors.Wrap(errBoom, errDeleteFunctionSecret),
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: "some-function-1"},
+					Name: "some-function-1",
 					Status: v1.FunctionRevisionStatus{
 						PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
 							TLSServerSecretName: new("some-secret"),
@@ -734,9 +730,7 @@ func TestFunctionDeactivateHook(t *testing.T) {
 			reason: "Should not delete deployment controlled by a different package revision.",
 			args: args{
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "inactive-uid",
-					},
+					UID: "inactive-uid",
 				},
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
@@ -775,9 +769,7 @@ func TestFunctionDeactivateHook(t *testing.T) {
 			},
 			want: want{
 				rev: &v1.FunctionRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "inactive-uid",
-					},
+					UID: "inactive-uid",
 				},
 			},
 		},
