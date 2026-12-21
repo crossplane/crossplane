@@ -161,7 +161,7 @@ func TestFindUsageOf(t *testing.T) {
 						Name: "cluster-usage",
 					},
 					&protection.InternalLegacyUsage{
-						Name: "legacy-usage", //nolint:staticcheck // Deprecated but still supported.
+						Name: "legacy-usage",
 					},
 				},
 			},
