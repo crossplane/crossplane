@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -217,7 +218,7 @@ func TestValidateNameError(t *testing.T) {
 	}
 	type want struct {
 		result bool
-		err    bool
+		err    error
 	}
 
 	cases := map[string]struct {
@@ -233,7 +234,7 @@ func TestValidateNameError(t *testing.T) {
 			},
 			want: want{
 				result: true,
-				err:    false,
+				err:    nil,
 			},
 		},
 		"InvalidNameReturnsError": {
@@ -244,7 +245,7 @@ func TestValidateNameError(t *testing.T) {
 			},
 			want: want{
 				result: false,
-				err:    true,
+				err:    cmpopts.AnyError,
 			},
 		},
 	}
@@ -257,7 +258,7 @@ func TestValidateNameError(t *testing.T) {
 				t.Errorf("\n%s\nValidateName(...): -want result, +got result:\n%s", tc.reason, diff)
 			}
 
-			if diff := cmp.Diff(tc.want.err, err != nil); diff != "" {
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Errorf("\n%s\nValidateName(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
 		})
