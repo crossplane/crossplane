@@ -35,6 +35,9 @@ hostNetwork: false
 # -- Specify the `dnsPolicy` to be used by the Crossplane pod.
 dnsPolicy: ""
 
+# -- Add `hostAliases` to the Crossplane pod deployment.
+hostAliases: []
+
 # -- Add custom `labels` to the Crossplane pod deployment.
 customLabels: {}
 
