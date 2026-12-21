@@ -340,26 +340,62 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			return reconcile.Result{}, err
 		}
+		if !isNs {
+			// A cluster scoped target has no namespace. A namespace in the
+			// reference is invalid for a ClusterUsage (which is rejected
+			// below), but a Usage's own namespace must not leak into a
+			// cluster scoped target's key either.
+			used.SetNamespace("")
+		}
 		ns := ptr.Deref(of.ResourceRef.Namespace, "")
 		_, clusterScopedUsage := u.(*protection.InternalClusterUsage)
 		_, namespacedUsage := u.(*protection.InternalUsage)
+		rejected := false
 		switch {
 		case clusterScopedUsage && isNs != (ns != "") && !meta.WasDeleted(uu):
 			err := errors.New(errClusterUsageNamespaceScope)
 			status.MarkConditions(xpv2.ReconcileError(err), xpv2.Unavailable().WithMessage(err.Error()))
 			r.record.Event(uu, event.Warning(reasonGetUsed, err))
-
-			// Don't return the error: the Usage is invalid, not the
-			// reconcile, so avoid requeueing with backoff.
-			return reconcile.Result{}, r.client.Status().Update(ctx, uu)
+			rejected = true
 		case namespacedUsage && !isNs && !meta.WasDeleted(uu):
 			// A deleting Usage still needs to reach deletion cleanup, where
 			// its finalizer is removed, so only reject one that isn't deleting.
 			err := errors.New(errNamespacedUsageClusterOf)
 			status.MarkConditions(xpv2.ReconcileError(err), xpv2.Unavailable().WithMessage(err.Error()))
 			r.record.Event(uu, event.Warning(reasonGetUsed, err))
+			rejected = true
+		}
+		if rejected {
+			// Don't return the error: the Usage is invalid, not the
+			// reconcile, so avoid requeueing with backoff.
+			if err := r.client.Status().Update(ctx, uu); err != nil {
+				return reconcile.Result{}, err
+			}
 
-			return reconcile.Result{}, r.client.Status().Update(ctx, uu)
+			// The Usage may have applied the in-use label before it became
+			// invalid. Remove the stale label if no valid Usage still
+			// requires it. A ClusterUsage that omits the namespace for a
+			// namespaced target gives no way to locate the target, so only a
+			// cluster scoped target can be cleaned up here.
+			if !isNs {
+				if err := r.client.Get(ctx, client.ObjectKeyFromObject(used), used); xpresource.IgnoreNotFound(err) != nil {
+					log.Debug(errGetUsed, "error", err)
+					err = errors.Wrap(err, errGetUsed)
+					r.record.Event(uu, event.Warning(reasonGetUsed, err))
+
+					return reconcile.Result{}, err
+				} else if err == nil {
+					retry, err := r.removeInUseLabelIfUnused(ctx, log, uu, used)
+					if err != nil {
+						return reconcile.Result{}, err
+					}
+					if retry {
+						return reconcile.Result{RequeueAfter: time.Second}, nil
+					}
+				}
+			}
+
+			return reconcile.Result{}, nil
 		}
 	}
 
@@ -416,43 +452,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			return reconcile.Result{}, err
 		} else if err == nil {
-			// Remove the in-use label from the used resource if no other usages exists.
-			usages, err := r.resource.FindUsageOf(ctx, used)
+			retry, err := r.removeInUseLabelIfUnused(ctx, log, uu, used)
 			if err != nil {
-				log.Debug(errFindUsages, "error", err)
-				err = errors.Wrap(err, errFindUsages)
-				r.record.Event(uu, event.Warning(reasonFindUsages, err))
-
 				return reconcile.Result{}, err
 			}
-			// Remove the label only when no Usage other than this one still
-			// references the used resource. Counting is unreliable: a Usage
-			// that's not indexed under this target's key (e.g. due to a
-			// namespace mismatch) wouldn't be counted, even though it still
-			// protects the resource.
-			others := 0
-			for _, us := range usages {
-				ou := us.Unwrap()
-				if ou.GetName() == uu.GetName() && ou.GetNamespace() == uu.GetNamespace() && ou.GetUID() == uu.GetUID() {
-					continue
-				}
-				others++
-			}
-			if others == 0 {
-				meta.RemoveLabels(used, inUseLabelKey)
-
-				if err = r.client.Update(ctx, used); err != nil {
-					log.Debug(errRemoveInUseLabel, "error", err)
-
-					if kerrors.IsConflict(err) {
-						return reconcile.Result{RequeueAfter: time.Second}, nil
-					}
-
-					err = errors.Wrap(err, errRemoveInUseLabel)
-					r.record.Event(uu, event.Warning(reasonRemoveInUseLabel, err))
-
-					return reconcile.Result{}, err
-				}
+			if retry {
+				return reconcile.Result{RequeueAfter: time.Second}, nil
 			}
 		}
 
@@ -624,6 +629,58 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	return reconcile.Result{RequeueAfter: r.pollInterval}, nil
+}
+
+// removeInUseLabelIfUnused removes the in-use label from the used resource
+// unless another Usage still references it. It reports whether the update
+// conflicted and should be retried.
+func (r *Reconciler) removeInUseLabelIfUnused(ctx context.Context, log logging.Logger, uu conditions.ObjectWithConditions, used *composed.Unstructured) (retry bool, err error) {
+	if _, ok := used.GetLabels()[inUseLabelKey]; !ok {
+		return false, nil
+	}
+
+	usages, err := r.resource.FindUsageOf(ctx, used)
+	if err != nil {
+		log.Debug(errFindUsages, "error", err)
+		err = errors.Wrap(err, errFindUsages)
+		r.record.Event(uu, event.Warning(reasonFindUsages, err))
+
+		return false, err
+	}
+
+	// Remove the label only when no Usage other than this one still
+	// references the used resource. Counting is unreliable: a Usage
+	// that's not indexed under this target's key (e.g. due to a
+	// namespace mismatch) wouldn't be counted, even though it still
+	// protects the resource.
+	others := 0
+	for _, us := range usages {
+		ou := us.Unwrap()
+		if ou.GetName() == uu.GetName() && ou.GetNamespace() == uu.GetNamespace() && ou.GetUID() == uu.GetUID() {
+			continue
+		}
+		others++
+	}
+	if others > 0 {
+		return false, nil
+	}
+
+	meta.RemoveLabels(used, inUseLabelKey)
+
+	if err := r.client.Update(ctx, used); err != nil {
+		log.Debug(errRemoveInUseLabel, "error", err)
+
+		if kerrors.IsConflict(err) {
+			return true, nil
+		}
+
+		err = errors.Wrap(err, errRemoveInUseLabel)
+		r.record.Event(uu, event.Warning(reasonRemoveInUseLabel, err))
+
+		return false, err
+	}
+
+	return false, nil
 }
 
 func detailsAnnotation(u protection.Usage) string {

@@ -1237,3 +1237,206 @@ func TestReconcile(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileRejectedUsageRemovesStaleInUseLabel(t *testing.T) {
+	t.Run("NamespacedUsageForClusterScopedResource", func(t *testing.T) {
+		updated := false
+		r := NewReconciler(
+			&fake.Manager{},
+			func() protection.Usage { return &protection.InternalUsage{} },
+			FinderFn(func(_ context.Context, o usage.Object) ([]protection.Usage, error) {
+				if o.GetNamespace() != "" {
+					t.Errorf("expected a cluster scoped lookup key, got namespace %q", o.GetNamespace())
+				}
+				return nil, nil
+			}),
+			WithClientApplicator(xpresource.ClientApplicator{
+				Client: &test.MockClient{
+					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+						if o, ok := obj.(*v1beta1.Usage); ok {
+							o.SetName("usage")
+							o.SetNamespace("foo")
+							o.Spec.Of.APIVersion = "example.org/v1"
+							o.Spec.Of.Kind = "ClusterKind"
+							o.Spec.Of.ResourceRef = &v1beta1.NamespacedResourceRef{Name: "bar"}
+							return nil
+						}
+						if o, ok := obj.(*composed.Unstructured); ok {
+							if o.GetNamespace() != "" {
+								t.Errorf("expected a cluster scoped target key, got namespace %q", o.GetNamespace())
+							}
+							o.SetAPIVersion("example.org/v1")
+							o.SetKind("ClusterKind")
+							o.SetName("bar")
+							o.SetLabels(map[string]string{inUseLabelKey: "true"})
+							return nil
+						}
+						return errors.New("unexpected object type")
+					}),
+					MockIsObjectNamespaced: test.NewMockIsObjectNamespacedFn(nil, false),
+					MockUpdate: test.NewMockUpdateFn(nil, func(obj client.Object) error {
+						if o, ok := obj.(*composed.Unstructured); ok {
+							updated = true
+							if o.GetLabels()[inUseLabelKey] != "" {
+								t.Errorf("expected the in use label to be removed")
+							}
+							return nil
+						}
+						return errors.New("unexpected object type")
+					}),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				},
+			}),
+			WithSelectorResolver(fakeSelectorResolver{
+				resourceSelectorFn: func(_ context.Context, _ protection.Usage) error {
+					return nil
+				},
+			}),
+			WithFinalizer(xpresource.FinalizerFns{AddFinalizerFn: func(_ context.Context, _ xpresource.Object) error {
+				return nil
+			}}),
+		)
+
+		got, err := r.Reconcile(context.Background(), reconcile.Request{})
+		if err != nil {
+			t.Fatalf("r.Reconcile(...): unexpected error: %v", err)
+		}
+		if diff := cmp.Diff(reconcile.Result{}, got); diff != "" {
+			t.Errorf("r.Reconcile(...): -want result, +got:\n%s", diff)
+		}
+		if !updated {
+			t.Errorf("expected the stale in use label to be removed with an update, got no update")
+		}
+	})
+
+	t.Run("ClusterUsageNamespaceScopeMismatch", func(t *testing.T) {
+		updated := false
+		r := NewReconciler(
+			&fake.Manager{},
+			func() protection.Usage { return &protection.InternalClusterUsage{} },
+			FinderFn(func(_ context.Context, o usage.Object) ([]protection.Usage, error) {
+				if o.GetNamespace() != "" {
+					t.Errorf("expected a cluster scoped lookup key, got namespace %q", o.GetNamespace())
+				}
+				return nil, nil
+			}),
+			WithClientApplicator(xpresource.ClientApplicator{
+				Client: &test.MockClient{
+					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+						if o, ok := obj.(*v1beta1.ClusterUsage); ok {
+							o.SetName("cu")
+							o.Spec.Of.APIVersion = "example.org/v1"
+							o.Spec.Of.Kind = "ClusterKind"
+							o.Spec.Of.ResourceRef = &v1beta1.NamespacedResourceRef{Name: "bar", Namespace: new("foo")}
+							return nil
+						}
+						if o, ok := obj.(*composed.Unstructured); ok {
+							if o.GetNamespace() != "" {
+								t.Errorf("expected a cluster scoped target key, got namespace %q", o.GetNamespace())
+							}
+							o.SetAPIVersion("example.org/v1")
+							o.SetKind("ClusterKind")
+							o.SetName("bar")
+							o.SetLabels(map[string]string{inUseLabelKey: "true"})
+							return nil
+						}
+						return errors.New("unexpected object type")
+					}),
+					MockIsObjectNamespaced: test.NewMockIsObjectNamespacedFn(nil, false),
+					MockUpdate: test.NewMockUpdateFn(nil, func(obj client.Object) error {
+						if o, ok := obj.(*composed.Unstructured); ok {
+							updated = true
+							if o.GetLabels()[inUseLabelKey] != "" {
+								t.Errorf("expected the in use label to be removed")
+							}
+							return nil
+						}
+						return errors.New("unexpected object type")
+					}),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				},
+			}),
+			WithSelectorResolver(fakeSelectorResolver{
+				resourceSelectorFn: func(_ context.Context, _ protection.Usage) error {
+					return nil
+				},
+			}),
+			WithFinalizer(xpresource.FinalizerFns{AddFinalizerFn: func(_ context.Context, _ xpresource.Object) error {
+				return nil
+			}}),
+		)
+
+		got, err := r.Reconcile(context.Background(), reconcile.Request{})
+		if err != nil {
+			t.Fatalf("r.Reconcile(...): unexpected error: %v", err)
+		}
+		if diff := cmp.Diff(reconcile.Result{}, got); diff != "" {
+			t.Errorf("r.Reconcile(...): -want result, +got:\n%s", diff)
+		}
+		if !updated {
+			t.Errorf("expected the stale in use label to be removed with an update, got no update")
+		}
+	})
+
+	t.Run("KeepsLabelWhenAnotherUsageExists", func(t *testing.T) {
+		updated := false
+		r := NewReconciler(
+			&fake.Manager{},
+			func() protection.Usage { return &protection.InternalUsage{} },
+			FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
+				return []protection.Usage{
+					&protection.InternalClusterUsage{ClusterUsage: v1beta1.ClusterUsage{
+						ObjectMeta: metav1.ObjectMeta{Name: "other"},
+					}},
+				}, nil
+			}),
+			WithClientApplicator(xpresource.ClientApplicator{
+				Client: &test.MockClient{
+					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+						if o, ok := obj.(*v1beta1.Usage); ok {
+							o.SetName("usage")
+							o.SetNamespace("foo")
+							o.Spec.Of.APIVersion = "example.org/v1"
+							o.Spec.Of.Kind = "ClusterKind"
+							o.Spec.Of.ResourceRef = &v1beta1.NamespacedResourceRef{Name: "bar"}
+							return nil
+						}
+						if o, ok := obj.(*composed.Unstructured); ok {
+							o.SetAPIVersion("example.org/v1")
+							o.SetKind("ClusterKind")
+							o.SetName("bar")
+							o.SetLabels(map[string]string{inUseLabelKey: "true"})
+							return nil
+						}
+						return errors.New("unexpected object type")
+					}),
+					MockIsObjectNamespaced: test.NewMockIsObjectNamespacedFn(nil, false),
+					MockUpdate: test.NewMockUpdateFn(nil, func(_ client.Object) error {
+						updated = true
+						return nil
+					}),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				},
+			}),
+			WithSelectorResolver(fakeSelectorResolver{
+				resourceSelectorFn: func(_ context.Context, _ protection.Usage) error {
+					return nil
+				},
+			}),
+			WithFinalizer(xpresource.FinalizerFns{AddFinalizerFn: func(_ context.Context, _ xpresource.Object) error {
+				return nil
+			}}),
+		)
+
+		got, err := r.Reconcile(context.Background(), reconcile.Request{})
+		if err != nil {
+			t.Fatalf("r.Reconcile(...): unexpected error: %v", err)
+		}
+		if diff := cmp.Diff(reconcile.Result{}, got); diff != "" {
+			t.Errorf("r.Reconcile(...): -want result, +got:\n%s", diff)
+		}
+		if updated {
+			t.Errorf("expected no update while another valid Usage still requires the in use label")
+		}
+	})
+}
