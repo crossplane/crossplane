@@ -124,7 +124,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"ErrGetPackageRevision": {
@@ -169,7 +169,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"DeletedRevision": {
@@ -195,7 +195,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"ErrPreHook": {
@@ -429,7 +429,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: true},
+				r: reconcile.Result{RequeueAfter: time.Second},
 			},
 		},
 		"ErrNoRuntimeConfig": {
@@ -632,7 +632,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"RuntimeConditionsFromPost": {
@@ -671,7 +671,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"SuccessfulHealthyRevisionWithImageConfigRuntimeConfig": {
@@ -763,7 +763,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"SuccessfulInactiveRevision": {
@@ -814,7 +814,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"ErrUpdateStatusInactiveRevision": {

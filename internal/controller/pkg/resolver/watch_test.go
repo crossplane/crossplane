@@ -90,7 +90,7 @@ func TestForName(t *testing.T) {
 			args: args{
 				name: "cool-object",
 			},
-			want: []reconcile.Request{{NamespacedName: client.ObjectKey{Name: "cool-object"}}},
+			want: []reconcile.Request{{Name: "cool-object"}},
 		},
 		"AllFiltersReturnFalse": {
 			reason: "A request should be enqueued for the named object if all filter functions return false.",
@@ -98,7 +98,7 @@ func TestForName(t *testing.T) {
 				name: "cool-object",
 				fns:  []FilterFn{func(_ client.Object) bool { return false }},
 			},
-			want: []reconcile.Request{{NamespacedName: client.ObjectKey{Name: "cool-object"}}},
+			want: []reconcile.Request{{Name: "cool-object"}},
 		},
 		"OneFilterReturnsTrue": {
 			reason: "A request shouldn't be enqueued for the named object if any filter functions return true.",

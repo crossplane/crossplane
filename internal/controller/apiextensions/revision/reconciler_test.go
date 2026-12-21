@@ -57,16 +57,14 @@ func TestReconcile(t *testing.T) {
 	// test-function Function, so that name-based steps resolve.
 	listControlledRevision := test.NewMockListFn(nil, func(obj client.ObjectList) error {
 		obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "test-function-abc123",
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: pkgv1.FunctionGroupVersionKind.GroupVersion().String(),
-					Kind:       pkgv1.FunctionKind,
-					Name:       "test-function",
-					UID:        "test-function-uid",
-					Controller: new(true),
-				}},
-			},
+			Name: "test-function-abc123",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: pkgv1.FunctionGroupVersionKind.GroupVersion().String(),
+				Kind:       pkgv1.FunctionKind,
+				Name:       "test-function",
+				UID:        "test-function-uid",
+				Controller: new(true),
+			}},
 			Spec: pkgv1.FunctionRevisionSpec{
 				PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 					DesiredState: pkgv1.PackageRevisionActive,
@@ -126,9 +124,7 @@ func TestReconcile(t *testing.T) {
 							switch o := obj.(type) {
 							case *v1.CompositionRevision:
 								*o = v1.CompositionRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: "test-revision",
-									},
+									Name: "test-revision",
 									Spec: v1.CompositionRevisionSpec{
 										Pipeline: []v1.PipelineStep{
 											{
@@ -179,9 +175,7 @@ func TestReconcile(t *testing.T) {
 							switch o := obj.(type) {
 							case *v1.CompositionRevision:
 								*o = v1.CompositionRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: "test-revision",
-									},
+									Name: "test-revision",
 									Spec: v1.CompositionRevisionSpec{
 										Pipeline: []v1.PipelineStep{
 											{
@@ -228,9 +222,7 @@ func TestReconcile(t *testing.T) {
 						MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 							if o, ok := obj.(*v1.CompositionRevision); ok {
 								*o = v1.CompositionRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: "test-revision",
-									},
+									Name: "test-revision",
 									Spec: v1.CompositionRevisionSpec{
 										Pipeline: []v1.PipelineStep{
 											{
@@ -286,9 +278,7 @@ func TestReconcile(t *testing.T) {
 							switch o := obj.(type) {
 							case *v1.CompositionRevision:
 								*o = v1.CompositionRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: "test-revision",
-									},
+									Name: "test-revision",
 									Spec: v1.CompositionRevisionSpec{
 										Pipeline: []v1.PipelineStep{
 											{
@@ -301,9 +291,7 @@ func TestReconcile(t *testing.T) {
 
 							case *pkgv1.FunctionRevision:
 								*o = pkgv1.FunctionRevision{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: "function-patch-and-transform-external",
-									},
+									Name: "function-patch-and-transform-external",
 									Spec: pkgv1.FunctionRevisionSpec{
 										PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 											DesiredState: pkgv1.PackageRevisionActive,
@@ -314,9 +302,7 @@ func TestReconcile(t *testing.T) {
 
 							case *pkgv1.Function:
 								*o = pkgv1.Function{
-									ObjectMeta: metav1.ObjectMeta{
-										Name: "function-patch-and-transform",
-									},
+									Name: "function-patch-and-transform",
 									Spec: pkgv1.FunctionSpec{
 										PackageSpec: pkgv1.PackageSpec{
 											Package: pkg,
@@ -378,7 +364,7 @@ func TestEnsureFunctions(t *testing.T) {
 	const pkg = "xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform@sha256:c0ffee1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
 
 	rev := &v1.CompositionRevision{
-		ObjectMeta: metav1.ObjectMeta{Name: "example-rev", UID: "rev-uid"},
+		Name: "example-rev", UID: "rev-uid",
 		Spec: v1.CompositionRevisionSpec{
 			Pipeline: []v1.PipelineStep{
 				{Step: "pnt", Function: pkg},
@@ -560,7 +546,7 @@ func TestEnsureFunctions(t *testing.T) {
 		created := map[string]*pkgv1.FunctionRevision{}
 		for _, p := range []string{pkg, tagged} {
 			rev := &v1.CompositionRevision{
-				ObjectMeta: metav1.ObjectMeta{Name: "example-rev", UID: "rev-uid"},
+				Name: "example-rev", UID: "rev-uid",
 				Spec: v1.CompositionRevisionSpec{
 					Pipeline: []v1.PipelineStep{{Step: "pnt", Function: p}},
 				},
@@ -617,7 +603,7 @@ func TestEnsureFunctions(t *testing.T) {
 		} {
 			t.Run(reason, func(t *testing.T) {
 				rev := &v1.CompositionRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: "example-rev", UID: "rev-uid"},
+					Name: "example-rev", UID: "rev-uid",
 					Spec: v1.CompositionRevisionSpec{
 						Pipeline: []v1.PipelineStep{{Step: "pnt", Function: pkg}},
 					},

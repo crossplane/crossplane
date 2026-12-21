@@ -25,7 +25,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/testing/protocmp"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -348,7 +347,7 @@ func TestGarbageCollectConnectionsNow(t *testing.T) {
 		c.MockList = test.NewMockListFn(nil, func(obj client.ObjectList) error {
 			obj.(*pkgv1.FunctionRevisionList).Items = []pkgv1.FunctionRevision{
 				{
-					ObjectMeta: metav1.ObjectMeta{Name: "cool-fn-abc"},
+					Name: "cool-fn-abc",
 					Spec: pkgv1.FunctionRevisionSpec{
 						PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 							Package:      "xpkg.crossplane.io/example/cool-function:v1.0.0",
@@ -398,11 +397,9 @@ func NewGetFn(state pkgv1.PackageRevisionDesiredState, endpoint string) test.Moc
 		}
 
 		*rev = pkgv1.FunctionRevision{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "cool-fn-revision-a",
-				Labels: map[string]string{
-					pkgv1.LabelParentPackage: "cool-fn",
-				},
+			Name: "cool-fn-revision-a",
+			Labels: map[string]string{
+				pkgv1.LabelParentPackage: "cool-fn",
 			},
 			Spec: pkgv1.FunctionRevisionSpec{
 				PackageRevisionSpec: pkgv1.PackageRevisionSpec{

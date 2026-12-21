@@ -21,7 +21,6 @@ import (
 
 	kunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -87,10 +86,10 @@ func CompositionRevisionMapFunc(of schema.GroupVersionKind, s composite.Schema, 
 				continue
 			}
 
-			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
+			requests = append(requests, reconcile.Request{
 				Name:      xr.GetName(),
 				Namespace: xr.GetNamespace(),
-			}})
+			})
 		}
 
 		return requests
@@ -102,10 +101,8 @@ func CompositionRevisionMapFunc(of schema.GroupVersionKind, s composite.Schema, 
 func SelfMapFunc() handler.MapFunc {
 	return func(_ context.Context, obj client.Object) []reconcile.Request {
 		return []reconcile.Request{{
-			NamespacedName: types.NamespacedName{
-				Name:      obj.GetName(),
-				Namespace: obj.GetNamespace(),
-			},
+			Name:      obj.GetName(),
+			Namespace: obj.GetNamespace(),
 		}}
 	}
 }

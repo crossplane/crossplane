@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -90,7 +89,7 @@ func EnqueuePackageRevisionsForImageConfig(kube client.Client, l v1.PackageRevis
 						"revision-type", fmt.Sprintf("%T", rev),
 						"revision-name", rev.GetName(),
 						"image-config-name", ic.GetName())
-					matches = append(matches, reconcile.Request{NamespacedName: types.NamespacedName{Name: rev.GetName()}})
+					matches = append(matches, reconcile.Request{Name: rev.GetName()})
 				}
 			}
 		}
@@ -116,7 +115,7 @@ func EnqueuePackageRevisionsForLock(kube client.Client, l v1.PackageRevisionList
 
 		var matches []reconcile.Request
 		for _, rev := range rl.GetRevisions() {
-			matches = append(matches, reconcile.Request{NamespacedName: types.NamespacedName{Name: rev.GetName()}})
+			matches = append(matches, reconcile.Request{Name: rev.GetName()})
 		}
 
 		return matches

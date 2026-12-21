@@ -21,7 +21,7 @@
     program = pkgs.lib.getExe (
       pkgs.writeShellApplication {
         name = "crossplane-test";
-        runtimeInputs = [ pkgs.unstable.go_1_26 ];
+        runtimeInputs = [ pkgs.unstable.go_1_27 ];
         inheritPath = false;
         text = ''
           export CGO_ENABLED=0
@@ -41,7 +41,7 @@
         name = "crossplane-lint";
         runtimeInputs = [
           pkgs.findutils
-          pkgs.unstable.go_1_26
+          pkgs.unstable.go_1_27
           pkgs.golangci-lint
           pkgs.statix
           pkgs.deadnix
@@ -86,13 +86,13 @@
           pkgs.coreutils
           pkgs.gnugrep
           pkgs.gnused
-          pkgs.unstable.go_1_26
+          pkgs.unstable.go_1_27
           pkgs.kubectl
           pkgs.helm-docs
 
           # Code generation
           pkgs.buf
-          pkgs.goverter
+          pkgs.unstable.goverter
           pkgs.protoc-gen-go
           pkgs.protoc-gen-go-grpc
           pkgs.kubernetes-controller-tools
@@ -131,7 +131,7 @@
       pkgs.writeShellApplication {
         name = "crossplane-tidy";
         runtimeInputs = [
-          pkgs.unstable.go_1_26
+          pkgs.unstable.go_1_27
           pkgs.nix
           pkgs.git
           pkgs.gnused
@@ -211,7 +211,7 @@
           name = "crossplane-e2e";
           runtimeInputs = [
             pkgs.coreutils
-            pkgs.unstable.go_1_26
+            pkgs.unstable.go_1_27
             pkgs.docker-client
             pkgs.gotestsum
             pkgs.kind

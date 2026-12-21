@@ -101,9 +101,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								DeletionTimestamp: new(metav1.Now()),
-							},
+							DeletionTimestamp: new(metav1.Now()),
 						}
 						co.DeepCopyInto(obj.(*v1alpha1.CronOperation))
 						return nil
@@ -120,10 +118,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Annotations: map[string]string{
-									"crossplane.io/paused": "true",
-								},
+							Annotations: map[string]string{
+								"crossplane.io/paused": "true",
 							},
 						}
 						co.DeepCopyInto(obj.(*v1alpha1.CronOperation))
@@ -142,9 +138,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-cron",
-							},
+							Name: "test-cron",
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule: "0 * * * *",
 							},
@@ -167,9 +161,7 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name: "test-cron",
-							},
+							Name: "test-cron",
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule: "invalid-schedule",
 							},
@@ -181,7 +173,7 @@ func TestReconcile(t *testing.T) {
 					MockStatusUpdate: test.NewMockSubResourceUpdateFn(errors.New("status update failed")),
 				},
 				opts: []ReconcilerOption{
-					WithScheduler(SchedulerFn(func(_ string, _ time.Time) (time.Time, error) {
+					WithScheduler(SchedulerFn(func(_, _ string, _ time.Time) (time.Time, error) {
 						return time.Time{}, errors.New("invalid schedule")
 					})),
 				},
@@ -191,16 +183,46 @@ func TestReconcile(t *testing.T) {
 				err: cmpopts.AnyError,
 			},
 		},
+		"TimeZonePassedToScheduler": {
+			reason: "We should hand the scheduler the schedule and the time zone",
+			params: params{
+				client: &test.MockClient{
+					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+						co := &v1alpha1.CronOperation{
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
+							Spec: v1alpha1.CronOperationSpec{
+								Schedule: "0 18 * * *",
+								TimeZone: new("Europe/Berlin"),
+							},
+						}
+						co.DeepCopyInto(obj.(*v1alpha1.CronOperation))
+						return nil
+					}),
+					MockList:         test.NewMockListFn(nil),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				},
+				opts: []ReconcilerOption{
+					WithScheduler(SchedulerFn(func(schedule, timeZone string, _ time.Time) (time.Time, error) {
+						if schedule != "0 18 * * *" || timeZone != "Europe/Berlin" {
+							return time.Time{}, errors.Errorf("unexpected schedule %q in time zone %q", schedule, timeZone)
+						}
+						return future, nil
+					})),
+				},
+			},
+			want: want{
+				r: reconcile.Result{RequeueAfter: time.Hour},
+			},
+		},
 		"NextScheduledInFuture": {
 			reason: "We should requeue when the next scheduled operation is in the future",
 			params: params{
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule: "0 * * * *",
 							},
@@ -212,7 +234,7 @@ func TestReconcile(t *testing.T) {
 					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
 				},
 				opts: []ReconcilerOption{
-					WithScheduler(SchedulerFn(func(_ string, _ time.Time) (time.Time, error) {
+					WithScheduler(SchedulerFn(func(_, _ string, _ time.Time) (time.Time, error) {
 						return future, nil
 					})),
 				},
@@ -227,10 +249,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule:                "0 * * * *",
 								StartingDeadlineSeconds: new(int64(60)), // 1 minute deadline
@@ -243,7 +263,7 @@ func TestReconcile(t *testing.T) {
 					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
 				},
 				opts: []ReconcilerOption{
-					WithScheduler(SchedulerFn(func(_ string, last time.Time) (time.Time, error) {
+					WithScheduler(SchedulerFn(func(_, _ string, last time.Time) (time.Time, error) {
 						if last.Before(past) {
 							// First call: return a time that's past deadline
 							return past.Add(-2 * time.Hour), nil
@@ -263,10 +283,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule:          "0 * * * *",
 								ConcurrencyPolicy: ptr.To(v1alpha1.ConcurrencyPolicyForbid),
@@ -280,9 +298,7 @@ func TestReconcile(t *testing.T) {
 						// Add a running operation
 						list.Items = []v1alpha1.Operation{
 							{
-								ObjectMeta: metav1.ObjectMeta{
-									Name: "running-op",
-								},
+								Name: "running-op",
 								Status: v1alpha1.OperationStatus{
 									ConditionedStatus: xpv2.ConditionedStatus{
 										Conditions: []xpv2.Condition{
@@ -302,7 +318,7 @@ func TestReconcile(t *testing.T) {
 					MockDelete:       test.NewMockDeleteFn(nil),
 				},
 				opts: []ReconcilerOption{
-					WithScheduler(SchedulerFn(func(_ string, last time.Time) (time.Time, error) {
+					WithScheduler(SchedulerFn(func(_, _ string, last time.Time) (time.Time, error) {
 						if last.Before(past) {
 							// First call: return a time that's due now
 							return past.Add(-30 * time.Minute), nil
@@ -322,10 +338,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule:          "0 * * * *",
 								ConcurrencyPolicy: ptr.To(v1alpha1.ConcurrencyPolicyReplace),
@@ -339,9 +353,7 @@ func TestReconcile(t *testing.T) {
 						// Add a running operation
 						list.Items = []v1alpha1.Operation{
 							{
-								ObjectMeta: metav1.ObjectMeta{
-									Name: "running-op",
-								},
+								Name: "running-op",
 								Status: v1alpha1.OperationStatus{
 									ConditionedStatus: xpv2.ConditionedStatus{
 										Conditions: []xpv2.Condition{
@@ -361,7 +373,7 @@ func TestReconcile(t *testing.T) {
 					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
 				},
 				opts: []ReconcilerOption{
-					WithScheduler(SchedulerFn(func(_ string, _ time.Time) (time.Time, error) {
+					WithScheduler(SchedulerFn(func(_, _ string, _ time.Time) (time.Time, error) {
 						// Return a time that's due now
 						return past.Add(-30 * time.Minute), nil
 					})),
@@ -378,10 +390,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule: "0 * * * *",
 								OperationTemplate: v1alpha1.OperationTemplate{
@@ -407,7 +417,7 @@ func TestReconcile(t *testing.T) {
 					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
 				},
 				opts: []ReconcilerOption{
-					WithScheduler(SchedulerFn(func(_ string, _ time.Time) (time.Time, error) {
+					WithScheduler(SchedulerFn(func(_, _ string, _ time.Time) (time.Time, error) {
 						// Return a time that's due now
 						return past.Add(-30 * time.Minute), nil
 					})),
@@ -424,11 +434,9 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								UID:               types.UID("test-uid"),
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							UID:               types.UID("test-uid"),
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule: "0 * * * *",
 								OperationTemplate: v1alpha1.OperationTemplate{
@@ -467,7 +475,7 @@ func TestReconcile(t *testing.T) {
 					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
 				},
 				opts: []ReconcilerOption{
-					WithScheduler(SchedulerFn(func(_ string, last time.Time) (time.Time, error) {
+					WithScheduler(SchedulerFn(func(_, _ string, last time.Time) (time.Time, error) {
 						if last.Before(past) {
 							// First call: return a time that's due now
 							return past.Add(-30 * time.Minute), nil
@@ -487,10 +495,8 @@ func TestReconcile(t *testing.T) {
 				client: &test.MockClient{
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						co := &v1alpha1.CronOperation{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:              "test-cron",
-								CreationTimestamp: metav1.Time{Time: past},
-							},
+							Name:              "test-cron",
+							CreationTimestamp: metav1.Time{Time: past},
 							Spec: v1alpha1.CronOperationSpec{
 								Schedule:               "0 * * * *",
 								SuccessfulHistoryLimit: new(int32(1)),
@@ -505,10 +511,8 @@ func TestReconcile(t *testing.T) {
 						// Add old operations that should be garbage collected
 						list.Items = []v1alpha1.Operation{
 							{
-								ObjectMeta: metav1.ObjectMeta{
-									Name:              "old-op",
-									CreationTimestamp: metav1.Time{Time: past.Add(-2 * time.Hour)},
-								},
+								Name:              "old-op",
+								CreationTimestamp: metav1.Time{Time: past.Add(-2 * time.Hour)},
 								Status: v1alpha1.OperationStatus{
 									ConditionedStatus: xpv2.ConditionedStatus{
 										Conditions: []xpv2.Condition{
@@ -522,10 +526,8 @@ func TestReconcile(t *testing.T) {
 								},
 							},
 							{
-								ObjectMeta: metav1.ObjectMeta{
-									Name:              "newer-op",
-									CreationTimestamp: metav1.Time{Time: past.Add(-1 * time.Hour)},
-								},
+								Name:              "newer-op",
+								CreationTimestamp: metav1.Time{Time: past.Add(-1 * time.Hour)},
 								Status: v1alpha1.OperationStatus{
 									ConditionedStatus: xpv2.ConditionedStatus{
 										Conditions: []xpv2.Condition{
@@ -545,7 +547,7 @@ func TestReconcile(t *testing.T) {
 					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
 				},
 				opts: []ReconcilerOption{
-					WithScheduler(SchedulerFn(func(_ string, _ time.Time) (time.Time, error) {
+					WithScheduler(SchedulerFn(func(_, _ string, _ time.Time) (time.Time, error) {
 						return future, nil
 					})),
 				},
@@ -562,7 +564,7 @@ func TestReconcile(t *testing.T) {
 			r := NewReconciler(tc.params.client, tc.params.opts...)
 
 			got, err := r.Reconcile(context.Background(), reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: "test-cron"},
+				Name: "test-cron",
 			})
 
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
@@ -596,10 +598,8 @@ func TestNewOperation(t *testing.T) {
 			reason: "Should create operation with correct metadata and owner reference",
 			args: args{
 				co: &v1alpha1.CronOperation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-cron",
-						UID:  types.UID("test-uid"),
-					},
+					Name: "test-cron",
+					UID:  types.UID("test-uid"),
 					Spec: v1alpha1.CronOperationSpec{
 						OperationTemplate: v1alpha1.OperationTemplate{
 							ObjectMeta: metav1.ObjectMeta{
@@ -625,21 +625,19 @@ func TestNewOperation(t *testing.T) {
 			},
 			want: want{
 				op: &v1alpha1.Operation{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-cron-1609459200",
-						Labels: map[string]string{
-							"template":                      "label",
-							v1alpha1.LabelCronOperationName: "test-cron",
-						},
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								APIVersion:         "ops.crossplane.io/v1alpha1",
-								Kind:               "CronOperation",
-								Name:               "test-cron",
-								UID:                types.UID("test-uid"),
-								Controller:         new(true),
-								BlockOwnerDeletion: new(true),
-							},
+					Name: "test-cron-1609459200",
+					Labels: map[string]string{
+						"template":                      "label",
+						v1alpha1.LabelCronOperationName: "test-cron",
+					},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion:         "ops.crossplane.io/v1alpha1",
+							Kind:               "CronOperation",
+							Name:               "test-cron",
+							UID:                types.UID("test-uid"),
+							Controller:         new(true),
+							BlockOwnerDeletion: new(true),
 						},
 					},
 					Spec: v1alpha1.OperationSpec{
@@ -665,5 +663,75 @@ func TestNewOperation(t *testing.T) {
 				t.Errorf("\n%s\nNewOperation(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
+	}
+}
+
+func TestCronSchedule(t *testing.T) {
+	type args struct {
+		schedule string
+		timeZone string
+	}
+	type want struct {
+		schedule string
+		err      error
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"NoTimeZone": {
+			reason: "Without a time zone the schedule is used as is",
+			args:   args{schedule: "0 18 * * *"},
+			want:   want{schedule: "0 18 * * *"},
+		},
+		"TimeZoneApplied": {
+			reason: "A time zone becomes the CRON_TZ prefix",
+			args:   args{schedule: "0 18 * * *", timeZone: "Europe/Berlin"},
+			want:   want{schedule: "CRON_TZ=Europe/Berlin 0 18 * * *"},
+		},
+		"PrefixConflict": {
+			reason: "A schedule that already carries a time zone prefix cannot be combined with timeZone",
+			args:   args{schedule: "CRON_TZ=UTC 0 18 * * *", timeZone: "Europe/Berlin"},
+			want:   want{err: cmpopts.AnyError},
+		},
+		"LocalTimeZone": {
+			reason: "Local is not an explicit time zone",
+			args:   args{schedule: "0 18 * * *", timeZone: "local"},
+			want:   want{err: cmpopts.AnyError},
+		},
+		"UnknownTimeZone": {
+			reason: "A time zone that cannot be loaded is rejected",
+			args:   args{schedule: "0 18 * * *", timeZone: "Mars/Olympus_Mons"},
+			want:   want{err: cmpopts.AnyError},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := cronSchedule(tc.args.schedule, tc.args.timeZone)
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\ncronSchedule(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(tc.want.schedule, got); diff != "" {
+				t.Errorf("\n%s\ncronSchedule(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestDefaultSchedulerHonoursTimeZone(t *testing.T) {
+	// 18:00 in Berlin on a January day is 17:00 UTC.
+	last := time.Date(2026, time.January, 15, 0, 0, 0, 0, time.UTC)
+	want := time.Date(2026, time.January, 15, 17, 0, 0, 0, time.UTC)
+
+	got, err := NewReconciler(nil).schedule.Next("0 18 * * *", "Europe/Berlin", last)
+	if err != nil {
+		t.Fatalf("Next(...): %v", err)
+	}
+
+	if !got.Equal(want) {
+		t.Errorf("Next(...): want %s, got %s", want, got)
 	}
 }

@@ -22,7 +22,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,7 +53,7 @@ func TestPropagateConnection(t *testing.T) {
 	}
 
 	cm := &fake.CompositeClaim{
-		ObjectMeta: metav1.ObjectMeta{Namespace: cmcsns},
+		Namespace: cmcsns,
 		LocalConnectionSecretWriterTo: fake.LocalConnectionSecretWriterTo{
 			Ref: &xpv2.LocalSecretReference{Name: cmcsname},
 		},

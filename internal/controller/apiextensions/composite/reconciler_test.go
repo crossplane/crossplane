@@ -86,7 +86,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: false},
+				r: reconcile.Result{},
 			},
 		},
 		"GetCompositeResourceError": {
@@ -489,7 +489,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			want: want{
-				r: reconcile.Result{Requeue: true},
+				r: reconcile.Result{Requeue: true}, //nolint:staticcheck // TODO(adamwg): Requeue is deprecated. Replace it with RequeueAfter plus our own backoff before controller-runtime removes it.
 			},
 		},
 		"ComposedResourcesReady": {
@@ -772,46 +772,38 @@ func TestReconcile(t *testing.T) {
 							ConnectionDetails: cd,
 							Events: []TargetedEvent{
 								{
-									Event: event.Event{
-										Type:        event.TypeNormal,
-										Reason:      "DatabaseAvailable",
-										Message:     "This is an event for database availability.",
-										Annotations: map[string]string{},
-									},
-									Detail: "Pipeline step \"some-function\"",
-									Target: CompositionTargetCompositeAndClaim,
+									Type:        event.TypeNormal,
+									Reason:      "DatabaseAvailable",
+									Message:     "This is an event for database availability.",
+									Annotations: map[string]string{},
+									Detail:      "Pipeline step \"some-function\"",
+									Target:      CompositionTargetCompositeAndClaim,
 								},
 								{
-									Event: event.Event{
-										Type:        event.TypeNormal,
-										Reason:      "SyncSuccess",
-										Message:     "Internal sync was successful.",
-										Annotations: map[string]string{},
-									},
-									Detail: "Pipeline step \"some-function\"",
-									Target: CompositionTargetComposite,
+									Type:        event.TypeNormal,
+									Reason:      "SyncSuccess",
+									Message:     "Internal sync was successful.",
+									Annotations: map[string]string{},
+									Detail:      "Pipeline step \"some-function\"",
+									Target:      CompositionTargetComposite,
 								},
 							},
 							Conditions: []TargetedCondition{
 								{
-									Condition: xpv2.Condition{
-										Type:    "DatabaseReady",
-										Status:  corev1.ConditionTrue,
-										Reason:  "Available",
-										Message: "This is a condition for database availability.",
-									},
-									Target: CompositionTargetCompositeAndClaim,
+									Type:    "DatabaseReady",
+									Status:  corev1.ConditionTrue,
+									Reason:  "Available",
+									Message: "This is a condition for database availability.",
+									Target:  CompositionTargetCompositeAndClaim,
 								},
 								{
-									Condition: xpv2.Condition{
-										Type:               "InternalSync",
-										Status:             corev1.ConditionTrue,
-										LastTransitionTime: metav1.Time{},
-										Reason:             "SyncSuccess",
-										Message:            "This is a condition representing an internal sync process.",
-										ObservedGeneration: 0,
-									},
-									Target: CompositionTargetComposite,
+									Type:               "InternalSync",
+									Status:             corev1.ConditionTrue,
+									LastTransitionTime: metav1.Time{},
+									Reason:             "SyncSuccess",
+									Message:            "This is a condition representing an internal sync process.",
+									ObservedGeneration: 0,
+									Target:             CompositionTargetComposite,
 								},
 							},
 						}, nil
@@ -955,56 +947,46 @@ func TestReconcile(t *testing.T) {
 							ConnectionDetails: cd,
 							Events: []TargetedEvent{
 								{
-									Event: event.Event{
-										Type:    event.TypeNormal,
-										Reason:  "DatabaseAvailable",
-										Message: "This is an event for database availability.",
-									},
-									Detail: "Pipeline step \"some-function\"",
-									Target: CompositionTargetCompositeAndClaim,
+									Type:    event.TypeNormal,
+									Reason:  "DatabaseAvailable",
+									Message: "This is an event for database availability.",
+									Detail:  "Pipeline step \"some-function\"",
+									Target:  CompositionTargetCompositeAndClaim,
 								},
 								{
-									Event: event.Event{
-										Type:        event.TypeNormal,
-										Reason:      "SyncSuccess",
-										Message:     "Internal sync was successful.",
-										Annotations: map[string]string{},
-									},
-									Detail: "Pipeline step \"some-function\"",
-									Target: CompositionTargetComposite,
+									Type:        event.TypeNormal,
+									Reason:      "SyncSuccess",
+									Message:     "Internal sync was successful.",
+									Annotations: map[string]string{},
+									Detail:      "Pipeline step \"some-function\"",
+									Target:      CompositionTargetComposite,
 								},
 								{
-									Event: event.Event{
-										Type:        event.TypeNormal,
-										Reason:      "EventNoDetail",
-										Message:     "This event should not contain a detail prefix.",
-										Annotations: map[string]string{},
-									},
-									Target: CompositionTargetComposite,
+									Type:        event.TypeNormal,
+									Reason:      "EventNoDetail",
+									Message:     "This event should not contain a detail prefix.",
+									Annotations: map[string]string{},
+									Target:      CompositionTargetComposite,
 								},
 							},
 							Conditions: []TargetedCondition{
 								{
-									Condition: xpv2.Condition{
-										Type:               "InternalSync",
-										Status:             corev1.ConditionTrue,
-										LastTransitionTime: metav1.Time{},
-										Reason:             "SyncSuccess",
-										Message:            "This is a condition representing an internal sync process.",
-										ObservedGeneration: 0,
-									},
-									Target: CompositionTargetComposite,
+									Type:               "InternalSync",
+									Status:             corev1.ConditionTrue,
+									LastTransitionTime: metav1.Time{},
+									Reason:             "SyncSuccess",
+									Message:            "This is a condition representing an internal sync process.",
+									ObservedGeneration: 0,
+									Target:             CompositionTargetComposite,
 								},
 								{
-									Condition: xpv2.Condition{
-										Type:               "BucketReady",
-										Status:             corev1.ConditionTrue,
-										LastTransitionTime: metav1.Time{},
-										Reason:             "Available",
-										Message:            "This is a condition for bucket availability.",
-										ObservedGeneration: 0,
-									},
-									Target: CompositionTargetCompositeAndClaim,
+									Type:               "BucketReady",
+									Status:             corev1.ConditionTrue,
+									LastTransitionTime: metav1.Time{},
+									Reason:             "Available",
+									Message:            "This is a condition for bucket availability.",
+									ObservedGeneration: 0,
+									Target:             CompositionTargetCompositeAndClaim,
 								},
 							},
 						}, errBoom
@@ -1124,27 +1106,23 @@ func TestReconcile(t *testing.T) {
 							Conditions: []TargetedCondition{
 								// The database condition is not added to the XR again.
 								{
-									Condition: xpv2.Condition{
-										Type:               "InternalSync",
-										Status:             corev1.ConditionTrue,
-										LastTransitionTime: metav1.Time{},
-										Reason:             "SyncSuccess",
-										Message:            "This is a condition representing an internal sync process.",
-										ObservedGeneration: 0,
-									},
-									Target: CompositionTargetComposite,
+									Type:               "InternalSync",
+									Status:             corev1.ConditionTrue,
+									LastTransitionTime: metav1.Time{},
+									Reason:             "SyncSuccess",
+									Message:            "This is a condition representing an internal sync process.",
+									ObservedGeneration: 0,
+									Target:             CompositionTargetComposite,
 								},
 								// The bucket is now ready.
 								{
-									Condition: xpv2.Condition{
-										Type:               "BucketReady",
-										Status:             corev1.ConditionTrue,
-										LastTransitionTime: metav1.Time{},
-										Reason:             "Available",
-										Message:            "This is a condition for bucket availability.",
-										ObservedGeneration: 0,
-									},
-									Target: CompositionTargetCompositeAndClaim,
+									Type:               "BucketReady",
+									Status:             corev1.ConditionTrue,
+									LastTransitionTime: metav1.Time{},
+									Reason:             "Available",
+									Message:            "This is a condition for bucket availability.",
+									ObservedGeneration: 0,
+									Target:             CompositionTargetCompositeAndClaim,
 								},
 							},
 						}, nil
@@ -1281,14 +1259,12 @@ func TestReconcile(t *testing.T) {
 							ConnectionDetails: cd,
 							Events: []TargetedEvent{
 								{
-									Event: event.Event{
-										Type:        event.TypeNormal,
-										Reason:      "DatabaseAvailable",
-										Message:     "This is an event for database availability.",
-										Annotations: map[string]string{},
-									},
-									Detail: "Pipeline step \"some-function\"",
-									Target: CompositionTargetCompositeAndClaim,
+									Type:        event.TypeNormal,
+									Reason:      "DatabaseAvailable",
+									Message:     "This is an event for database availability.",
+									Annotations: map[string]string{},
+									Detail:      "Pipeline step \"some-function\"",
+									Target:      CompositionTargetCompositeAndClaim,
 								},
 							},
 						}, nil

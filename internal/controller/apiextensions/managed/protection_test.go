@@ -29,7 +29,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -506,12 +505,10 @@ func TestResolveProviderName(t *testing.T) {
 				MockGet: test.NewMockGetFn(errBoom),
 			},
 			mrd: &v1alpha1.ManagedResourceDefinition{
-				ObjectMeta: metav1.ObjectMeta{
-					OwnerReferences: []metav1.OwnerReference{{
-						Name:       "test-rev",
-						Controller: new(true),
-					}},
-				},
+				OwnerReferences: []metav1.OwnerReference{{
+					Name:       "test-rev",
+					Controller: new(true),
+				}},
 			},
 			err: cmpopts.AnyError,
 		},
@@ -521,12 +518,10 @@ func TestResolveProviderName(t *testing.T) {
 				MockGet: test.NewMockGetFn(nil),
 			},
 			mrd: &v1alpha1.ManagedResourceDefinition{
-				ObjectMeta: metav1.ObjectMeta{
-					OwnerReferences: []metav1.OwnerReference{{
-						Name:       "test-rev",
-						Controller: new(true),
-					}},
-				},
+				OwnerReferences: []metav1.OwnerReference{{
+					Name:       "test-rev",
+					Controller: new(true),
+				}},
 			},
 			err: cmpopts.AnyError,
 		},
@@ -543,12 +538,10 @@ func TestResolveProviderName(t *testing.T) {
 				},
 			},
 			mrd: &v1alpha1.ManagedResourceDefinition{
-				ObjectMeta: metav1.ObjectMeta{
-					OwnerReferences: []metav1.OwnerReference{{
-						Name:       "test-rev",
-						Controller: new(true),
-					}},
-				},
+				OwnerReferences: []metav1.OwnerReference{{
+					Name:       "test-rev",
+					Controller: new(true),
+				}},
 			},
 			want: "my-provider",
 		},
@@ -592,17 +585,13 @@ func TestBuildClusterUsage(t *testing.T) {
 			},
 			want: want{
 				cu: &protectionv1beta1.ClusterUsage{
-					TypeMeta: metav1.TypeMeta{
-						APIVersion: protectionv1beta1.SchemeGroupVersion.String(),
-						Kind:       protectionv1beta1.ClusterUsageKind,
-					},
-					ObjectMeta: metav1.ObjectMeta{
-						Name: ClusterUsageName("test-mrd"),
-						Labels: map[string]string{
-							"crossplane.io/provider-protection": "true",
-							pkgv1.LabelParentPackage:            "my-provider",
-							"apiextensions.crossplane.io/mrd":   "test-mrd",
-						},
+					APIVersion: protectionv1beta1.SchemeGroupVersion.String(),
+					Kind:       protectionv1beta1.ClusterUsageKind,
+					Name:       ClusterUsageName("test-mrd"),
+					Labels: map[string]string{
+						"crossplane.io/provider-protection": "true",
+						pkgv1.LabelParentPackage:            "my-provider",
+						"apiextensions.crossplane.io/mrd":   "test-mrd",
 					},
 					Spec: protectionv1beta1.ClusterUsageSpec{
 						Of: protectionv1beta1.Resource{
@@ -649,7 +638,7 @@ func TestResourceMapFunc(t *testing.T) {
 			},
 			want: want{
 				reqs: []reconcile.Request{{
-					NamespacedName: types.NamespacedName{Name: "test-mrd"},
+					Name: "test-mrd",
 				}},
 			},
 		},

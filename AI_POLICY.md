@@ -4,7 +4,9 @@ This policy defines how the Crossplane team expects contributors to engage with 
 using AI tools like agents and LLMs.
 
 This policy applies to all repositories in the `crossplane` and `crossplane-contrib` GitHub
-organizations, just like the project [governance](GOVERNANCE.md).
+organizations, just like the project [governance](GOVERNANCE.md). It covers every interaction you
+have with the community, including pull requests, issues, reviews, discussions, security
+vulnerability disclosures, and more.
 
 ## AI usage is assumed
 
@@ -100,9 +102,11 @@ responsible for reviewing and supporting those changes.
 
 ## Enforcement
 
-The maintainer team may close pull requests and issues that do not meet the spirit of the guidelines
-in this policy. We may even do so without first writing a detailed explanation or providing a
-technical critique. We will most likely not debate whether a contribution violated this policy.
+This policy describes our intent and won't specifically call out every possible scenario. The
+maintainer team may close, hide, or remove any submission or interaction that does not meet the
+spirit of the guidelines in this policy. We may even do so without first writing a detailed
+explanation or providing a technical critique. We will most likely not debate whether a contribution
+violated this policy.
 
 Contributors who continue to violate this policy will be blocked from further engagement in the
 project. Closing submissions is not the only tool we have, and we will use the others when we need

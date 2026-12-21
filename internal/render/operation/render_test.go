@@ -17,6 +17,7 @@ limitations under the License.
 package operation
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -42,7 +43,7 @@ var ignoreTimestamps = cmp.FilterPath(func(p cmp.Path) bool {
 		if !ok {
 			continue
 		}
-		k, ok := mi.Key().Interface().(string)
+		k, ok := reflect.TypeAssert[string](mi.Key())
 		if ok && k == "lastTransitionTime" {
 			return true
 		}
@@ -103,6 +104,7 @@ func TestRender(t *testing.T) {
 							"pipeline": []any{},
 						},
 						"status": map[string]any{
+							"appliedResources": 0,
 							"conditions": []any{
 								map[string]any{"type": "Succeeded", "status": "True", "reason": "PipelineSuccess"},
 								map[string]any{"type": "ValidPipeline", "status": "True", "reason": "ValidPipeline"},
@@ -157,6 +159,7 @@ func TestRender(t *testing.T) {
 							},
 						},
 						"status": map[string]any{
+							"appliedResources": 0,
 							"conditions": []any{
 								map[string]any{"type": "Succeeded", "status": "True", "reason": "PipelineSuccess"},
 								map[string]any{"type": "ValidPipeline", "status": "True", "reason": "ValidPipeline"},

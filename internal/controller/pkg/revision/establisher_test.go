@@ -31,7 +31,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -86,22 +85,18 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "ref-me",
-						},
+						Name: "ref-me",
 					},
 				},
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								Name: "provider-name",
-								UID:  "some-unique-uid-2312",
-							},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							Name: "provider-name",
+							UID:  "some-unique-uid-2312",
 						},
-						Labels: map[string]string{
-							v1.LabelParentPackage: "provider-name",
-						},
+					},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "provider-name",
 					},
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
@@ -134,22 +129,18 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "ref-me",
-						},
+						Name: "ref-me",
 					},
 				},
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								Name: "provider-name",
-								UID:  "some-unique-uid-2312",
-							},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							Name: "provider-name",
+							UID:  "some-unique-uid-2312",
 						},
-						Labels: map[string]string{
-							v1.LabelParentPackage: "provider-name",
-						},
+					},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "provider-name",
 					},
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
@@ -182,9 +173,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "ref-me",
-						},
+						Name: "ref-me",
 						Spec: extv1.CustomResourceDefinitionSpec{
 							Conversion: &extv1.CustomResourceConversion{
 								Strategy: extv1.WebhookConverter,
@@ -192,9 +181,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 						},
 					},
 					&admv1.MutatingWebhookConfiguration{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "crossplane-providerrevision-provider-name",
-						},
+						Name: "crossplane-providerrevision-provider-name",
 						Webhooks: []admv1.MutatingWebhook{
 							{
 								Name: "some-webhook",
@@ -202,9 +189,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 						},
 					},
 					&admv1.ValidatingWebhookConfiguration{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "crossplane-providerrevision-provider-name",
-						},
+						Name: "crossplane-providerrevision-provider-name",
 						Webhooks: []admv1.ValidatingWebhook{
 							{
 								Name: "some-webhook",
@@ -213,21 +198,17 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 					},
 				},
 				parent: &v1.ProviderRevision{
-					TypeMeta: metav1.TypeMeta{
-						Kind: "ProviderRevision",
+					Kind: "ProviderRevision",
+					Name: "provider-name-1234",
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							Kind: "Provider",
+							Name: "provider-name",
+							UID:  "some-unique-uid-2312",
+						},
 					},
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "provider-name-1234",
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								Kind: "Provider",
-								Name: "provider-name",
-								UID:  "some-unique-uid-2312",
-							},
-						},
-						Labels: map[string]string{
-							v1.LabelParentPackage: "provider-name",
-						},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "provider-name",
 					},
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
@@ -254,9 +235,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "ref-me",
-						},
+						Name: "ref-me",
 					},
 				},
 				parent:  &v1.ProviderRevision{},
@@ -275,9 +254,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "ref-me",
-						},
+						Name: "ref-me",
 					},
 				},
 				parent:  &v1.ProviderRevision{},
@@ -296,22 +273,18 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "ref-me",
-						},
+						Name: "ref-me",
 					},
 				},
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								Name: "provider-name",
-								UID:  "some-unique-uid-2312",
-							},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							Name: "provider-name",
+							UID:  "some-unique-uid-2312",
 						},
-						Labels: map[string]string{
-							v1.LabelParentPackage: "provider-name",
-						},
+					},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "provider-name",
 					},
 				},
 				control: true,
@@ -336,9 +309,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "ref-me",
-						},
+						Name: "ref-me",
 						Spec: extv1.CustomResourceDefinitionSpec{
 							Conversion: &extv1.CustomResourceConversion{
 								Strategy: extv1.WebhookConverter,
@@ -347,16 +318,14 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 					},
 				},
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								Name: "provider-name",
-								UID:  "some-unique-uid-2312",
-							},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							Name: "provider-name",
+							UID:  "some-unique-uid-2312",
 						},
-						Labels: map[string]string{
-							v1.LabelParentPackage: "provider-name",
-						},
+					},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "provider-name",
 					},
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
@@ -473,15 +442,11 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "ref-me",
-						},
+						Name: "ref-me",
 					},
 				},
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test",
-					},
+					Name: "test",
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
 							TLSServerSecretName: &tlsServerSecretName,
@@ -513,15 +478,11 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				}),
 				objs: []runtime.Object{
 					&extv1.CustomResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "ref-me",
-						},
+						Name: "ref-me",
 					},
 				},
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test",
-					},
+					Name: "test",
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
 							TLSServerSecretName: &tlsServerSecretName,
@@ -553,41 +514,33 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				}),
 				objs: []runtime.Object{
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "test-mrd-unset",
-						},
+						Name: "test-mrd-unset",
 						Spec: v1alpha1.ManagedResourceDefinitionSpec{
 							// spec.state field is intentionally unset (zero value)
 						},
 					},
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "test-mrd-active",
-						},
+						Name: "test-mrd-active",
 						Spec: v1alpha1.ManagedResourceDefinitionSpec{
 							State: v1alpha1.ManagedResourceDefinitionActive,
 						},
 					},
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "test-mrd-inactive",
-						},
+						Name: "test-mrd-inactive",
 						Spec: v1alpha1.ManagedResourceDefinitionSpec{
 							State: v1alpha1.ManagedResourceDefinitionInactive,
 						},
 					},
 				},
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								Name: "provider-name",
-								UID:  "some-unique-uid-2312",
-							},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							Name: "provider-name",
+							UID:  "some-unique-uid-2312",
 						},
-						Labels: map[string]string{
-							v1.LabelParentPackage: "provider-name",
-						},
+					},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "provider-name",
 					},
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
@@ -623,10 +576,8 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 							case "active-to-unset":
 								// Existing: Active, Desired: Unset -> Expected: Active (preserve existing)
 								(&v1alpha1.ManagedResourceDefinition{
-									ObjectMeta: metav1.ObjectMeta{
-										Name:            "active-to-unset",
-										ResourceVersion: "100",
-									},
+									Name:            "active-to-unset",
+									ResourceVersion: "100",
 									Spec: v1alpha1.ManagedResourceDefinitionSpec{
 										State: v1alpha1.ManagedResourceDefinitionActive,
 									},
@@ -634,10 +585,8 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 							case "active-to-active":
 								// Existing: Active, Desired: Active -> Expected: Active (use desired)
 								(&v1alpha1.ManagedResourceDefinition{
-									ObjectMeta: metav1.ObjectMeta{
-										Name:            "active-to-active",
-										ResourceVersion: "101",
-									},
+									Name:            "active-to-active",
+									ResourceVersion: "101",
 									Spec: v1alpha1.ManagedResourceDefinitionSpec{
 										State: v1alpha1.ManagedResourceDefinitionActive,
 									},
@@ -645,10 +594,8 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 							case "active-to-inactive":
 								// Existing: Active, Desired: Inactive -> Expected: Active (preserve existing)
 								(&v1alpha1.ManagedResourceDefinition{
-									ObjectMeta: metav1.ObjectMeta{
-										Name:            "active-to-inactive",
-										ResourceVersion: "102",
-									},
+									Name:            "active-to-inactive",
+									ResourceVersion: "102",
 									Spec: v1alpha1.ManagedResourceDefinitionSpec{
 										State: v1alpha1.ManagedResourceDefinitionActive,
 									},
@@ -656,10 +603,8 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 							case "inactive-to-unset":
 								// Existing: Inactive, Desired: Unset -> Expected: Inactive (preserve existing)
 								(&v1alpha1.ManagedResourceDefinition{
-									ObjectMeta: metav1.ObjectMeta{
-										Name:            "inactive-to-unset",
-										ResourceVersion: "103",
-									},
+									Name:            "inactive-to-unset",
+									ResourceVersion: "103",
 									Spec: v1alpha1.ManagedResourceDefinitionSpec{
 										State: v1alpha1.ManagedResourceDefinitionInactive,
 									},
@@ -667,10 +612,8 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 							case "inactive-to-active":
 								// Existing: Inactive, Desired: Active -> Expected: Active (use desired)
 								(&v1alpha1.ManagedResourceDefinition{
-									ObjectMeta: metav1.ObjectMeta{
-										Name:            "inactive-to-active",
-										ResourceVersion: "104",
-									},
+									Name:            "inactive-to-active",
+									ResourceVersion: "104",
 									Spec: v1alpha1.ManagedResourceDefinitionSpec{
 										State: v1alpha1.ManagedResourceDefinitionInactive,
 									},
@@ -678,10 +621,8 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 							case "inactive-to-inactive":
 								// Existing: Inactive, Desired: Inactive -> Expected: Inactive (preserve existing)
 								(&v1alpha1.ManagedResourceDefinition{
-									ObjectMeta: metav1.ObjectMeta{
-										Name:            "inactive-to-inactive",
-										ResourceVersion: "105",
-									},
+									Name:            "inactive-to-inactive",
+									ResourceVersion: "105",
 									Spec: v1alpha1.ManagedResourceDefinitionSpec{
 										State: v1alpha1.ManagedResourceDefinitionInactive,
 									},
@@ -689,7 +630,7 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 							}
 							return nil
 						}
-						return nil
+						return kerrors.NewNotFound(schema.GroupResource{}, obj.GetName())
 					},
 					MockUpdate: func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
 						// Verify the merge logic for all combinations
@@ -732,65 +673,51 @@ func TestAPIEstablisherEstablish(t *testing.T) {
 				}),
 				objs: []runtime.Object{
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "active-to-unset",
-						},
+						Name: "active-to-unset",
 						Spec: v1alpha1.ManagedResourceDefinitionSpec{
 							// spec.state field is intentionally unset (zero value)
 						},
 					},
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "active-to-active",
-						},
+						Name: "active-to-active",
 						Spec: v1alpha1.ManagedResourceDefinitionSpec{
 							State: v1alpha1.ManagedResourceDefinitionActive,
 						},
 					},
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "active-to-inactive",
-						},
+						Name: "active-to-inactive",
 						Spec: v1alpha1.ManagedResourceDefinitionSpec{
 							State: v1alpha1.ManagedResourceDefinitionInactive,
 						},
 					},
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "inactive-to-unset",
-						},
+						Name: "inactive-to-unset",
 						Spec: v1alpha1.ManagedResourceDefinitionSpec{
 							// spec.state field is intentionally unset (zero value)
 						},
 					},
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "inactive-to-active",
-						},
+						Name: "inactive-to-active",
 						Spec: v1alpha1.ManagedResourceDefinitionSpec{
 							State: v1alpha1.ManagedResourceDefinitionActive,
 						},
 					},
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name: "inactive-to-inactive",
-						},
+						Name: "inactive-to-inactive",
 						Spec: v1alpha1.ManagedResourceDefinitionSpec{
 							State: v1alpha1.ManagedResourceDefinitionInactive,
 						},
 					},
 				},
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								Name: "provider-name",
-								UID:  "some-unique-uid-2312",
-							},
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							Name: "provider-name",
+							UID:  "some-unique-uid-2312",
 						},
-						Labels: map[string]string{
-							v1.LabelParentPackage: "provider-name",
-						},
+					},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "provider-name",
 					},
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionRuntimeStatus: v1.PackageRevisionRuntimeStatus{
@@ -858,9 +785,7 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 					},
 				}),
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "some-unique-uid-2312",
-					},
+					UID: "some-unique-uid-2312",
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionStatus: v1.PackageRevisionStatus{
 							ObjectRefs: []xpv2.TypedReference{
@@ -887,9 +812,7 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 					},
 				}),
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "some-unique-uid-2312",
-					},
+					UID: "some-unique-uid-2312",
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionStatus: v1.PackageRevisionStatus{
 							ObjectRefs: []xpv2.TypedReference{
@@ -936,9 +859,7 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 					},
 				}),
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "some-unique-uid-2312",
-					},
+					UID: "some-unique-uid-2312",
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionStatus: v1.PackageRevisionStatus{
 							ObjectRefs: []xpv2.TypedReference{
@@ -968,9 +889,7 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 					},
 				}),
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "some-unique-uid-2312",
-					},
+					UID: "some-unique-uid-2312",
 				},
 			},
 			want: want{
@@ -1007,9 +926,7 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 					},
 				}),
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "some-unique-uid-2312",
-					},
+					UID: "some-unique-uid-2312",
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionStatus: v1.PackageRevisionStatus{
 							ObjectRefs: []xpv2.TypedReference{
@@ -1027,8 +944,8 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 				err: nil,
 			},
 		},
-		"OwnedIfNotAlready": {
-			reason: "ReleaseObjects should put owner reference back if we are not already the owner.",
+		"UnownedStatusReference": {
+			reason: "ReleaseObjects must not establish ownership from a status reference alone.",
 			args: args{
 				est: newAPIEstablisher(&test.MockClient{
 					MockGet: func(_ context.Context, _ client.ObjectKey, obj client.Object) error {
@@ -1044,33 +961,14 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 						})
 						return nil
 					},
-					MockUpdate: func(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
-						o := obj.(*unstructured.Unstructured)
-						if len(o.GetOwnerReferences()) != 2 {
-							t.Errorf("expected 2 owner references, got %d", len(o.GetOwnerReferences()))
-						}
-						found := false
-						for _, ref := range o.GetOwnerReferences() {
-							if ref.Kind == "ProviderRevision" && ref.UID == "some-unique-uid-2312" {
-								found = true
-								if ptr.Deref(ref.Controller, false) {
-									t.Errorf("expected controller to be false, got %t", *ref.Controller)
-								}
-							}
-						}
-						if !found {
-							t.Errorf("expected to find owner reference for revision with uid some-unique-uid-2312")
-						}
+					MockUpdate: func(_ context.Context, _ client.Object, _ ...client.UpdateOption) error {
+						t.Error("must not change an object the revision does not own")
 						return nil
 					},
 				}),
 				parent: &v1.ProviderRevision{
-					TypeMeta: metav1.TypeMeta{
-						Kind: "ProviderRevision",
-					},
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "some-unique-uid-2312",
-					},
+					Kind: "ProviderRevision",
+					UID:  "some-unique-uid-2312",
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionStatus: v1.PackageRevisionStatus{
 							ObjectRefs: []xpv2.TypedReference{
@@ -1126,9 +1024,7 @@ func TestAPIEstablisherReleaseObjects(t *testing.T) {
 					},
 				}),
 				parent: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						UID: "some-unique-uid-2312",
-					},
+					UID: "some-unique-uid-2312",
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionStatus: v1.PackageRevisionStatus{
 							ObjectRefs: []xpv2.TypedReference{
@@ -1166,11 +1062,9 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 	// The revision that wants to take control.
 	newParent := func() *v1.ProviderRevision {
 		pr := &v1.ProviderRevision{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:   "cool-package-b",
-				UID:    "uid-b",
-				Labels: map[string]string{v1.LabelParentPackage: "cool-package"},
-			},
+			Name:   "cool-package-b",
+			UID:    "uid-b",
+			Labels: map[string]string{v1.LabelParentPackage: "cool-package"},
 		}
 		pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 
@@ -1270,9 +1164,9 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		"NoController": {
 			reason: "An object with no controller should be left alone, so we can simply become its controller.",
 			args: args{
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{released},
-				}},
+				},
 				parent: newParent(),
 			},
 			want: wantT{refs: []metav1.OwnerReference{released}},
@@ -1280,9 +1174,9 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		"AlreadyOurs": {
 			reason: "An object we already control should be left alone.",
 			args: args{
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{want},
-				}},
+				},
 				parent: newParent(),
 			},
 			want: wantT{refs: []metav1.OwnerReference{want}},
@@ -1290,7 +1184,7 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		"ControlledByAnotherKind": {
 			reason: "We should not take control from a controller that isn't a revision of our kind.",
 			args: args{
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{{
 						APIVersion: prAPIVersion,
 						Kind:       "Provider",
@@ -1298,7 +1192,7 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 						UID:        "uid-pkg",
 						Controller: new(true),
 					}},
-				}},
+				},
 				parent: newParent(),
 			},
 			want: wantT{refs: []metav1.OwnerReference{{
@@ -1313,9 +1207,9 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 			reason: "We should take control from a revision of our own group and kind whose owner reference was written through another API version, since the API server may serve our type at more than one.",
 			args: args{
 				client: &test.MockClient{MockGet: revision("uid-a", "cool-package", v1.PackageRevisionInactive)},
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{outgoingOldAPIVersion},
-				}},
+				},
 				parent: newParent(),
 			},
 			want: wantT{refs: []metav1.OwnerReference{releasedOldAPIVersion}},
@@ -1323,7 +1217,7 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		"ControlledByAnotherGroup": {
 			reason: "We should not take control from a controller of another group, even if it shares our kind.",
 			args: args{
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{{
 						APIVersion: "pkg.example.org/v1",
 						Kind:       v1.ProviderRevisionGroupVersionKind.Kind,
@@ -1331,7 +1225,7 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 						UID:        "uid-a",
 						Controller: new(true),
 					}},
-				}},
+				},
 				parent: newParent(),
 			},
 			want: wantT{refs: []metav1.OwnerReference{{
@@ -1346,9 +1240,9 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 			reason: "We should demote only the controller we're taking over from, leaving the parent package's owner reference untouched and in place.",
 			args: args{
 				client: &test.MockClient{MockGet: revision("uid-a", "cool-package", v1.PackageRevisionInactive)},
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{pkgOwner, outgoing},
-				}},
+				},
 				parent: newParent(),
 			},
 			want: wantT{refs: []metav1.OwnerReference{pkgOwner, released}},
@@ -1357,9 +1251,9 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 			reason: "We should take control from an inactive revision of our package, e.g. one that hasn't relinquished control yet.",
 			args: args{
 				client: &test.MockClient{MockGet: revision("uid-a", "cool-package", v1.PackageRevisionInactive)},
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{outgoing},
-				}},
+				},
 				parent: newParent(),
 			},
 			want: wantT{refs: []metav1.OwnerReference{released}},
@@ -1368,9 +1262,9 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 			reason: "We should take control from a revision that no longer exists, since it can never relinquish it.",
 			args: args{
 				client: &test.MockClient{MockGet: test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{}, "cool-package-a"))},
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{outgoing},
-				}},
+				},
 				parent: newParent(),
 			},
 			want: wantT{refs: []metav1.OwnerReference{released}},
@@ -1379,9 +1273,9 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 			reason: "We should not take control from a revision of our package that is still active, so that a stale reconcile can't take control back from the revision that replaced it.",
 			args: args{
 				client: &test.MockClient{MockGet: revision("uid-a", "cool-package", v1.PackageRevisionActive)},
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{outgoing},
-				}},
+				},
 				parent: newParent(),
 			},
 			want: wantT{refs: []metav1.OwnerReference{outgoing}},
@@ -1390,9 +1284,9 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 			reason: "We should take control from a revision that was replaced by one with the same name, as happens when Crossplane is upgraded, whatever state the replacement is in.",
 			args: args{
 				client: &test.MockClient{MockGet: revision("uid-a-new", "cool-package", v1.PackageRevisionActive)},
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{outgoing},
-				}},
+				},
 				parent: newParent(),
 			},
 			want: wantT{refs: []metav1.OwnerReference{released}},
@@ -1401,9 +1295,9 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 			reason: "We should not take control from a revision of a different package.",
 			args: args{
 				client: &test.MockClient{MockGet: revision("uid-a", "uncool-package", v1.PackageRevisionInactive)},
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{outgoing},
-				}},
+				},
 				parent: newParent(),
 			},
 			want: wantT{refs: []metav1.OwnerReference{outgoing}},
@@ -1411,10 +1305,10 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 		"ParentHasNoPackageLabel": {
 			reason: "We should not take control if we can't tell which package we belong to.",
 			args: args{
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{outgoing},
-				}},
-				parent: &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: "cool-package-b", UID: "uid-b"}},
+				},
+				parent: &v1.ProviderRevision{Name: "cool-package-b", UID: "uid-b"},
 			},
 			want: wantT{refs: []metav1.OwnerReference{outgoing}},
 		},
@@ -1422,9 +1316,9 @@ func TestAPIEstablisherDemoteOldController(t *testing.T) {
 			reason: "We should return an error if we can't tell whether the controlling revision is one of ours.",
 			args: args{
 				client: &test.MockClient{MockGet: test.NewMockGetFn(errBoom)},
-				obj: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{
+				obj: &extv1.CustomResourceDefinition{
 					OwnerReferences: []metav1.OwnerReference{outgoing},
-				}},
+				},
 				parent: newParent(),
 			},
 			want: wantT{
@@ -1477,17 +1371,15 @@ func TestGetPackageOwnerReference(t *testing.T) {
 			reason: "We need to correctly find the owner reference of the parent package",
 			args: args{
 				revision: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						OwnerReferences: []metav1.OwnerReference{
-							{},
-							ref,
-							{
-								Name: "something-else",
-							},
+					OwnerReferences: []metav1.OwnerReference{
+						{},
+						ref,
+						{
+							Name: "something-else",
 						},
-						Labels: map[string]string{
-							v1.LabelParentPackage: "provider-name",
-						},
+					},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "provider-name",
 					},
 				},
 			},
@@ -1538,7 +1430,7 @@ func TestAddLabels(t *testing.T) {
 			args: args{
 				objs: []runtime.Object{
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{Name: "mrd-a"},
+						Name: "mrd-a",
 					},
 				},
 				parent: &v1.ProviderRevision{},
@@ -1552,7 +1444,7 @@ func TestAddLabels(t *testing.T) {
 			args: args{
 				objs: []runtime.Object{
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{Name: "mrd-a"},
+						Name: "mrd-a",
 					},
 				},
 				parent: &v1.ProviderRevision{
@@ -1572,10 +1464,8 @@ func TestAddLabels(t *testing.T) {
 			args: args{
 				objs: []runtime.Object{
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "mrd-a",
-							Labels: map[string]string{"existing": "value"},
-						},
+						Name:   "mrd-a",
+						Labels: map[string]string{"existing": "value"},
 					},
 				},
 				parent: &v1.ProviderRevision{
@@ -1595,10 +1485,8 @@ func TestAddLabels(t *testing.T) {
 			args: args{
 				objs: []runtime.Object{
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "mrd-a",
-							Labels: map[string]string{"env": "staging"},
-						},
+						Name:   "mrd-a",
+						Labels: map[string]string{"env": "staging"},
 					},
 				},
 				parent: &v1.ProviderRevision{
@@ -1654,7 +1542,7 @@ func TestAddAnnotations(t *testing.T) {
 			args: args{
 				objs: []runtime.Object{
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{Name: "mrd-a"},
+						Name: "mrd-a",
 					},
 				},
 				parent: &v1.ProviderRevision{},
@@ -1668,7 +1556,7 @@ func TestAddAnnotations(t *testing.T) {
 			args: args{
 				objs: []runtime.Object{
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{Name: "mrd-a"},
+						Name: "mrd-a",
 					},
 				},
 				parent: &v1.ProviderRevision{
@@ -1688,10 +1576,8 @@ func TestAddAnnotations(t *testing.T) {
 			args: args{
 				objs: []runtime.Object{
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "mrd-a",
-							Annotations: map[string]string{"existing": "value"},
-						},
+						Name:        "mrd-a",
+						Annotations: map[string]string{"existing": "value"},
 					},
 				},
 				parent: &v1.ProviderRevision{
@@ -1711,10 +1597,8 @@ func TestAddAnnotations(t *testing.T) {
 			args: args{
 				objs: []runtime.Object{
 					&v1alpha1.ManagedResourceDefinition{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:        "mrd-a",
-							Annotations: map[string]string{"owner": "team-b"},
-						},
+						Name:        "mrd-a",
+						Annotations: map[string]string{"owner": "team-b"},
 					},
 				},
 				parent: &v1.ProviderRevision{
@@ -1761,23 +1645,15 @@ func TestFilteringEstablisherEstablish(t *testing.T) {
 	errBoom := errors.New("boom")
 
 	crd := &extv1.CustomResourceDefinition{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: extv1.SchemeGroupVersion.String(),
-			Kind:       "CustomResourceDefinition",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "test-crd",
-		},
+		APIVersion: extv1.SchemeGroupVersion.String(),
+		Kind:       "CustomResourceDefinition",
+		Name:       "test-crd",
 	}
 
 	sa := &corev1.ServiceAccount{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: corev1.SchemeGroupVersion.String(),
-			Kind:       "ServiceAccount",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "test-sa",
-		},
+		APIVersion: corev1.SchemeGroupVersion.String(),
+		Kind:       "ServiceAccount",
+		Name:       "test-sa",
 	}
 
 	type args struct {

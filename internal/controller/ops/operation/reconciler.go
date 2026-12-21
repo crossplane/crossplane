@@ -126,19 +126,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// Don't reconcile the operation if it's being deleted.
 	if meta.WasDeleted(op) {
-		return reconcile.Result{Requeue: false}, nil
+		return reconcile.Result{}, nil
 	}
 
 	// We only want to run this Operation to completion once.
 	if op.IsComplete() {
 		log.Debug("Operation is already complete. Nothing to do.")
-		return reconcile.Result{Requeue: false}, nil
+		return reconcile.Result{}, nil
 	}
 
 	// Don't run if we're at the configured failure limit.
 	limit := ptr.Deref(op.Spec.RetryLimit, DefaultRetryLimit)
 	if op.Status.Failures >= limit {
 		log.Debug("Operation failure limit reached. Not running again.", "limit", limit)
+		syncAppliedResources(op)
 		status.MarkConditions(xpv2.ReconcileSuccess(), v1alpha1.Failed(fmt.Sprintf("failure limit of %d reached", limit)))
 
 		return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, op), "cannot update Operation status")
@@ -465,11 +466,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// count, but it's pretty useful to know what resources an
 		// Operation applied...
 		op.Status.AppliedResourceRefs = AddResourceRef(op.Status.AppliedResourceRefs, u)
+		// Sync here so AppliedResources is correct if a later apply fails
+		// and we return early without reaching the post-loop sync below.
+		syncAppliedResources(op)
 	}
 
+	syncAppliedResources(op)
 	status.MarkConditions(xpv2.ReconcileSuccess(), v1alpha1.Complete())
 
 	return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, op), "cannot update Operation status")
+}
+
+// syncAppliedResources updates AppliedResources from AppliedResourceRefs.
+func syncAppliedResources(op *v1alpha1.Operation) {
+	want := int64(len(op.Status.AppliedResourceRefs))
+	op.Status.AppliedResources = want
 }
 
 // functionRevisionForStep returns the name of the FunctionRevision that should
@@ -579,15 +590,13 @@ func (r *Reconciler) ensureFunctionRevision(ctx context.Context, revName, fnName
 	err := r.client.Get(ctx, client.ObjectKey{Name: revName}, rev)
 	if kerrors.IsNotFound(err) {
 		rev = &pkgv1.FunctionRevision{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: revName,
-				Labels: map[string]string{
-					pkgv1.LabelParentPackage: fnName,
-					pkgv1.LabelFunction:      fnName,
-					pkgv1.LabelRevision:      revName,
-				},
-				OwnerReferences: []metav1.OwnerReference{owner},
+			Name: revName,
+			Labels: map[string]string{
+				pkgv1.LabelParentPackage: fnName,
+				pkgv1.LabelFunction:      fnName,
+				pkgv1.LabelRevision:      revName,
 			},
+			OwnerReferences: []metav1.OwnerReference{owner},
 			Spec: pkgv1.FunctionRevisionSpec{
 				PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 					DesiredState: pkgv1.PackageRevisionActive,
@@ -635,10 +644,8 @@ func (r *Reconciler) ensureFunction(ctx context.Context, fnName string, owner me
 	err := r.client.Get(ctx, client.ObjectKey{Name: fnName}, fn)
 	if kerrors.IsNotFound(err) {
 		fn = &pkgv1.Function{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            fnName,
-				OwnerReferences: []metav1.OwnerReference{owner},
-			},
+			Name:            fnName,
+			OwnerReferences: []metav1.OwnerReference{owner},
 		}
 
 		return r.client.Create(ctx, fn)

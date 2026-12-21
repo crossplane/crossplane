@@ -47,6 +47,7 @@ import (
 	v1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
 	"github.com/crossplane/crossplane/v2/internal/controller/apiextensions/claim"
 	apiextensionscontroller "github.com/crossplane/crossplane/v2/internal/controller/apiextensions/controller"
+	"github.com/crossplane/crossplane/v2/internal/controller/apiextensions/ownership"
 	"github.com/crossplane/crossplane/v2/internal/engine"
 	"github.com/crossplane/crossplane/v2/internal/features"
 	"github.com/crossplane/crossplane/v2/internal/names"
@@ -308,7 +309,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 		if err := r.client.Status().Update(ctx, d); err != nil {
 			if kerrors.IsConflict(err) {
-				return reconcile.Result{Requeue: true}, nil
+				return reconcile.Result{RequeueAfter: time.Second}, nil
 			}
 
 			err = errors.Wrap(err, errUpdateStatus)
@@ -347,7 +348,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 			if err := r.claim.RemoveFinalizer(ctx, d); err != nil {
 				if kerrors.IsConflict(err) {
-					return reconcile.Result{Requeue: true}, nil
+					return reconcile.Result{RequeueAfter: time.Second}, nil
 				}
 
 				err = errors.Wrap(err, errRemoveFinalizer)
@@ -359,7 +360,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// We're all done deleting and have removed our
 			// finalizer. There's no need to requeue because there's
 			// nothing left to do.
-			return reconcile.Result{Requeue: false}, nil
+			return reconcile.Result{}, nil
 		}
 
 		l := &kunstructured.UnstructuredList{}
@@ -396,7 +397,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			// are deleted.
 			r.record.Event(d, event.Normal(reasonRedactXRC, waitCRDelete))
 
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{Requeue: true}, nil //nolint:staticcheck // TODO(adamwg): Requeue is deprecated. Replace it with RequeueAfter plus our own backoff before controller-runtime removes it.
 		}
 
 		// The controller should be stopped before the deletion of CRD so that
@@ -423,12 +424,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		// CustomResourceDefinition that we just deleted, but we requeue
 		// after just in case the CRD isn't gone after the first
 		// requeue.
-		return reconcile.Result{Requeue: true}, nil
+		return reconcile.Result{Requeue: true}, nil //nolint:staticcheck // TODO(adamwg): Requeue is deprecated. Replace it with RequeueAfter plus our own backoff before controller-runtime removes it.
 	}
 
 	if err := r.claim.AddFinalizer(ctx, d); err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		err = errors.Wrap(err, errAddFinalizer)
@@ -438,9 +439,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	origRV := ""
-	if err := r.client.Applicator.Apply(ctx, crd, resource.MustBeControllableBy(d.GetUID()), resource.StoreCurrentRV(&origRV)); err != nil {
+	if err := r.client.Applicator.Apply(ctx, crd, ownership.MustBeControlledBy(d), resource.StoreCurrentRV(&origRV)); err != nil {
 		if kerrors.IsConflict(err) {
-			return reconcile.Result{Requeue: true}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil
 		}
 
 		err = errors.Wrap(err, errApplyCRD)
@@ -457,7 +458,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		log.Debug(waitCRDEstablish)
 		r.record.Event(d, event.Normal(reasonOfferXRC, waitCRDEstablish))
 
-		return reconcile.Result{Requeue: true}, nil
+		return reconcile.Result{Requeue: true}, nil //nolint:staticcheck // TODO(adamwg): Requeue is deprecated. Replace it with RequeueAfter plus our own backoff before controller-runtime removes it.
 	}
 
 	o := []claim.ReconcilerOption{
@@ -549,5 +550,5 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	d.Status.Controllers.CompositeResourceClaimTypeRef = v1.TypeReferenceTo(gvkClaim)
 	status.MarkConditions(v1.WatchingClaim())
 
-	return reconcile.Result{Requeue: false}, errors.Wrap(r.client.Status().Update(ctx, d), errUpdateStatus)
+	return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, d), errUpdateStatus)
 }

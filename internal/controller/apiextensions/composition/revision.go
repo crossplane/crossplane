@@ -20,8 +20,6 @@ import (
 	"fmt"
 	"maps"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 
 	v1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
@@ -40,14 +38,12 @@ func NewCompositionRevision(c *v1.Composition, revision int64) *v1.CompositionRe
 	}
 
 	cr := &v1.CompositionRevision{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: fmt.Sprintf("%s-%s", c.GetName(), nameSuffix),
-			Labels: map[string]string{
-				v1.LabelCompositionName: c.GetName(),
-				// We cannot have a label value longer than 63 chars
-				// https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/#syntax-and-character-set
-				v1.LabelCompositionHash: hash,
-			},
+		Name: fmt.Sprintf("%s-%s", c.GetName(), nameSuffix),
+		Labels: map[string]string{
+			v1.LabelCompositionName: c.GetName(),
+			// We cannot have a label value longer than 63 chars
+			// https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/#syntax-and-character-set
+			v1.LabelCompositionHash: hash,
 		},
 		Spec: NewCompositionRevisionSpec(c.Spec, revision),
 	}
@@ -55,7 +51,17 @@ func NewCompositionRevision(c *v1.Composition, revision int64) *v1.CompositionRe
 	ref := meta.TypedReferenceTo(c, v1.CompositionGroupVersionKind)
 	meta.AddOwnerReference(cr, meta.AsController(ref))
 
-	maps.Copy(cr.Labels, c.GetLabels())
+	// Propagate the Composition's labels, but don't let them overwrite the
+	// system labels above. The reconciler finds revisions by composition
+	// name and hash, so a Composition that happens to carry those labels
+	// (e.g. copied from a revision) would otherwise produce a revision it
+	// can never find again.
+	for k, v := range c.GetLabels() {
+		if k == v1.LabelCompositionName || k == v1.LabelCompositionHash {
+			continue
+		}
+		cr.Labels[k] = v
+	}
 
 	if annotations := c.GetAnnotations(); len(annotations) > 0 {
 		cr.SetAnnotations(maps.Clone(annotations))

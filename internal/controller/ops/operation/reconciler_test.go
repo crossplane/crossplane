@@ -75,16 +75,14 @@ func TestReconcile(t *testing.T) {
 
 		l.Items = []pkgv1.FunctionRevision{
 			{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "function-abc123",
-					OwnerReferences: []metav1.OwnerReference{{
-						APIVersion: pkgv1.FunctionGroupVersionKind.GroupVersion().String(),
-						Kind:       pkgv1.FunctionKind,
-						Name:       "function",
-						UID:        functionUID,
-						Controller: new(true),
-					}},
-				},
+				Name: "function-abc123",
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: pkgv1.FunctionGroupVersionKind.GroupVersion().String(),
+					Kind:       pkgv1.FunctionKind,
+					Name:       "function",
+					UID:        functionUID,
+					Controller: new(true),
+				}},
 				Spec: pkgv1.FunctionRevisionSpec{
 					PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 						DesiredState: pkgv1.PackageRevisionActive,
@@ -93,9 +91,7 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 			{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: functionCoolExternalRevision,
-				},
+				Name: functionCoolExternalRevision,
 				Spec: pkgv1.FunctionRevisionSpec{
 					PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 						DesiredState: pkgv1.PackageRevisionActive,
@@ -155,9 +151,7 @@ func TestReconcile(t *testing.T) {
 					MockList: listFunctionRevisions,
 					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
 						op := &v1alpha1.Operation{
-							ObjectMeta: metav1.ObjectMeta{
-								DeletionTimestamp: new(metav1.Now()),
-							},
+							DeletionTimestamp: new(metav1.Now()),
 						}
 						op.DeepCopyInto(obj.(*v1alpha1.Operation))
 
@@ -823,7 +817,13 @@ func TestReconcile(t *testing.T) {
 
 						return nil
 					}),
-					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(obj client.Object) error {
+						op := obj.(*v1alpha1.Operation)
+						if want, got := int64(len(op.Status.AppliedResourceRefs)), op.Status.AppliedResources; got != want {
+							t.Errorf("Status().Update(): want %d applied resources, got %d", want, got)
+						}
+						return nil
+					}),
 					MockPatch: test.NewMockPatchFn(nil, func(obj client.Object) error {
 						want := MustUnstructJSON(`{
 								"apiVersion": "example.org/v1",

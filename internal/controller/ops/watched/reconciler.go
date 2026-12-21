@@ -127,13 +127,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// Don't reconcile if the WatchOperation is paused.
 	if meta.IsPaused(wo) {
 		log.Debug("WatchOperation is paused")
-		return reconcile.Result{Requeue: false}, nil
+		return reconcile.Result{}, nil
 	}
 
 	// Don't reconcile if the WatchOperation is being deleted.
 	if meta.WasDeleted(wo) {
 		log.Debug("WatchOperation is being deleted")
-		return reconcile.Result{Requeue: false}, nil
+		return reconcile.Result{}, nil
 	}
 
 	// List existing Operations for this WatchOperation.
@@ -158,7 +158,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			log.Debug("Concurrency policy allows creating Operations while other Operations are running", "policy", p, "running", len(running))
 		case v1alpha1.ConcurrencyPolicyForbid:
 			log.Debug("Concurrency policy forbids creating Operations while other Operations are running", "policy", p, "running", len(running))
-			return reconcile.Result{Requeue: false}, nil
+			return reconcile.Result{}, nil
 		case v1alpha1.ConcurrencyPolicyReplace:
 			log.Debug("Concurrency policy requires deleting other running Operations", "policy", p, "running", len(running))
 			for _, op := range ol.Items {

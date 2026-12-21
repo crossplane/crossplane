@@ -112,7 +112,7 @@ func TestCrossplaneLifecycle(t *testing.T) {
 			// cleanly.
 			WithTeardown("DeleteCrossplaneNamespace", funcs.AllOf(
 				funcs.AsFeaturesFunc(envfuncs.DeleteNamespace(namespace)),
-				funcs.ResourceDeletedWithin(3*time.Minute, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}),
+				funcs.ResourceDeletedWithin(3*time.Minute, &corev1.Namespace{Name: namespace}),
 			)).
 			Feature(),
 		features.NewWithDescription(t.Name()+"Downgrade", "Test that it's possible to downgrade Crossplane to the most recent stable Helm chart from the one we're testing, even when a claim exists. This expects Crossplane not to be installed.").
@@ -121,7 +121,7 @@ func TestCrossplaneLifecycle(t *testing.T) {
 			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
 			// We expect Crossplane to have been uninstalled first
 			Assess("CrossplaneIsNotInstalled", funcs.AllOf(
-				funcs.ResourceDeletedWithin(1*time.Minute, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}),
+				funcs.ResourceDeletedWithin(1*time.Minute, &corev1.Namespace{Name: namespace}),
 				funcs.ResourcesDeletedWithin(3*time.Minute, crdsDir, "*.yaml"),
 			)).
 			Assess("InstallCrossplane", funcs.AllOf(
@@ -176,7 +176,9 @@ func TestCrossplaneLifecycle(t *testing.T) {
 				funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "setup/provider.yaml", pkgv1.Healthy(), pkgv1.Active())).
 			Assess("DeleteClaim", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "claim.yaml", metav1.DeletePropagationForeground),
-				funcs.ResourcesDeletedWithin(30*time.Second, manifests, "claim.yaml"),
+				// Switching Crossplane versions replaces the function pods. Crossplane's next function call can
+				// block for up to 30s until gRPC re-resolves their DNS, which delays deleting the XR.
+				funcs.ResourcesDeletedWithin(90*time.Second, manifests, "claim.yaml"),
 
 				// TODO(negz): We're seeing composed resources
 				// sticking around after the claim is deleted,
@@ -220,7 +222,7 @@ func TestCrossplaneLifecycle(t *testing.T) {
 			// cleanly.
 			WithTeardown("DeleteCrossplaneNamespace", funcs.AllOf(
 				funcs.AsFeaturesFunc(envfuncs.DeleteNamespace(namespace)),
-				funcs.ResourceDeletedWithin(3*time.Minute, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}),
+				funcs.ResourceDeletedWithin(3*time.Minute, &corev1.Namespace{Name: namespace}),
 			)).
 			Feature(),
 		features.NewWithDescription(t.Name()+"Upgrade", "Test that it's possible to upgrade Crossplane from the most recent stable Helm chart to the one we're testing, even when a claim exists. This expects Crossplane not to be installed.").
@@ -229,7 +231,7 @@ func TestCrossplaneLifecycle(t *testing.T) {
 			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
 			// We expect Crossplane to have been uninstalled first
 			Assess("CrossplaneIsNotInstalled", funcs.AllOf(
-				funcs.ResourceDeletedWithin(1*time.Minute, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}),
+				funcs.ResourceDeletedWithin(1*time.Minute, &corev1.Namespace{Name: namespace}),
 				funcs.ResourcesDeletedWithin(3*time.Minute, crdsDir, "*.yaml"),
 			)).
 			Assess("InstallStableCrossplane", funcs.AllOf(
@@ -258,7 +260,9 @@ func TestCrossplaneLifecycle(t *testing.T) {
 			Assess("ClaimIsStillAvailable", funcs.ResourcesHaveConditionWithin(3*time.Minute, manifests, "claim.yaml", xpv2.Available())).
 			Assess("DeleteClaim", funcs.AllOf(
 				funcs.DeleteResourcesWithPropagationPolicy(manifests, "claim.yaml", metav1.DeletePropagationForeground),
-				funcs.ResourcesDeletedWithin(30*time.Second, manifests, "claim.yaml"),
+				// Switching Crossplane versions replaces the function pods. Crossplane's next function call can
+				// block for up to 30s until gRPC re-resolves their DNS, which delays deleting the XR.
+				funcs.ResourcesDeletedWithin(90*time.Second, manifests, "claim.yaml"),
 
 				// TODO(negz): We're seeing composed resources
 				// sticking around after the claim is deleted,

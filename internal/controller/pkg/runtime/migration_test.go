@@ -70,10 +70,8 @@ func TestDeletingDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing
 	}
 
 	expectedDeployment := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testDeploymentName,
-			Namespace: testNamespaceName,
-		},
+		Name:      testDeploymentName,
+		Namespace: testNamespaceName,
 	}
 
 	cases := map[string]struct {
@@ -116,10 +114,8 @@ func TestDeletingDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing
 					MockGet: test.NewMockGetFn(kerrors.NewNotFound(schema.GroupResource{}, "")),
 				},
 				pr: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Labels: map[string]string{
-							v1.LabelParentPackage: "crossplane-provider-nop",
-						},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "crossplane-provider-nop",
 					},
 					Spec: v1.ProviderRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{
@@ -140,10 +136,8 @@ func TestDeletingDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing
 					MockGet: test.NewMockGetFn(errBoom),
 				},
 				pr: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Labels: map[string]string{
-							v1.LabelParentPackage: "crossplane-provider-nop",
-						},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "crossplane-provider-nop",
 					},
 					Spec: v1.ProviderRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{
@@ -170,10 +164,8 @@ func TestDeletingDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing
 					}),
 				},
 				pr: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Labels: map[string]string{
-							v1.LabelParentPackage: "crossplane-provider-nop",
-						},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "crossplane-provider-nop",
 					},
 					Spec: v1.ProviderRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{
@@ -202,10 +194,8 @@ func TestDeletingDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing
 					}),
 				},
 				pr: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Labels: map[string]string{
-							v1.LabelParentPackage: "crossplane-provider-nop",
-						},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "crossplane-provider-nop",
 					},
 					Spec: v1.ProviderRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{
@@ -236,10 +226,8 @@ func TestDeletingDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing
 					}),
 				},
 				pr: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Labels: map[string]string{
-							v1.LabelParentPackage: "crossplane-provider-nop",
-						},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "crossplane-provider-nop",
 					},
 					Spec: v1.ProviderRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{
@@ -270,10 +258,8 @@ func TestDeletingDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing
 					}),
 					MockDelete: test.NewMockDeleteFn(nil, func(o client.Object) error {
 						want := &appsv1.Deployment{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:      testDeploymentName,
-								Namespace: testNamespaceName,
-							},
+							Name:      testDeploymentName,
+							Namespace: testNamespaceName,
 							Spec: appsv1.DeploymentSpec{
 								Selector: &metav1.LabelSelector{
 									MatchLabels: map[string]string{
@@ -289,11 +275,9 @@ func TestDeletingDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing
 					}),
 				},
 				pr: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "provider-nop-v1.0.0",
-						Labels: map[string]string{
-							v1.LabelParentPackage: "crossplane-provider-nop", // New format
-						},
+					Name: "provider-nop-v1.0.0",
+					Labels: map[string]string{
+						v1.LabelParentPackage: "crossplane-provider-nop", // New format
 					},
 					Spec: v1.ProviderRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{
@@ -325,10 +309,8 @@ func TestDeletingDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing
 					MockDelete: test.NewMockDeleteFn(errBoom),
 				},
 				pr: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Labels: map[string]string{
-							v1.LabelParentPackage: "crossplane-provider-nop", // New format
-						},
+					Labels: map[string]string{
+						v1.LabelParentPackage: "crossplane-provider-nop", // New format
 					},
 					Spec: v1.ProviderRevisionSpec{
 						PackageRevisionSpec: v1.PackageRevisionSpec{
@@ -358,10 +340,8 @@ func TestDeletingDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing
 
 func TestNopDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing.T) {
 	expectedDeployment := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      testDeploymentName,
-			Namespace: testNamespaceName,
-		},
+		Name:      testDeploymentName,
+		Namespace: testNamespaceName,
 	}
 
 	testCases := []struct {
@@ -371,10 +351,8 @@ func TestNopDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing.T) {
 		{
 			name: "ProviderRevision",
 			pr: &v1.ProviderRevision{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{
-						v1.LabelParentPackage: "crossplane-provider-test",
-					},
+				Labels: map[string]string{
+					v1.LabelParentPackage: "crossplane-provider-test",
 				},
 				Spec: v1.ProviderRevisionSpec{
 					PackageRevisionSpec: v1.PackageRevisionSpec{
@@ -386,10 +364,8 @@ func TestNopDeploymentSelectorMigrator_MigrateDeploymentSelector(t *testing.T) {
 		{
 			name: "FunctionRevision",
 			pr: &v1.FunctionRevision{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels: map[string]string{
-						v1.LabelParentPackage: "crossplane-function-test",
-					},
+				Labels: map[string]string{
+					v1.LabelParentPackage: "crossplane-function-test",
 				},
 				Spec: v1.FunctionRevisionSpec{
 					PackageRevisionSpec: v1.PackageRevisionSpec{
