@@ -63,7 +63,7 @@ func ClusterUsageName(mrdName string) string {
 func ResourceMapFunc(mrdName string) handler.MapFunc {
 	return func(_ context.Context, _ client.Object) []reconcile.Request {
 		return []reconcile.Request{{
-			NamespacedName: types.NamespacedName{Name: mrdName},
+			Name: mrdName,
 		}}
 	}
 }
@@ -165,23 +165,19 @@ func resolveProviderName(ctx context.Context, c client.Client, mrd *v1alpha1.Man
 // deletion due to the existence of managed resources of the given type.
 func buildClusterUsage(mrdName, providerName, mrTypeDescription string) *protectionv1beta1.ClusterUsage {
 	return &protectionv1beta1.ClusterUsage{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: protectionv1beta1.SchemeGroupVersion.String(),
-			Kind:       protectionv1beta1.ClusterUsageKind,
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: ClusterUsageName(mrdName),
-			Labels: map[string]string{
-				"crossplane.io/provider-protection": "true",
-				pkgv1.LabelParentPackage:            providerName,
-				"apiextensions.crossplane.io/mrd":   mrdName,
-			},
+		APIVersion: protectionv1beta1.SchemeGroupVersion.String(),
+		Kind:       protectionv1beta1.ClusterUsageKind,
+		Name:       ClusterUsageName(mrdName),
+		Labels: map[string]string{
+			"crossplane.io/provider-protection": "true",
+			pkgv1.LabelParentPackage:            providerName,
+			"apiextensions.crossplane.io/mrd":   mrdName,
 		},
 		Spec: protectionv1beta1.ClusterUsageSpec{
-			Of: protectionv1beta1.Resource{
+			Of: protectionv1beta1.NamespacedResource{
 				APIVersion: pkgv1.SchemeGroupVersion.String(),
 				Kind:       pkgv1.ProviderKind,
-				ResourceRef: &protectionv1beta1.ResourceRef{
+				ResourceRef: &protectionv1beta1.NamespacedResourceRef{
 					Name: providerName,
 				},
 			},

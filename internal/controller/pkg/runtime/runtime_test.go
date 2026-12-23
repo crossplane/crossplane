@@ -60,17 +60,13 @@ const (
 
 var (
 	providerRevision = &v1.ProviderRevision{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "pkg.crossplane.io/v1",
-			Kind:       "ProviderRevision",
+		APIVersion: "pkg.crossplane.io/v1",
+		Kind:       "ProviderRevision",
+		Name:       providerRevisionName,
+		Labels: map[string]string{
+			v1.LabelParentPackage: providerName,
 		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: providerRevisionName,
-			Labels: map[string]string{
-				v1.LabelParentPackage: providerName,
-			},
-			UID: types.UID(providerRevisionUID),
-		},
+		UID: types.UID(providerRevisionUID),
 		Spec: v1.ProviderRevisionSpec{
 			PackageRevisionSpec: v1.PackageRevisionSpec{
 				Package: providerImage,
@@ -85,17 +81,13 @@ var (
 	}
 
 	functionRevision = &v1.FunctionRevision{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "pkg.crossplane.io/v1beta1",
-			Kind:       "FunctionRevision",
+		APIVersion: "pkg.crossplane.io/v1beta1",
+		Kind:       "FunctionRevision",
+		Name:       functionRevisionName,
+		Labels: map[string]string{
+			v1.LabelParentPackage: functionName,
 		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: functionRevisionName,
-			Labels: map[string]string{
-				v1.LabelParentPackage: functionName,
-			},
-			UID: types.UID(functionRevisionUID),
-		},
+		UID: types.UID(functionRevisionUID),
 		Spec: v1.FunctionRevisionSpec{
 			PackageRevisionSpec: v1.PackageRevisionSpec{
 				Package: functionImage,
@@ -443,22 +435,18 @@ func TestProviderService(t *testing.T) {
 			},
 			want: want{
 				want: &corev1.Service{
-					TypeMeta: metav1.TypeMeta{
-						APIVersion: corev1.SchemeGroupVersion.String(),
-						Kind:       "Service",
-					},
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      providerName,
-						Namespace: namespace,
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								APIVersion:         "pkg.crossplane.io/v1",
-								Kind:               "ProviderRevision",
-								Name:               providerRevisionName,
-								UID:                types.UID(providerRevisionUID),
-								Controller:         new(true),
-								BlockOwnerDeletion: new(true),
-							},
+					APIVersion: corev1.SchemeGroupVersion.String(),
+					Kind:       "Service",
+					Name:       providerName,
+					Namespace:  namespace,
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion:         "pkg.crossplane.io/v1",
+							Kind:               "ProviderRevision",
+							Name:               providerRevisionName,
+							UID:                types.UID(providerRevisionUID),
+							Controller:         new(true),
+							BlockOwnerDeletion: new(true),
 						},
 					},
 					Spec: corev1.ServiceSpec{
@@ -491,22 +479,18 @@ func TestProviderService(t *testing.T) {
 
 func deploymentProvider(provider string, rev string, image string, overrides ...DeploymentOverride) *appsv1.Deployment {
 	d := &appsv1.Deployment{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: appsv1.SchemeGroupVersion.String(),
-			Kind:       "Deployment",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      rev,
-			Namespace: namespace,
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion:         "pkg.crossplane.io/v1",
-					Kind:               "ProviderRevision",
-					Name:               rev,
-					UID:                types.UID(providerRevisionUID),
-					Controller:         new(true),
-					BlockOwnerDeletion: new(true),
-				},
+		APIVersion: appsv1.SchemeGroupVersion.String(),
+		Kind:       "Deployment",
+		Name:       rev,
+		Namespace:  namespace,
+		OwnerReferences: []metav1.OwnerReference{
+			{
+				APIVersion:         "pkg.crossplane.io/v1",
+				Kind:               "ProviderRevision",
+				Name:               rev,
+				UID:                types.UID(providerRevisionUID),
+				Controller:         new(true),
+				BlockOwnerDeletion: new(true),
 			},
 		},
 		Spec: appsv1.DeploymentSpec{
@@ -617,44 +601,40 @@ func deploymentProvider(provider string, rev string, image string, overrides ...
 					Volumes: []corev1.Volume{
 						{
 							Name: "tls-client-certs",
-							VolumeSource: corev1.VolumeSource{
-								Secret: &corev1.SecretVolumeSource{
-									SecretName: tlsClientSecretName,
-									Items: []corev1.KeyToPath{
-										{
-											Key:  "tls.crt",
-											Path: "tls.crt",
-										},
-										{
-											Key:  "tls.key",
-											Path: "tls.key",
-										},
-										{
-											Key:  "ca.crt",
-											Path: "ca.crt",
-										},
+							Secret: &corev1.SecretVolumeSource{
+								SecretName: tlsClientSecretName,
+								Items: []corev1.KeyToPath{
+									{
+										Key:  "tls.crt",
+										Path: "tls.crt",
+									},
+									{
+										Key:  "tls.key",
+										Path: "tls.key",
+									},
+									{
+										Key:  "ca.crt",
+										Path: "ca.crt",
 									},
 								},
 							},
 						},
 						{
 							Name: "tls-server-certs",
-							VolumeSource: corev1.VolumeSource{
-								Secret: &corev1.SecretVolumeSource{
-									SecretName: tlsServerSecretName,
-									Items: []corev1.KeyToPath{
-										{
-											Key:  "tls.crt",
-											Path: "tls.crt",
-										},
-										{
-											Key:  "tls.key",
-											Path: "tls.key",
-										},
-										{
-											Key:  "ca.crt",
-											Path: "ca.crt",
-										},
+							Secret: &corev1.SecretVolumeSource{
+								SecretName: tlsServerSecretName,
+								Items: []corev1.KeyToPath{
+									{
+										Key:  "tls.crt",
+										Path: "tls.crt",
+									},
+									{
+										Key:  "tls.key",
+										Path: "tls.key",
+									},
+									{
+										Key:  "ca.crt",
+										Path: "ca.crt",
 									},
 								},
 							},
@@ -674,22 +654,18 @@ func deploymentProvider(provider string, rev string, image string, overrides ...
 
 func deploymentFunction(function string, rev string, image string, overrides ...DeploymentOverride) *appsv1.Deployment {
 	d := &appsv1.Deployment{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: appsv1.SchemeGroupVersion.String(),
-			Kind:       "Deployment",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      rev,
-			Namespace: namespace,
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion:         "pkg.crossplane.io/v1beta1",
-					Kind:               "FunctionRevision",
-					Name:               rev,
-					UID:                types.UID(functionRevisionUID),
-					Controller:         new(true),
-					BlockOwnerDeletion: new(true),
-				},
+		APIVersion: appsv1.SchemeGroupVersion.String(),
+		Kind:       "Deployment",
+		Name:       rev,
+		Namespace:  namespace,
+		OwnerReferences: []metav1.OwnerReference{
+			{
+				APIVersion:         "pkg.crossplane.io/v1beta1",
+				Kind:               "FunctionRevision",
+				Name:               rev,
+				UID:                types.UID(functionRevisionUID),
+				Controller:         new(true),
+				BlockOwnerDeletion: new(true),
 			},
 		},
 		Spec: appsv1.DeploymentSpec{
@@ -774,22 +750,20 @@ func deploymentFunction(function string, rev string, image string, overrides ...
 					Volumes: []corev1.Volume{
 						{
 							Name: "tls-server-certs",
-							VolumeSource: corev1.VolumeSource{
-								Secret: &corev1.SecretVolumeSource{
-									SecretName: tlsServerSecretName,
-									Items: []corev1.KeyToPath{
-										{
-											Key:  "tls.crt",
-											Path: "tls.crt",
-										},
-										{
-											Key:  "tls.key",
-											Path: "tls.key",
-										},
-										{
-											Key:  "ca.crt",
-											Path: "ca.crt",
-										},
+							Secret: &corev1.SecretVolumeSource{
+								SecretName: tlsServerSecretName,
+								Items: []corev1.KeyToPath{
+									{
+										Key:  "tls.crt",
+										Path: "tls.crt",
+									},
+									{
+										Key:  "tls.key",
+										Path: "tls.key",
+									},
+									{
+										Key:  "ca.crt",
+										Path: "ca.crt",
 									},
 								},
 							},
@@ -833,7 +807,7 @@ func TestDemotedControllers(t *testing.T) {
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			obj := &corev1.Service{ObjectMeta: metav1.ObjectMeta{OwnerReferences: tc.refs}}
+			obj := &corev1.Service{OwnerReferences: tc.refs}
 			got := demotedControllers(obj, owner)
 			if len(got) == 0 {
 				got = nil
@@ -958,22 +932,18 @@ func TestFunctionService(t *testing.T) {
 			},
 			want: want{
 				want: &corev1.Service{
-					TypeMeta: metav1.TypeMeta{
-						APIVersion: corev1.SchemeGroupVersion.String(),
-						Kind:       "Service",
-					},
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      functionRevisionName,
-						Namespace: namespace,
-						OwnerReferences: []metav1.OwnerReference{
-							{
-								APIVersion:         "pkg.crossplane.io/v1beta1",
-								Kind:               "FunctionRevision",
-								Name:               functionRevisionName,
-								UID:                types.UID(functionRevisionUID),
-								Controller:         new(true),
-								BlockOwnerDeletion: new(true),
-							},
+					APIVersion: corev1.SchemeGroupVersion.String(),
+					Kind:       "Service",
+					Name:       functionRevisionName,
+					Namespace:  namespace,
+					OwnerReferences: []metav1.OwnerReference{
+						{
+							APIVersion:         "pkg.crossplane.io/v1beta1",
+							Kind:               "FunctionRevision",
+							Name:               functionRevisionName,
+							UID:                types.UID(functionRevisionUID),
+							Controller:         new(true),
+							BlockOwnerDeletion: new(true),
 						},
 					},
 					Spec: corev1.ServiceSpec{

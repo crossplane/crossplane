@@ -38,10 +38,8 @@ func TestFunctionRevisionForStep(t *testing.T) {
 	const digest = "sha256:c0ffee1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
 
 	fn := &pkgv1.Function{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "function-cool",
-			UID:  "function-cool-uid",
-		},
+		Name: "function-cool",
+		UID:  "function-cool-uid",
 	}
 
 	controlledBy := func(f *pkgv1.Function) []metav1.OwnerReference {
@@ -56,11 +54,9 @@ func TestFunctionRevisionForStep(t *testing.T) {
 
 	revision := func(name string, state pkgv1.PackageRevisionDesiredState, pkg string, rev int64, owners []metav1.OwnerReference) pkgv1.FunctionRevision {
 		return pkgv1.FunctionRevision{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            name,
-				Labels:          map[string]string{pkgv1.LabelParentPackage: "function-cool"},
-				OwnerReferences: owners,
-			},
+			Name:            name,
+			Labels:          map[string]string{pkgv1.LabelParentPackage: "function-cool"},
+			OwnerReferences: owners,
 			Spec: pkgv1.FunctionRevisionSpec{
 				PackageRevisionSpec: pkgv1.PackageRevisionSpec{
 					DesiredState: state,
@@ -147,7 +143,7 @@ func TestFunctionRevisionForStep(t *testing.T) {
 					MockGet: getFunction,
 					MockList: listRevisions(
 						revision("function-cool-external", pkgv1.PackageRevisionActive, "xpkg.crossplane.io/example/function-cool@"+digest, 5, nil),
-						revision("function-cool-other", pkgv1.PackageRevisionActive, "xpkg.crossplane.io/example/function-cool:v0.9.0", 4, controlledBy(&pkgv1.Function{ObjectMeta: metav1.ObjectMeta{Name: "function-cool", UID: "some-other-uid"}})),
+						revision("function-cool-other", pkgv1.PackageRevisionActive, "xpkg.crossplane.io/example/function-cool:v0.9.0", 4, controlledBy(&pkgv1.Function{Name: "function-cool", UID: "some-other-uid"})),
 						revision("function-cool-old", pkgv1.PackageRevisionInactive, "xpkg.crossplane.io/example/function-cool:v0.8.0", 2, controlledBy(fn)),
 						revision("function-cool-current", pkgv1.PackageRevisionActive, "xpkg.crossplane.io/example/function-cool:v1.0.0", 3, controlledBy(fn)),
 					),

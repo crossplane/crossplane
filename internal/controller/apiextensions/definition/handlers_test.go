@@ -7,10 +7,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -62,11 +60,9 @@ func TestCompositionRevisionMapFunc(t *testing.T) {
 					},
 				},
 				obj: &v1.CompositionRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "dachshund-sadfa8",
-						Labels: map[string]string{
-							v1.LabelCompositionName: "dachshund",
-						},
+					Name: "dachshund-sadfa8",
+					Labels: map[string]string{
+						v1.LabelCompositionName: "dachshund",
 					},
 					Spec: v1.CompositionRevisionSpec{
 						CompositeTypeRef: v1.TypeReferenceTo(dog),
@@ -96,11 +92,9 @@ func TestCompositionRevisionMapFunc(t *testing.T) {
 					},
 				},
 				obj: &v1.CompositionRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "dachshund-sadfa8",
-						Labels: map[string]string{
-							v1.LabelCompositionName: "dachshund",
-						},
+					Name: "dachshund-sadfa8",
+					Labels: map[string]string{
+						v1.LabelCompositionName: "dachshund",
 					},
 					Spec: v1.CompositionRevisionSpec{
 						CompositeTypeRef: v1.TypeReferenceTo(dog),
@@ -108,10 +102,10 @@ func TestCompositionRevisionMapFunc(t *testing.T) {
 				},
 			},
 			want: want{
-				requests: []reconcile.Request{{NamespacedName: types.NamespacedName{
+				requests: []reconcile.Request{{
 					Namespace: "ns",
 					Name:      "obj1",
-				}}},
+				}},
 			},
 		},
 		"ManualManagementPolicy": {
@@ -133,11 +127,9 @@ func TestCompositionRevisionMapFunc(t *testing.T) {
 					},
 				},
 				obj: &v1.CompositionRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "dachshund-sadfa8",
-						Labels: map[string]string{
-							v1.LabelCompositionName: "dachshund",
-						},
+					Name: "dachshund-sadfa8",
+					Labels: map[string]string{
+						v1.LabelCompositionName: "dachshund",
 					},
 					Spec: v1.CompositionRevisionSpec{
 						CompositeTypeRef: v1.TypeReferenceTo(dog),
@@ -183,11 +175,9 @@ func TestCompositionRevisionMapFunc(t *testing.T) {
 					},
 				},
 				obj: &v1.CompositionRevision{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "dachshund-sadfa8",
-						Labels: map[string]string{
-							v1.LabelCompositionName: "dachshund",
-						},
+					Name: "dachshund-sadfa8",
+					Labels: map[string]string{
+						v1.LabelCompositionName: "dachshund",
 					},
 					Spec: v1.CompositionRevisionSpec{
 						CompositeTypeRef: v1.TypeReferenceTo(dog),
@@ -196,8 +186,8 @@ func TestCompositionRevisionMapFunc(t *testing.T) {
 			},
 			want: want{
 				requests: []reconcile.Request{
-					{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "obj1"}},
-					{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "obj2"}},
+					{Namespace: "ns", Name: "obj1"},
+					{Namespace: "ns", Name: "obj2"},
 				},
 			},
 		},
@@ -246,15 +236,15 @@ func TestDependantsMapFunc(t *testing.T) {
 			reason:  "A reconcile should be returned for an XR that depends on the object.",
 			tracker: dependants("xr1"),
 			want: []reconcile.Request{
-				{NamespacedName: types.NamespacedName{Name: "xr1"}},
+				{Name: "xr1"},
 			},
 		},
 		"MultipleDependants": {
 			reason:  "A reconcile should be returned for every XR that depends on the object.",
 			tracker: dependants("xr1", "xr2"),
 			want: []reconcile.Request{
-				{NamespacedName: types.NamespacedName{Name: "xr1"}},
-				{NamespacedName: types.NamespacedName{Name: "xr2"}},
+				{Name: "xr1"},
+				{Name: "xr2"},
 			},
 		},
 	}
@@ -288,9 +278,7 @@ func TestSelfMapFunc(t *testing.T) {
 				},
 			},
 			want: []reconcile.Request{{
-				NamespacedName: types.NamespacedName{
-					Name: "my-object",
-				},
+				Name: "my-object",
 			}},
 		},
 		"Namespaced": {
@@ -304,10 +292,8 @@ func TestSelfMapFunc(t *testing.T) {
 				},
 			},
 			want: []reconcile.Request{{
-				NamespacedName: types.NamespacedName{
-					Name:      "my-object",
-					Namespace: "my-namespace",
-				},
+				Name:      "my-object",
+				Namespace: "my-namespace",
 			}},
 		},
 	}

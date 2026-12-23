@@ -23,7 +23,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -136,10 +135,8 @@ func TestTLSCertificateGeneratorRun(t *testing.T) {
 							return errors.New("unexpected secret name or namespace")
 						}
 						s := &corev1.Secret{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:      caCertSecretName,
-								Namespace: secretNS,
-							},
+							Name:      caCertSecretName,
+							Namespace: secretNS,
 							Data: map[string][]byte{
 								corev1.TLSCertKey: []byte(caCert),
 							},
@@ -317,10 +314,8 @@ func TestTLSCertificateGeneratorRun(t *testing.T) {
 
 						if key.Name == tlsServerSecretName && key.Namespace == secretNS {
 							s := &corev1.Secret{
-								ObjectMeta: metav1.ObjectMeta{
-									Name:      tlsServerSecretName,
-									Namespace: secretNS,
-								},
+								Name:      tlsServerSecretName,
+								Namespace: secretNS,
 							}
 							s.DeepCopyInto(obj.(*corev1.Secret))
 							return nil
@@ -328,10 +323,8 @@ func TestTLSCertificateGeneratorRun(t *testing.T) {
 
 						if key.Name == tlsClientSecretName && key.Namespace == secretNS {
 							s := &corev1.Secret{
-								ObjectMeta: metav1.ObjectMeta{
-									Name:      tlsClientSecretName,
-									Namespace: secretNS,
-								},
+								Name:      tlsClientSecretName,
+								Namespace: secretNS,
 							}
 							s.DeepCopyInto(obj.(*corev1.Secret))
 							return nil
@@ -352,10 +345,8 @@ func TestTLSCertificateGeneratorRun(t *testing.T) {
 						}
 						if obj.GetName() == tlsClientSecretName && obj.GetNamespace() == secretNS {
 							s := &corev1.Secret{
-								ObjectMeta: metav1.ObjectMeta{
-									Name:      tlsClientSecretName,
-									Namespace: secretNS,
-								},
+								Name:      tlsClientSecretName,
+								Namespace: secretNS,
 								Data: map[string][]byte{
 									corev1.TLSCertKey:       []byte("cert"),
 									corev1.TLSPrivateKeyKey: []byte("key"),
@@ -582,10 +573,8 @@ func TestTLSCertificateGeneratorRun(t *testing.T) {
 
 						if key.Name == tlsServerSecretName && key.Namespace == secretNS {
 							s := &corev1.Secret{
-								ObjectMeta: metav1.ObjectMeta{
-									Name:      tlsServerSecretName,
-									Namespace: secretNS,
-								},
+								Name:      tlsServerSecretName,
+								Namespace: secretNS,
 							}
 							s.DeepCopyInto(obj.(*corev1.Secret))
 							return nil
@@ -725,10 +714,8 @@ func TestTLSCertificateGeneratorRun(t *testing.T) {
 
 						if key.Name == tlsClientSecretName && key.Namespace == secretNS {
 							s := &corev1.Secret{
-								ObjectMeta: metav1.ObjectMeta{
-									Name:      tlsClientSecretName,
-									Namespace: secretNS,
-								},
+								Name:      tlsClientSecretName,
+								Namespace: secretNS,
 							}
 							s.DeepCopyInto(obj.(*corev1.Secret))
 							return nil

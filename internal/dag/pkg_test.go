@@ -132,26 +132,26 @@ func TestIsValidConstraints(t *testing.T) {
 	}{
 		"SingleVersionSatisfies": {
 			reason:    "A single installed version that satisfies the constraint is valid.",
-			installed: &PackageNode{LockPackage: v1beta1.LockPackage{Source: src, Version: "v1.5.0"}},
-			wanted:    &DependencyNode{Dependency: v1beta1.Dependency{Package: src, Constraints: ">=1.0.0"}},
+			installed: &PackageNode{Source: src, Version: "v1.5.0"},
+			wanted:    &DependencyNode{Package: src, Constraints: ">=1.0.0"},
 			want:      true,
 		},
 		"SingleVersionDoesNotSatisfy": {
 			reason:    "A single installed version that doesn't satisfy the constraint is invalid.",
-			installed: &PackageNode{LockPackage: v1beta1.LockPackage{Source: src, Version: "v1.5.0"}},
-			wanted:    &DependencyNode{Dependency: v1beta1.Dependency{Package: src, Constraints: ">=2.0.0"}},
+			installed: &PackageNode{Source: src, Version: "v1.5.0"},
+			wanted:    &DependencyNode{Package: src, Constraints: ">=2.0.0"},
 			want:      false,
 		},
 		"AnyVersionSatisfies": {
 			reason:    "When multiple versions are installed, the constraint is satisfied if any version satisfies it.",
-			installed: &PackageNode{LockPackage: v1beta1.LockPackage{Source: src, Version: v1}, versions: []string{v1, v2}},
-			wanted:    &DependencyNode{Dependency: v1beta1.Dependency{Package: src, Constraints: ">=2.0.0"}},
+			installed: &PackageNode{Source: src, Version: v1, versions: []string{v1, v2}},
+			wanted:    &DependencyNode{Package: src, Constraints: ">=2.0.0"},
 			want:      true,
 		},
 		"NoVersionSatisfies": {
 			reason:    "When no installed version satisfies the constraint it is invalid.",
-			installed: &PackageNode{LockPackage: v1beta1.LockPackage{Source: src, Version: v1}, versions: []string{v1, v2}},
-			wanted:    &DependencyNode{Dependency: v1beta1.Dependency{Package: src, Constraints: ">=3.0.0"}},
+			installed: &PackageNode{Source: src, Version: v1, versions: []string{v1, v2}},
+			wanted:    &DependencyNode{Package: src, Constraints: ">=3.0.0"},
 			want:      false,
 		},
 	}

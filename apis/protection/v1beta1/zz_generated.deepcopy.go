@@ -89,7 +89,7 @@ func (in *ClusterUsageSpec) DeepCopyInto(out *ClusterUsageSpec) {
 	in.Of.DeepCopyInto(&out.Of)
 	if in.By != nil {
 		in, out := &in.By, &out.By
-		*out = new(Resource)
+		*out = new(NamespacedResource)
 		(*in).DeepCopyInto(*out)
 	}
 	if in.Reason != nil {

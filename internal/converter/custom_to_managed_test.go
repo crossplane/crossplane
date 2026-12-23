@@ -41,14 +41,10 @@ type invalidJSONObject struct {
 
 func (i *invalidJSONObject) DeepCopyObject() runtime.Object {
 	return &invalidJSONObject{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: customResourceDefinitionKind.GroupVersion().String(),
-			Kind:       customResourceDefinitionKind.Kind,
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "invalid-json-object",
-		},
-		Channel: make(chan struct{}),
+		APIVersion: customResourceDefinitionKind.GroupVersion().String(),
+		Kind:       customResourceDefinitionKind.Kind,
+		Name:       "invalid-json-object",
+		Channel:    make(chan struct{}),
 	}
 }
 
@@ -68,14 +64,10 @@ func (i *invalidJSONObject) SetGroupVersionKind(gvk schema.GroupVersionKind) {
 func TestCustomToManagedResourceDefinitions(t *testing.T) {
 	// Test CustomResourceDefinition
 	testCRD := &extv1.CustomResourceDefinition{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: extv1.SchemeGroupVersion.String(),
-			Kind:       customResourceDefinition,
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "buckets.example.org",
-			Namespace: "test-namespace",
-		},
+		APIVersion: extv1.SchemeGroupVersion.String(),
+		Kind:       customResourceDefinition,
+		Name:       "buckets.example.org",
+		Namespace:  "test-namespace",
 		Spec: extv1.CustomResourceDefinitionSpec{
 			Group: "example.org",
 			Names: extv1.CustomResourceDefinitionNames{
@@ -216,14 +208,10 @@ func TestCustomToManagedResourceDefinitions(t *testing.T) {
 
 	// Expected MRD from structured CRD (inactive)
 	expectedMRDFromCRDInactive := &v1alpha1.ManagedResourceDefinition{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "apiextensions.crossplane.io/v1alpha1",
-			Kind:       "ManagedResourceDefinition",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "buckets.example.org",
-			Namespace: "test-namespace",
-		},
+		APIVersion: "apiextensions.crossplane.io/v1alpha1",
+		Kind:       "ManagedResourceDefinition",
+		Name:       "buckets.example.org",
+		Namespace:  "test-namespace",
 		Spec: v1alpha1.ManagedResourceDefinitionSpec{
 			CustomResourceDefinitionSpec: v1alpha1.CustomResourceDefinitionSpec{
 				Group: "example.org",
@@ -246,14 +234,10 @@ func TestCustomToManagedResourceDefinitions(t *testing.T) {
 
 	// Expected MRD from structured CRD (active)
 	expectedMRDFromCRDActive := &v1alpha1.ManagedResourceDefinition{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "apiextensions.crossplane.io/v1alpha1",
-			Kind:       "ManagedResourceDefinition",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "buckets.example.org",
-			Namespace: "test-namespace",
-		},
+		APIVersion: "apiextensions.crossplane.io/v1alpha1",
+		Kind:       "ManagedResourceDefinition",
+		Name:       "buckets.example.org",
+		Namespace:  "test-namespace",
 		Spec: v1alpha1.ManagedResourceDefinitionSpec{
 			CustomResourceDefinitionSpec: v1alpha1.CustomResourceDefinitionSpec{
 				Group: "example.org",
@@ -277,14 +261,10 @@ func TestCustomToManagedResourceDefinitions(t *testing.T) {
 
 	// Expected MRD from unstructured CRD (inactive)
 	expectedMRDFromUnstructuredInactive := &v1alpha1.ManagedResourceDefinition{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "apiextensions.crossplane.io/v1alpha1",
-			Kind:       "ManagedResourceDefinition",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "instances.example.org",
-			Namespace: "test-namespace",
-		},
+		APIVersion: "apiextensions.crossplane.io/v1alpha1",
+		Kind:       "ManagedResourceDefinition",
+		Name:       "instances.example.org",
+		Namespace:  "test-namespace",
 		Spec: v1alpha1.ManagedResourceDefinitionSpec{
 			CustomResourceDefinitionSpec: v1alpha1.CustomResourceDefinitionSpec{
 				Group: "example.org",
@@ -307,14 +287,10 @@ func TestCustomToManagedResourceDefinitions(t *testing.T) {
 
 	// Expected MRD from unstructured CRD (active)
 	expectedMRDFromUnstructuredActive := &v1alpha1.ManagedResourceDefinition{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "apiextensions.crossplane.io/v1alpha1",
-			Kind:       "ManagedResourceDefinition",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "instances.example.org",
-			Namespace: "test-namespace",
-		},
+		APIVersion: "apiextensions.crossplane.io/v1alpha1",
+		Kind:       "ManagedResourceDefinition",
+		Name:       "instances.example.org",
+		Namespace:  "test-namespace",
 		Spec: v1alpha1.ManagedResourceDefinitionSpec{
 			CustomResourceDefinitionSpec: v1alpha1.CustomResourceDefinitionSpec{
 				Group: "example.org",
@@ -581,13 +557,9 @@ func TestConvertCRDToMRD(t *testing.T) {
 			},
 			want: want{
 				out: &v1alpha1.ManagedResourceDefinition{
-					TypeMeta: metav1.TypeMeta{
-						APIVersion: "apiextensions.crossplane.io/v1alpha1",
-						Kind:       "ManagedResourceDefinition",
-					},
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "buckets.example.org",
-					},
+					APIVersion: "apiextensions.crossplane.io/v1alpha1",
+					Kind:       "ManagedResourceDefinition",
+					Name:       "buckets.example.org",
 					Spec: v1alpha1.ManagedResourceDefinitionSpec{
 						CustomResourceDefinitionSpec: v1alpha1.CustomResourceDefinitionSpec{
 							Group: "example.org",
@@ -621,13 +593,9 @@ func TestConvertCRDToMRD(t *testing.T) {
 			},
 			want: want{
 				out: &v1alpha1.ManagedResourceDefinition{
-					TypeMeta: metav1.TypeMeta{
-						APIVersion: "apiextensions.crossplane.io/v1alpha1",
-						Kind:       "ManagedResourceDefinition",
-					},
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "buckets.example.org",
-					},
+					APIVersion: "apiextensions.crossplane.io/v1alpha1",
+					Kind:       "ManagedResourceDefinition",
+					Name:       "buckets.example.org",
 					Spec: v1alpha1.ManagedResourceDefinitionSpec{
 						CustomResourceDefinitionSpec: v1alpha1.CustomResourceDefinitionSpec{
 							Group: "example.org",
@@ -685,16 +653,12 @@ func TestConvertCRDToMRD(t *testing.T) {
 			},
 			want: want{
 				out: &v1alpha1.ManagedResourceDefinition{
-					TypeMeta: metav1.TypeMeta{
-						APIVersion: "apiextensions.crossplane.io/v1alpha1",
-						Kind:       "ManagedResourceDefinition",
-					},
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      "databases.example.org",
-						Namespace: "test-namespace",
-						Labels: map[string]string{
-							"app": "test",
-						},
+					APIVersion: "apiextensions.crossplane.io/v1alpha1",
+					Kind:       "ManagedResourceDefinition",
+					Name:       "databases.example.org",
+					Namespace:  "test-namespace",
+					Labels: map[string]string{
+						"app": "test",
 					},
 					Spec: v1alpha1.ManagedResourceDefinitionSpec{
 						CustomResourceDefinitionSpec: v1alpha1.CustomResourceDefinitionSpec{
@@ -738,13 +702,9 @@ func TestConvertCRDToMRD(t *testing.T) {
 			},
 			want: want{
 				out: &v1alpha1.ManagedResourceDefinition{
-					TypeMeta: metav1.TypeMeta{
-						APIVersion: "apiextensions.crossplane.io/v1alpha1",
-						Kind:       "ManagedResourceDefinition",
-					},
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "minimal.example.org",
-					},
+					APIVersion: "apiextensions.crossplane.io/v1alpha1",
+					Kind:       "ManagedResourceDefinition",
+					Name:       "minimal.example.org",
 				},
 			},
 		},
@@ -763,13 +723,9 @@ func TestConvertCRDToMRD(t *testing.T) {
 			},
 			want: want{
 				out: &v1alpha1.ManagedResourceDefinition{
-					TypeMeta: metav1.TypeMeta{
-						APIVersion: "apiextensions.crossplane.io/v1alpha1",
-						Kind:       "ManagedResourceDefinition",
-					},
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "minimal.example.org",
-					},
+					APIVersion: "apiextensions.crossplane.io/v1alpha1",
+					Kind:       "ManagedResourceDefinition",
+					Name:       "minimal.example.org",
 					Spec: v1alpha1.ManagedResourceDefinitionSpec{
 						State: v1alpha1.ManagedResourceDefinitionActive,
 					},
@@ -784,10 +740,8 @@ func TestConvertCRDToMRD(t *testing.T) {
 			},
 			want: want{
 				out: &v1alpha1.ManagedResourceDefinition{
-					TypeMeta: metav1.TypeMeta{
-						APIVersion: "apiextensions.crossplane.io/v1alpha1",
-						Kind:       "ManagedResourceDefinition",
-					},
+					APIVersion: "apiextensions.crossplane.io/v1alpha1",
+					Kind:       "ManagedResourceDefinition",
 					Spec: v1alpha1.ManagedResourceDefinitionSpec{
 						State: v1alpha1.ManagedResourceDefinitionActive,
 					},

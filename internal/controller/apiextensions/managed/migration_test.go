@@ -47,21 +47,21 @@ func TestPackageCRDMigration(t *testing.T) {
 	c := newMRDEnvtestClient(t)
 	ctx := context.Background()
 	ns := "crossplane-system"
-	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
+	if err := c.Create(ctx, &corev1.Namespace{Name: ns}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tls", Namespace: ns}, Data: map[string][]byte{"tls.crt": []byte("test-ca")}}); err != nil {
+	if err := c.Create(ctx, &corev1.Secret{Name: "tls", Namespace: ns, Data: map[string][]byte{"tls.crt": []byte("test-ca")}}); err != nil {
 		t.Fatal(err)
 	}
 	provider := metav1.OwnerReference{APIVersion: "pkg.crossplane.io/v1", Kind: "Provider", Name: "provider", UID: "provider-uid", Controller: new(true)}
 	old := &pkgv1.ProviderRevision{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision"},
-		ObjectMeta: metav1.ObjectMeta{Name: "revision-old", UID: "revision-old-uid", Labels: map[string]string{pkgv1.LabelParentPackage: provider.Name}, OwnerReferences: []metav1.OwnerReference{provider}},
-		Status:     pkgv1.ProviderRevisionStatus{PackageRevisionRuntimeStatus: pkgv1.PackageRevisionRuntimeStatus{TLSServerSecretName: new("tls")}},
+		APIVersion: "pkg.crossplane.io/v1", Kind: "ProviderRevision",
+		Name: "revision-old", UID: "revision-old-uid", Labels: map[string]string{pkgv1.LabelParentPackage: provider.Name}, OwnerReferences: []metav1.OwnerReference{provider},
+		Status: pkgv1.ProviderRevisionStatus{PackageRevisionRuntimeStatus: pkgv1.PackageRevisionRuntimeStatus{TLSServerSecretName: new("tls")}},
 	}
 	content := &extv1.CustomResourceDefinition{
-		TypeMeta:   metav1.TypeMeta{APIVersion: extv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition"},
-		ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"},
+		APIVersion: extv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition",
+		Name: "widgets.example.org",
 		Spec: extv1.CustomResourceDefinitionSpec{
 			Group: "example.org", Scope: extv1.ClusterScoped, Names: extv1.CustomResourceDefinitionNames{Plural: "widgets", Kind: "Widget"},
 			Versions: []extv1.CustomResourceDefinitionVersion{{Name: "v1", Served: true, Storage: true, Schema: &extv1.CustomResourceValidation{OpenAPIV3Schema: &extv1.JSONSchemaProps{Type: "object", Properties: map[string]extv1.JSONSchemaProps{"obsolete": {Type: "string"}}}}}},
@@ -105,7 +105,7 @@ func TestPackageCRDMigration(t *testing.T) {
 		t.Helper()
 		for range 3 {
 			if err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
-				result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: content.Name}})
+				result, err := r.Reconcile(ctx, reconcile.Request{Name: content.Name})
 				return result == (reconcile.Result{}), err
 			}); err != nil {
 				t.Fatal(err)

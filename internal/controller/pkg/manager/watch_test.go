@@ -22,8 +22,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -203,7 +201,7 @@ func TestEnqueuePackagesForImageConfig(t *testing.T) {
 						list := obj.(*v1.ProviderList)
 						list.Items = []v1.Provider{
 							{
-								ObjectMeta: metav1.ObjectMeta{Name: "provider-aws"},
+								Name: "provider-aws",
 								Spec: v1.ProviderSpec{
 									PackageSpec: v1.PackageSpec{
 										Package: "xpkg.upbound.io/upbound/provider-aws:v1.0.0",
@@ -211,7 +209,7 @@ func TestEnqueuePackagesForImageConfig(t *testing.T) {
 								},
 							},
 							{
-								ObjectMeta: metav1.ObjectMeta{Name: "provider-gcp"},
+								Name: "provider-gcp",
 								Spec: v1.ProviderSpec{
 									PackageSpec: v1.PackageSpec{
 										Package: "xpkg.crossplane.io/crossplane-contrib/provider-gcp:v1.0.0",
@@ -225,7 +223,7 @@ func TestEnqueuePackagesForImageConfig(t *testing.T) {
 				l:   &v1.ProviderList{},
 				log: logging.NewNopLogger(),
 				obj: &v1beta1.ImageConfig{
-					ObjectMeta: metav1.ObjectMeta{Name: "test-config"},
+					Name: "test-config",
 					Spec: v1beta1.ImageConfigSpec{
 						MatchImages: []v1beta1.ImageMatch{
 							{Prefix: "xpkg.upbound.io/upbound/"},
@@ -240,7 +238,7 @@ func TestEnqueuePackagesForImageConfig(t *testing.T) {
 			},
 			want: want{
 				reqs: []reconcile.Request{
-					{NamespacedName: types.NamespacedName{Name: "provider-aws"}},
+					{Name: "provider-aws"},
 				},
 			},
 		},
@@ -252,7 +250,7 @@ func TestEnqueuePackagesForImageConfig(t *testing.T) {
 						list := obj.(*v1.ProviderList)
 						list.Items = []v1.Provider{
 							{
-								ObjectMeta: metav1.ObjectMeta{Name: "provider-aws"},
+								Name: "provider-aws",
 								Spec: v1.ProviderSpec{
 									PackageSpec: v1.PackageSpec{
 										Package: "xpkg.upbound.io/upbound/provider-aws:v1.0.0",
@@ -271,7 +269,7 @@ func TestEnqueuePackagesForImageConfig(t *testing.T) {
 				l:   &v1.ProviderList{},
 				log: logging.NewNopLogger(),
 				obj: &v1beta1.ImageConfig{
-					ObjectMeta: metav1.ObjectMeta{Name: "test-config"},
+					Name: "test-config",
 					Spec: v1beta1.ImageConfigSpec{
 						MatchImages: []v1beta1.ImageMatch{
 							{Prefix: "xpkg.crossplane.io/crossplane-contrib/"},
@@ -284,7 +282,7 @@ func TestEnqueuePackagesForImageConfig(t *testing.T) {
 			},
 			want: want{
 				reqs: []reconcile.Request{
-					{NamespacedName: types.NamespacedName{Name: "provider-aws"}},
+					{Name: "provider-aws"},
 				},
 			},
 		},
@@ -296,7 +294,7 @@ func TestEnqueuePackagesForImageConfig(t *testing.T) {
 						list := obj.(*v1.ProviderList)
 						list.Items = []v1.Provider{
 							{
-								ObjectMeta: metav1.ObjectMeta{Name: "provider-aws"},
+								Name: "provider-aws",
 								Spec: v1.ProviderSpec{
 									PackageSpec: v1.PackageSpec{
 										Package: "xpkg.crossplane.io/crossplane-contrib/provider-aws:v1.0.0",
@@ -310,7 +308,7 @@ func TestEnqueuePackagesForImageConfig(t *testing.T) {
 				l:   &v1.ProviderList{},
 				log: logging.NewNopLogger(),
 				obj: &v1beta1.ImageConfig{
-					ObjectMeta: metav1.ObjectMeta{Name: "test-config"},
+					Name: "test-config",
 					Spec: v1beta1.ImageConfigSpec{
 						MatchImages: []v1beta1.ImageMatch{
 							{Prefix: "xpkg.upbound.io/upbound/"},
@@ -374,7 +372,7 @@ func TestEnqueueParentPackageForRevision(t *testing.T) {
 		"NoParentPackageLabel": {
 			reason: "Should not enqueue when the revision has no parent package label",
 			obj: &v1.FunctionRevision{
-				ObjectMeta: metav1.ObjectMeta{Name: "function-rev-abcdef"},
+				Name: "function-rev-abcdef",
 			},
 			want: want{
 				reqs: nil,
@@ -383,14 +381,12 @@ func TestEnqueueParentPackageForRevision(t *testing.T) {
 		"ParentPackageLabel": {
 			reason: "Should enqueue the parent package named by the revision's label",
 			obj: &v1.FunctionRevision{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:   "function-rev-abcdef",
-					Labels: map[string]string{v1.LabelParentPackage: "function"},
-				},
+				Name:   "function-rev-abcdef",
+				Labels: map[string]string{v1.LabelParentPackage: "function"},
 			},
 			want: want{
 				reqs: []reconcile.Request{
-					{NamespacedName: types.NamespacedName{Name: "function"}},
+					{Name: "function"},
 				},
 			},
 		},

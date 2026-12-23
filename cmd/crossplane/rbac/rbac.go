@@ -27,7 +27,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/crossplane/crossplane-runtime/v2/pkg/controller"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 
@@ -99,13 +98,11 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error {
 	}
 
 	o := rbaccontroller.Options{
-		Options: controller.Options{
-			Logger:                  log,
-			MaxConcurrentReconciles: c.MaxConcurrentReconciles,
-			PollInterval:            c.PollInterval,
-		},
-		AllowClusterRole: c.ProviderClusterRole,
-		Namespace:        c.Namespace,
+		Logger:                  log,
+		MaxConcurrentReconciles: c.MaxConcurrentReconciles,
+		PollInterval:            c.PollInterval,
+		AllowClusterRole:        c.ProviderClusterRole,
+		Namespace:               c.Namespace,
 	}
 
 	if err := rbac.Setup(mgr, o); err != nil {

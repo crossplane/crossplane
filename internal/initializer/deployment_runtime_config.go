@@ -20,7 +20,6 @@ import (
 	"context"
 
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -37,9 +36,7 @@ const (
 // object. It is a no-op if the object already exists.
 func DefaultDeploymentRuntimeConfig(ctx context.Context, kube client.Client) error {
 	rc := &v1beta1.DeploymentRuntimeConfig{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "default",
-		},
+		Name: "default",
 	}
 
 	return errors.Wrap(resource.Ignore(kerrors.IsAlreadyExists, kube.Create(ctx, rc)), errCreateDefaultRuntimeConfig)

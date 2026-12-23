@@ -68,28 +68,28 @@ func TestRenderClusterRoles(t *testing.T) {
 		"EmptyResources": {
 			reason: "Revoke derived grants while preserving provider startup permissions when no resources are permitted.",
 			args: args{
-				pr:        &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: prName, UID: prUID}},
+				pr:        &v1.ProviderRevision{Name: prName, UID: prUID},
 				resources: []Resource{},
 			},
 			want: []rbacv1.ClusterRole{
-				{ObjectMeta: metav1.ObjectMeta{
+				{
 					Name: nameEdit, OwnerReferences: []metav1.OwnerReference{crCtrlr},
 					Labels: map[string]string{keyAggregateToCrossplane: valTrue, keyAggregateToAdmin: valTrue, keyAggregateToEdit: valTrue},
-				}},
-				{ObjectMeta: metav1.ObjectMeta{
+				},
+				{
 					Name: nameView, OwnerReferences: []metav1.OwnerReference{crCtrlr},
 					Labels: map[string]string{keyAggregateToView: valTrue},
-				}},
-				{ObjectMeta: metav1.ObjectMeta{
+				},
+				{
 					Name: nameSystem, OwnerReferences: []metav1.OwnerReference{crCtrlr},
-					Labels: map[string]string{keyProviderName: prName},
-				}, Rules: rulesSystemExtra},
+					Labels: map[string]string{keyProviderName: prName}, Rules: rulesSystemExtra,
+				},
 			},
 		},
 		"MergeGroups": {
 			reason: "A ProviderRevision should merge resources by group to produce the fewest rules possible.",
 			args: args{
-				pr: &v1.ProviderRevision{ObjectMeta: metav1.ObjectMeta{Name: prName, UID: prUID}},
+				pr: &v1.ProviderRevision{Name: prName, UID: prUID},
 				resources: []Resource{
 					{
 						Group:  groupA,
@@ -107,14 +107,12 @@ func TestRenderClusterRoles(t *testing.T) {
 			},
 			want: []rbacv1.ClusterRole{
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            nameEdit,
-						OwnerReferences: []metav1.OwnerReference{crCtrlr},
-						Labels: map[string]string{
-							keyAggregateToCrossplane: valTrue,
-							keyAggregateToAdmin:      valTrue,
-							keyAggregateToEdit:       valTrue,
-						},
+					Name:            nameEdit,
+					OwnerReferences: []metav1.OwnerReference{crCtrlr},
+					Labels: map[string]string{
+						keyAggregateToCrossplane: valTrue,
+						keyAggregateToAdmin:      valTrue,
+						keyAggregateToEdit:       valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -130,12 +128,10 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            nameView,
-						OwnerReferences: []metav1.OwnerReference{crCtrlr},
-						Labels: map[string]string{
-							keyAggregateToView: valTrue,
-						},
+					Name:            nameView,
+					OwnerReferences: []metav1.OwnerReference{crCtrlr},
+					Labels: map[string]string{
+						keyAggregateToView: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -151,11 +147,9 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            nameSystem,
-						Labels:          map[string]string{keyProviderName: prName},
-						OwnerReferences: []metav1.OwnerReference{crCtrlr},
-					},
+					Name:            nameSystem,
+					Labels:          map[string]string{keyProviderName: prName},
+					OwnerReferences: []metav1.OwnerReference{crCtrlr},
 					Rules: append([]rbacv1.PolicyRule{
 						{
 							APIGroups: []string{groupA},
@@ -185,7 +179,7 @@ func TestRenderClusterRoles(t *testing.T) {
 			reason: "A ProviderRevision with safe-start capability should add CRD view permissions to system role.",
 			args: args{
 				pr: &v1.ProviderRevision{
-					ObjectMeta: metav1.ObjectMeta{Name: prName, UID: prUID},
+					Name: prName, UID: prUID,
 					Status: v1.ProviderRevisionStatus{
 						PackageRevisionStatus: v1.PackageRevisionStatus{
 							Capabilities: []string{pkgmetav1.ProviderCapabilitySafeStart},
@@ -201,14 +195,12 @@ func TestRenderClusterRoles(t *testing.T) {
 			},
 			want: []rbacv1.ClusterRole{
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            nameEdit,
-						OwnerReferences: []metav1.OwnerReference{crCtrlr},
-						Labels: map[string]string{
-							keyAggregateToCrossplane: valTrue,
-							keyAggregateToAdmin:      valTrue,
-							keyAggregateToEdit:       valTrue,
-						},
+					Name:            nameEdit,
+					OwnerReferences: []metav1.OwnerReference{crCtrlr},
+					Labels: map[string]string{
+						keyAggregateToCrossplane: valTrue,
+						keyAggregateToAdmin:      valTrue,
+						keyAggregateToEdit:       valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -219,12 +211,10 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            nameView,
-						OwnerReferences: []metav1.OwnerReference{crCtrlr},
-						Labels: map[string]string{
-							keyAggregateToView: valTrue,
-						},
+					Name:            nameView,
+					OwnerReferences: []metav1.OwnerReference{crCtrlr},
+					Labels: map[string]string{
+						keyAggregateToView: valTrue,
 					},
 					Rules: []rbacv1.PolicyRule{
 						{
@@ -235,11 +225,9 @@ func TestRenderClusterRoles(t *testing.T) {
 					},
 				},
 				{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:            nameSystem,
-						Labels:          map[string]string{keyProviderName: prName},
-						OwnerReferences: []metav1.OwnerReference{crCtrlr},
-					},
+					Name:            nameSystem,
+					Labels:          map[string]string{keyProviderName: prName},
+					OwnerReferences: []metav1.OwnerReference{crCtrlr},
 					Rules: []rbacv1.PolicyRule{
 						{
 							APIGroups: []string{groupA},

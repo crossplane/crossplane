@@ -52,7 +52,7 @@ func testRevName(t *testing.T) string {
 
 func TestEnsureFunctions(t *testing.T) {
 	op := &v1alpha1.Operation{
-		ObjectMeta: metav1.ObjectMeta{Name: "example-op", UID: "op-uid"},
+		Name: "example-op", UID: "op-uid",
 		Spec: v1alpha1.OperationSpec{
 			Pipeline: []v1alpha1.PipelineStep{{Step: "pnt", Function: testPkg}},
 		},
