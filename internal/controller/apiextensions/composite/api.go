@@ -55,6 +55,9 @@ const (
 	errCompositionNotCompatible        = "referenced composition is not compatible with this composite resource"
 	errGetXRD                          = "cannot get composite resource definition"
 	errFetchCompositionRevision        = "cannot fetch composition revision"
+
+	errNoCompositionRef            = "composite resource has no Composition reference; set compositionRef"
+	errFmtRevisionNotOfComposition = "CompositionRevision %q is not controlled by Composition %q; reference a revision of that Composition"
 )
 
 // Event reasons.
@@ -149,20 +152,46 @@ func NewAPIRevisionFetcher(c client.Client) *APIRevisionFetcher {
 	return &APIRevisionFetcher{client: c}
 }
 
-// Fetch the appropriate CompositionRevision for the supplied XR. Panics if the
-// composite resource's composition reference is nil, but handles setting the
-// composition revision reference.
+// Fetch the appropriate CompositionRevision for the supplied XR.
+//
+// If the XR's update policy is Manual and it already references a revision,
+// Fetch returns that revision, as long as the XR's Composition controls it.
+// Otherwise Fetch selects the latest revision of the XR's Composition and
+// updates the XR's revision reference to point to it. In that case Fetch
+// panics if the XR has no Composition reference.
 func (f *APIRevisionFetcher) Fetch(ctx context.Context, cr resource.Composite) (*v1.CompositionRevision, error) {
 	current := cr.GetCompositionRevisionReference()
 	pol := cr.GetCompositionUpdatePolicy()
 
 	// We've already selected a revision, and our update policy is manual.
-	// Just fetch and return the selected revision.
+	// Fetch and return the selected revision.
 	if current != nil && pol != nil && *pol == xpv2.UpdateManual {
-		rev := &v1.CompositionRevision{}
-		err := f.client.Get(ctx, types.NamespacedName{Name: current.Name}, rev)
+		// The revision reference may be set by the XR's author, or propagated
+		// from a claim. Only run revisions controlled by the XR's own
+		// Composition, so that a revision reference can't be used to run a
+		// different Composition, e.g. one other than the XRD's enforced
+		// Composition. Like LatestRevision, we check the controller reference
+		// rather than the composition name label.
+		ref := cr.GetCompositionReference()
+		if ref == nil || ref.Name == "" {
+			return nil, errors.New(errNoCompositionRef)
+		}
 
-		return rev, errors.Wrap(err, errGetCompositionRevision)
+		comp := &v1.Composition{}
+		if err := f.client.Get(ctx, types.NamespacedName{Name: ref.Name}, comp); err != nil {
+			return nil, errors.Wrap(err, errGetComposition)
+		}
+
+		rev := &v1.CompositionRevision{}
+		if err := f.client.Get(ctx, types.NamespacedName{Name: current.Name}, rev); err != nil {
+			return nil, errors.Wrap(err, errGetCompositionRevision)
+		}
+
+		if !metav1.IsControlledBy(rev, comp) {
+			return nil, errors.Errorf(errFmtRevisionNotOfComposition, current.Name, ref.Name)
+		}
+
+		return rev, nil
 	}
 
 	// We either haven't yet selected a revision, or our update policy is
