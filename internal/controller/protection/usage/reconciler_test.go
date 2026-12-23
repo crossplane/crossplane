@@ -1384,11 +1384,9 @@ func TestReconcileRejectedUsageRemovesStaleInUseLabel(t *testing.T) {
 			&fake.Manager{},
 			func() protection.Usage { return &protection.InternalUsage{} },
 			FinderFn(func(_ context.Context, _ usage.Object) ([]protection.Usage, error) {
-				return []protection.Usage{
-					&protection.InternalClusterUsage{ClusterUsage: v1beta1.ClusterUsage{
-						ObjectMeta: metav1.ObjectMeta{Name: "other"},
-					}},
-				}, nil
+				other := protection.InternalClusterUsage{}
+				other.SetName("other")
+				return []protection.Usage{&other}, nil
 			}),
 			WithClientApplicator(xpresource.ClientApplicator{
 				Client: &test.MockClient{
