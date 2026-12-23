@@ -75,6 +75,20 @@ func (c *InformerTrackingCache) ActiveInformers() []schema.GroupVersionKind {
 	return out
 }
 
+// AreInformersActive reports whether every supplied GVK has an active informer.
+func (c *InformerTrackingCache) AreInformersActive(gvks []schema.GroupVersionKind) bool {
+	c.mx.RLock()
+	defer c.mx.RUnlock()
+
+	for _, gvk := range gvks {
+		if _, active := c.active[gvk]; !active {
+			return false
+		}
+	}
+
+	return true
+}
+
 // Get retrieves an obj for the given object key from the Kubernetes Cluster.
 // obj must be a struct pointer so that obj can be updated with the response
 // returned by the Server.

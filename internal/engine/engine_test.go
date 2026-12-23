@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -47,6 +48,17 @@ type MockTrackingInformers struct {
 
 func (m *MockTrackingInformers) ActiveInformers() []schema.GroupVersionKind {
 	return m.MockActiveInformers()
+}
+
+func (m *MockTrackingInformers) AreInformersActive(gvks []schema.GroupVersionKind) bool {
+	active := m.ActiveInformers()
+	for _, gvk := range gvks {
+		if !slices.Contains(active, gvk) {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (m *MockTrackingInformers) GetInformer(ctx context.Context, obj client.Object, opts ...cache.InformerGetOption) (cache.Informer, error) {
@@ -688,6 +700,173 @@ func TestStartWatches(t *testing.T) {
 				t.Errorf("\n%s\ne.Stop(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
 		})
+	}
+}
+
+func TestStartWatchesRegistrations(t *testing.T) {
+	pod := schema.GroupVersionKind{Version: "v1", Kind: "Pod"}
+	secret := schema.GroupVersionKind{Version: "v1", Kind: "Secret"}
+	pods := WatchID{Type: WatchTypeDependency, GVK: pod}
+	secrets := WatchID{Type: WatchTypeDependency, GVK: secret}
+	otherPods := WatchID{Type: WatchTypeCompositeResource, GVK: pod}
+
+	cases := map[string]struct {
+		active   []schema.GroupVersionKind
+		existing []WatchID
+		request  []WatchID
+		want     []WatchID
+	}{
+		"EmptyRequest": {
+			active:   []schema.GroupVersionKind{pod},
+			existing: []WatchID{pods},
+		},
+		"AlreadyRunning": {
+			active:   []schema.GroupVersionKind{pod, secret},
+			existing: []WatchID{pods, secrets},
+			request:  []WatchID{pods, secrets},
+		},
+		"MissingWatchOnActiveInformer": {
+			active:   []schema.GroupVersionKind{pod},
+			existing: []WatchID{pods},
+			request:  []WatchID{pods, otherPods},
+			want:     []WatchID{otherPods},
+		},
+		"RemovedInformer": {
+			existing: []WatchID{pods},
+			request:  []WatchID{pods},
+			want:     []WatchID{pods},
+		},
+		"RemovedSharedInformer": {
+			existing: []WatchID{pods, otherPods},
+			request:  []WatchID{pods, otherPods},
+			want:     []WatchID{pods, otherPods},
+		},
+		"OnlyOneInformerRemoved": {
+			active:   []schema.GroupVersionKind{pod},
+			existing: []WatchID{pods, secrets},
+			request:  []WatchID{pods, secrets},
+			want:     []WatchID{secrets},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			infs := TrackInformers(&MockCache{
+				MockGetInformer: func(context.Context, client.Object, ...cache.InformerGetOption) (cache.Informer, error) {
+					return nil, nil
+				},
+			}, scheme)
+			for _, gvk := range tc.active {
+				infs.active[gvk] = true
+			}
+
+			// The sources map alone can't reveal duplicate registrations.
+			registrations := 0
+			c := &controller{
+				ctrl: &MockController{MockWatch: func(source.Source) error {
+					registrations++
+					return nil
+				}},
+				sources: make(map[WatchID]*StoppableSource),
+			}
+			previous := &StoppableSource{}
+			for _, id := range tc.existing {
+				c.sources[id] = previous
+			}
+			e := New(&MockManager{MockGetScheme: func() *runtime.Scheme { return scheme }}, infs, nil, nil)
+			e.controllers["xr"] = c
+
+			ws := make([]Watch, len(tc.request))
+			for i, id := range tc.request {
+				u := &unstructured.Unstructured{}
+				u.SetGroupVersionKind(id.GVK)
+				ws[i] = WatchFor(u, id.Type, nil)
+			}
+			if err := e.StartWatches(t.Context(), "xr", ws...); err != nil {
+				t.Fatal(err)
+			}
+			if registrations != len(tc.want) {
+				t.Errorf("Watch called %d times, want %d", registrations, len(tc.want))
+			}
+			for _, id := range tc.want {
+				if c.sources[id] == nil || c.sources[id] == previous {
+					t.Errorf("expected a new source for %v", id)
+				}
+			}
+		})
+	}
+}
+
+func TestStartWatchesRechecksInformer(t *testing.T) {
+	gvk := schema.GroupVersionKind{Version: "v1", Kind: "Pod"}
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(gvk)
+
+	// Simulate another worker restoring the informer between the two checks.
+	var active []schema.GroupVersionKind
+	infs := &MockTrackingInformers{
+		MockActiveInformers: func() []schema.GroupVersionKind {
+			snapshot := active
+			active = []schema.GroupVersionKind{gvk}
+			return snapshot
+		},
+		MockGetInformer: func(context.Context, client.Object, ...cache.InformerGetOption) (cache.Informer, error) {
+			return nil, errors.New("unexpected restart after informer was restored")
+		},
+	}
+	e := New(&MockManager{MockGetScheme: runtime.NewScheme}, infs, nil, nil)
+	e.controllers["xr"] = &controller{sources: map[WatchID]*StoppableSource{
+		{Type: WatchTypeDependency, GVK: gvk}: {},
+	}}
+	if err := e.StartWatches(t.Context(), "xr", WatchFor(u, WatchTypeDependency, nil)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// BenchmarkStartWatches measures a repeated call when every requested watch
+// is already running. Other controllers may have activated unrelated informers.
+func BenchmarkStartWatches(b *testing.B) {
+	for _, active := range []int{10, 100, 1000, 5000} {
+		for _, requested := range []int{1, 5, 20, active} {
+			if requested > active {
+				continue
+			}
+
+			b.Run(fmt.Sprintf("active=%d/requested=%d", active, requested), func(b *testing.B) {
+				ctx := b.Context()
+				scheme := runtime.NewScheme()
+				mgr := &MockManager{MockGetScheme: func() *runtime.Scheme { return scheme }}
+				ca := &MockCache{
+					MockGetInformer: func(context.Context, client.Object, ...cache.InformerGetOption) (cache.Informer, error) {
+						return nil, errors.New("unexpected informer lookup for an existing watch")
+					},
+				}
+				infs := TrackInformers(ca, scheme)
+				e := New(mgr, infs, nil, nil)
+				c := &controller{sources: make(map[WatchID]*StoppableSource, requested)}
+				e.controllers["xr"] = c
+
+				ws := make([]Watch, requested)
+				for i := range active {
+					gvk := schema.GroupVersionKind{Group: "example.org", Version: "v1", Kind: fmt.Sprintf("Resource%d", i)}
+					infs.active[gvk] = true
+					if i < requested {
+						u := &unstructured.Unstructured{}
+						u.SetGroupVersionKind(gvk)
+						ws[i] = WatchFor(u, WatchTypeDependency, nil)
+						c.sources[WatchID{Type: WatchTypeDependency, GVK: gvk}] = &StoppableSource{}
+					}
+				}
+
+				b.ReportAllocs()
+				for b.Loop() {
+					if err := e.StartWatches(ctx, "xr", ws...); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
 	}
 }
 
