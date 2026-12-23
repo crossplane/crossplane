@@ -115,6 +115,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, errors.Wrap(resource.IgnoreNotFound(err), "cannot get Operation")
 	}
 
+	if r := syntheticWatchedResource(op); r != nil {
+		ctx = xfn.ContextWithSyntheticResource(ctx, r)
+	}
+
 	status := r.conditions.For(op)
 
 	log = log.WithValues(

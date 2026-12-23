@@ -201,6 +201,19 @@ func NewExistingRequiredResourcesFetcher(c client.Reader) *ExistingRequiredResou
 	return &ExistingRequiredResourcesFetcher{client: c}
 }
 
+type syntheticResourceContextKey struct{}
+
+// ContextWithSyntheticResource returns a context that supplies r for matching
+// name-based resource selectors instead of reading r from the API server.
+func ContextWithSyntheticResource(ctx context.Context, r *kunstructured.Unstructured) context.Context {
+	return context.WithValue(ctx, syntheticResourceContextKey{}, r)
+}
+
+func syntheticResourceFromContext(ctx context.Context) *kunstructured.Unstructured {
+	r, _ := ctx.Value(syntheticResourceContextKey{}).(*kunstructured.Unstructured)
+	return r
+}
+
 // Fetch fetches resources requested by functions using the provided client.Reader.
 func (e *ExistingRequiredResourcesFetcher) Fetch(ctx context.Context, rs *fnv1.ResourceSelector) (*fnv1.Resources, error) {
 	if rs == nil {
@@ -214,15 +227,24 @@ func (e *ExistingRequiredResourcesFetcher) Fetch(ctx context.Context, rs *fnv1.R
 		r.SetKind(rs.GetKind())
 		nn := types.NamespacedName{Namespace: rs.GetNamespace(), Name: rs.GetMatchName()}
 
-		err := e.client.Get(ctx, nn, r)
-		if kerrors.IsNotFound(err) {
-			// The resource doesn't exist. We'll return nil, which the Functions
-			// know means that the resource was not found.
-			return nil, nil
-		}
+		synthetic := syntheticResourceFromContext(ctx)
+		if synthetic != nil &&
+			synthetic.GetAPIVersion() == r.GetAPIVersion() &&
+			synthetic.GetKind() == r.GetKind() &&
+			synthetic.GetNamespace() == nn.Namespace &&
+			synthetic.GetName() == nn.Name {
+			r = synthetic
+		} else {
+			err := e.client.Get(ctx, nn, r)
+			if kerrors.IsNotFound(err) {
+				// The resource doesn't exist. We'll return nil, which the Functions
+				// know means that the resource was not found.
+				return nil, nil
+			}
 
-		if err != nil {
-			return nil, errors.Wrap(err, "cannot get required resource by name")
+			if err != nil {
+				return nil, errors.Wrap(err, "cannot get required resource by name")
+			}
 		}
 
 		o, err := AsStruct(r)
