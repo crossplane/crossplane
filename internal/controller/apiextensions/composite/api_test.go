@@ -171,6 +171,20 @@ func TestFetchRevision(t *testing.T) {
 		Name: comp.GetName() + "-jfdm2",
 	}
 
+	// A revision of our composition, pinned by a manual update policy.
+	revPinned := &v1.CompositionRevision{
+		Name:   comp.GetName() + "-p1nn3d",
+		Labels: map[string]string{v1.LabelCompositionName: comp.GetName()},
+		Spec:   v1.CompositionRevisionSpec{Revision: 1},
+	}
+
+	// A revision of a composition that isn't the one our XR references.
+	revForeign := &v1.CompositionRevision{
+		Name:   "other-composition-f0r31gn",
+		Labels: map[string]string{v1.LabelCompositionName: "other-composition"},
+		Spec:   v1.CompositionRevisionSpec{Revision: 1},
+	}
+
 	// The latest revision.
 	rev2 := &v1.CompositionRevision{
 		Name: comp.GetName() + "-dl2nd",
@@ -235,18 +249,38 @@ func TestFetchRevision(t *testing.T) {
 			reason: "When we're using the manual update policy and a revision reference is set we should return that revision as a composition.",
 			client: &test.MockClient{
 				MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
-					*obj.(*v1.CompositionRevision) = *rev3
+					*obj.(*v1.CompositionRevision) = *revPinned
 					return nil
 				}),
 			},
 			args: args{
 				cr: &fake.Composite{
-					CompositionRevisionReferencer: fake.CompositionRevisionReferencer{Ref: &corev1.LocalObjectReference{}},
+					CompositionReferencer:         fake.CompositionReferencer{Ref: &corev1.ObjectReference{Name: comp.GetName()}},
+					CompositionRevisionReferencer: fake.CompositionRevisionReferencer{Ref: &corev1.LocalObjectReference{Name: revPinned.GetName()}},
 					Policy:                        &manual,
 				},
 			},
 			want: want{
-				rev: rev3,
+				rev: revPinned,
+			},
+		},
+		"UpdateManualRevisionOfAnotherComposition": {
+			reason: "When we're using the manual update policy we should refuse a revision of a composition other than the one we reference.",
+			client: &test.MockClient{
+				MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+					*obj.(*v1.CompositionRevision) = *revForeign
+					return nil
+				}),
+			},
+			args: args{
+				cr: &fake.Composite{
+					CompositionReferencer:         fake.CompositionReferencer{Ref: &corev1.ObjectReference{Name: comp.GetName()}},
+					CompositionRevisionReferencer: fake.CompositionRevisionReferencer{Ref: &corev1.LocalObjectReference{Name: revForeign.GetName()}},
+					Policy:                        &manual,
+				},
+			},
+			want: want{
+				err: errors.Errorf(errFmtRevisionNotOfComposition, revForeign.GetName(), comp.GetName()),
 			},
 		},
 		"GetCompositionError": {
