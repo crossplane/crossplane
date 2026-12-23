@@ -613,11 +613,9 @@ func TestReconcileClockSkewCollision(t *testing.T) {
 	existingOpName := fmt.Sprintf("test-cron-%d", scheduled.Unix())
 
 	co := &v1alpha1.CronOperation{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              "test-cron",
-			UID:               types.UID("test-cron-uid"),
-			CreationTimestamp: metav1.Time{Time: coCreation},
-		},
+		Name:              "test-cron",
+		UID:               types.UID("test-cron-uid"),
+		CreationTimestamp: metav1.Time{Time: coCreation},
 		Spec: v1alpha1.CronOperationSpec{
 			Schedule: "*/5 * * * *",
 			OperationTemplate: v1alpha1.OperationTemplate{
@@ -697,7 +695,7 @@ func TestReconcileClockSkewCollision(t *testing.T) {
 	r := NewReconciler(c)
 
 	got, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "test-cron"},
+		Name: "test-cron",
 	})
 	if err != nil {
 		t.Errorf("r.Reconcile(...): unexpected error - this is the infinite AlreadyExists loop from issue #7524: %v", err)
@@ -739,10 +737,8 @@ func TestReconcileCreateAlreadyExistsIsTreatedAsSuccess(t *testing.T) {
 	due := now.Add(-time.Minute)
 
 	co := &v1alpha1.CronOperation{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              "test-cron",
-			CreationTimestamp: metav1.Time{Time: past},
-		},
+		Name:              "test-cron",
+		CreationTimestamp: metav1.Time{Time: past},
 		Spec: v1alpha1.CronOperationSpec{
 			Schedule: "0 * * * *",
 		},
@@ -786,7 +782,7 @@ func TestReconcileCreateAlreadyExistsIsTreatedAsSuccess(t *testing.T) {
 	})))
 
 	got, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "test-cron"},
+		Name: "test-cron",
 	})
 	if err != nil {
 		t.Errorf("r.Reconcile(...): unexpected error treating Create's AlreadyExists as success: %v", err)
@@ -810,11 +806,9 @@ func TestReconcileCreateAlreadyExistsButNotOurs(t *testing.T) {
 	due := now.Add(-time.Minute)
 
 	co := &v1alpha1.CronOperation{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              "test-cron",
-			UID:               types.UID("our-uid"),
-			CreationTimestamp: metav1.Time{Time: past},
-		},
+		Name:              "test-cron",
+		UID:               types.UID("our-uid"),
+		CreationTimestamp: metav1.Time{Time: past},
 		Spec: v1alpha1.CronOperationSpec{
 			Schedule: "0 * * * *",
 		},
@@ -847,7 +841,7 @@ func TestReconcileCreateAlreadyExistsButNotOurs(t *testing.T) {
 	})))
 
 	_, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "test-cron"},
+		Name: "test-cron",
 	})
 
 	// Assert the specific collision error via errors.Is, not just that some

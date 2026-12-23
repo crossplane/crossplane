@@ -159,10 +159,8 @@ func TestLatestScheduledTime(t *testing.T) {
 				cronUID:  cronUID,
 				ops: []v1alpha1.Operation{
 					controlledBy(v1alpha1.Operation{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:              fmt.Sprintf("test-cron-%d", scheduled.Unix()),
-							CreationTimestamp: metav1.Time{Time: skewedCreation},
-						},
+						Name:              fmt.Sprintf("test-cron-%d", scheduled.Unix()),
+						CreationTimestamp: metav1.Time{Time: skewedCreation},
 					}, cronUID),
 				},
 			},
@@ -176,9 +174,9 @@ func TestLatestScheduledTime(t *testing.T) {
 				cronName: "test-cron",
 				cronUID:  cronUID,
 				ops: []v1alpha1.Operation{
-					controlledBy(v1alpha1.Operation{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("test-cron-%d", earlier.Unix())}}, cronUID),
-					controlledBy(v1alpha1.Operation{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("test-cron-%d", later.Unix())}}, cronUID),
-					controlledBy(v1alpha1.Operation{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("test-cron-%d", scheduled.Unix())}}, cronUID),
+					controlledBy(v1alpha1.Operation{Name: fmt.Sprintf("test-cron-%d", earlier.Unix())}, cronUID),
+					controlledBy(v1alpha1.Operation{Name: fmt.Sprintf("test-cron-%d", later.Unix())}, cronUID),
+					controlledBy(v1alpha1.Operation{Name: fmt.Sprintf("test-cron-%d", scheduled.Unix())}, cronUID),
 				},
 			},
 			want: want{
@@ -191,10 +189,10 @@ func TestLatestScheduledTime(t *testing.T) {
 				cronName: "test-cron",
 				cronUID:  cronUID,
 				ops: []v1alpha1.Operation{
-					controlledBy(v1alpha1.Operation{ObjectMeta: metav1.ObjectMeta{Name: "some-other-name"}}, cronUID),
-					controlledBy(v1alpha1.Operation{ObjectMeta: metav1.ObjectMeta{Name: "other-cron-" + fmt.Sprint(later.Unix())}}, cronUID),
-					controlledBy(v1alpha1.Operation{ObjectMeta: metav1.ObjectMeta{Name: "test-cron-not-a-number"}}, cronUID),
-					controlledBy(v1alpha1.Operation{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("test-cron-%d", scheduled.Unix())}}, cronUID),
+					controlledBy(v1alpha1.Operation{Name: "some-other-name"}, cronUID),
+					controlledBy(v1alpha1.Operation{Name: "other-cron-" + fmt.Sprint(later.Unix())}, cronUID),
+					controlledBy(v1alpha1.Operation{Name: "test-cron-not-a-number"}, cronUID),
+					controlledBy(v1alpha1.Operation{Name: fmt.Sprintf("test-cron-%d", scheduled.Unix())}, cronUID),
 				},
 			},
 			want: want{
@@ -207,7 +205,7 @@ func TestLatestScheduledTime(t *testing.T) {
 				cronName: "test-cron",
 				cronUID:  cronUID,
 				ops: []v1alpha1.Operation{
-					{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("test-cron-%d", scheduled.Unix())}},
+					{Name: fmt.Sprintf("test-cron-%d", scheduled.Unix())},
 				},
 			},
 			want: want{
@@ -220,8 +218,8 @@ func TestLatestScheduledTime(t *testing.T) {
 				cronName: "test-cron",
 				cronUID:  cronUID,
 				ops: []v1alpha1.Operation{
-					controlledBy(v1alpha1.Operation{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("test-cron-%d", later.Unix())}}, otherUID),
-					controlledBy(v1alpha1.Operation{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("test-cron-%d", scheduled.Unix())}}, cronUID),
+					controlledBy(v1alpha1.Operation{Name: fmt.Sprintf("test-cron-%d", later.Unix())}, otherUID),
+					controlledBy(v1alpha1.Operation{Name: fmt.Sprintf("test-cron-%d", scheduled.Unix())}, cronUID),
 				},
 			},
 			want: want{
