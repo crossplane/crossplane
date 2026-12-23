@@ -47,15 +47,16 @@ type ClusterUsage struct {
 
 // ClusterUsageSpec defines the desired state of a ClusterUsage.
 // +kubebuilder:validation:XValidation:rule="has(self.by) || has(self.reason)",message="either \"spec.by\" or \"spec.reason\" must be specified."
+// +kubebuilder:validation:XValidation:rule="has(self.by) || (!has(self.of.resourceRef) || !has(self.of.resourceRef.__namespace__)) && (!has(self.of.resourceSelector) || !has(self.of.resourceSelector.__namespace__))",message="cross-namespace \"spec.of\" is not allowed without \"spec.by\" resource."
 type ClusterUsageSpec struct {
 	// Of is the resource that is "being used".
 	// +kubebuilder:validation:XValidation:rule="has(self.resourceRef) || has(self.resourceSelector)",message="either a resource reference or a resource selector should be set."
-	Of Resource `json:"of"`
+	Of NamespacedResource `json:"of"`
 
 	// By is the resource that is "using the other resource".
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="has(self.resourceRef) || has(self.resourceSelector)",message="either a resource reference or a resource selector should be set."
-	By *Resource `json:"by,omitempty"`
+	By *NamespacedResource `json:"by,omitempty"`
 
 	// Reason is the reason for blocking deletion of the resource.
 	// +optional

@@ -76,6 +76,9 @@ spec:
                       name:
                         description: Name of the referent.
                         type: string
+                      namespace:
+                        description: Namespace of the referent.
+                        type: string
                     required:
                     - name
                     type: object
@@ -95,6 +98,11 @@ spec:
                         description: MatchLabels ensures an object with matching labels
                           is selected.
                         type: object
+                      namespace:
+                        description: |-
+                          Namespace ensures an object in the supplied namespace is selected.
+                          Omit namespace to only match resources in the Usage's namespace.
+                        type: string
                     type: object
                 type: object
                 x-kubernetes-validations:
@@ -118,6 +126,9 @@ spec:
                       name:
                         description: Name of the referent.
                         type: string
+                      namespace:
+                        description: Namespace of the referent.
+                        type: string
                     required:
                     - name
                     type: object
@@ -137,6 +148,11 @@ spec:
                         description: MatchLabels ensures an object with matching labels
                           is selected.
                         type: object
+                      namespace:
+                        description: |-
+                          Namespace ensures an object in the supplied namespace is selected.
+                          Omit namespace to only match resources in the Usage's namespace.
+                        type: string
                     type: object
                 type: object
                 x-kubernetes-validations:
@@ -157,6 +173,10 @@ spec:
             x-kubernetes-validations:
             - message: either "spec.by" or "spec.reason" must be specified.
               rule: has(self.by) || has(self.reason)
+            - message: cross-namespace "spec.of" is not allowed without "spec.by"
+                resource.
+              rule: has(self.by) || (!has(self.of.resourceRef) || !has(self.of.resourceRef.__namespace__))
+                && (!has(self.of.resourceSelector) || !has(self.of.resourceSelector.__namespace__))
           status:
             description: UsageStatus defines the observed state of Usage.
             properties:

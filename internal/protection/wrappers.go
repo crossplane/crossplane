@@ -103,13 +103,13 @@ func (u *InternalClusterUsage) Unwrap() conditions.ObjectWithConditions {
 
 // GetUserOf gets the resource this ClusterUsage indicates a use of.
 func (u *InternalClusterUsage) GetUserOf() Resource {
-	conv := GeneratedResourceConverter{}
+	conv := GeneratedNamespacedResourceConverter{}
 	return conv.ToInternal(u.Spec.Of)
 }
 
 // SetUserOf sets the resource this ClusterUsage indicates a use of.
 func (u *InternalClusterUsage) SetUserOf(r Resource) {
-	conv := GeneratedResourceConverter{}
+	conv := GeneratedNamespacedResourceConverter{}
 	u.Spec.Of = conv.FromInternal(r)
 }
 
@@ -119,7 +119,7 @@ func (u *InternalClusterUsage) GetUsedBy() *Resource {
 		return nil
 	}
 
-	conv := GeneratedResourceConverter{}
+	conv := GeneratedNamespacedResourceConverter{}
 	out := conv.ToInternal(*u.Spec.By)
 
 	return &out
@@ -132,7 +132,7 @@ func (u *InternalClusterUsage) SetUsedBy(r *Resource) {
 		return
 	}
 
-	conv := GeneratedResourceConverter{}
+	conv := GeneratedNamespacedResourceConverter{}
 	out := conv.FromInternal(*r)
 	u.Spec.By = &out
 }

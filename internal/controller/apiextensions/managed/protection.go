@@ -174,10 +174,10 @@ func buildClusterUsage(mrdName, providerName, mrTypeDescription string) *protect
 			"apiextensions.crossplane.io/mrd":   mrdName,
 		},
 		Spec: protectionv1beta1.ClusterUsageSpec{
-			Of: protectionv1beta1.Resource{
+			Of: protectionv1beta1.NamespacedResource{
 				APIVersion: pkgv1.SchemeGroupVersion.String(),
 				Kind:       pkgv1.ProviderKind,
-				ResourceRef: &protectionv1beta1.ResourceRef{
+				ResourceRef: &protectionv1beta1.NamespacedResourceRef{
 					Name: providerName,
 				},
 			},
