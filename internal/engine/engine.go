@@ -556,6 +556,7 @@ func (e *ControllerEngine) StartWatches(ctx context.Context, name string, ws ...
 		if err != nil {
 			return errors.Wrapf(err, "cannot get informer for %q", wid.GVK)
 		}
+		activeInformer[wid.GVK] = true
 
 		src := NewStoppableSource(inf, w.handler, w.predicates...)
 		if err := c.ctrl.Watch(src); err != nil {
