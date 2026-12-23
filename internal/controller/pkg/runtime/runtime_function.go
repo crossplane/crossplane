@@ -279,9 +279,10 @@ func (h *FunctionHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1
 		DeploymentWithOptionalName(pr.GetName()),
 		DeploymentWithOptionalReplicas(1),
 		DeploymentWithOptionalPodSecurityContext(&corev1.PodSecurityContext{
-			RunAsNonRoot: &RunAsNonRoot,
-			RunAsUser:    &RunAsUser,
-			RunAsGroup:   &RunAsGroup,
+			RunAsNonRoot:   &RunAsNonRoot,
+			RunAsUser:      &RunAsUser,
+			RunAsGroup:     &RunAsGroup,
+			SeccompProfile: &DefaultSeccompProfile,
 		}),
 		DeploymentRuntimeWithOptionalImagePullPolicy(corev1.PullIfNotPresent),
 		DeploymentRuntimeWithOptionalSecurityContext(&corev1.SecurityContext{
@@ -290,6 +291,8 @@ func (h *FunctionHooks) deployment(pr v1.PackageRevisionWithRuntime, rc *v1beta1
 			AllowPrivilegeEscalation: &AllowPrivilegeEscalation,
 			Privileged:               &Privileged,
 			RunAsNonRoot:             &RunAsNonRoot,
+			Capabilities:             &DroppedCapabilities,
+			SeccompProfile:           &DefaultSeccompProfile,
 		}),
 		DeploymentWithOptionalServiceAccount(serviceAccount),
 

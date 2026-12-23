@@ -88,6 +88,15 @@ var (
 	Privileged = false
 	// RunAsNonRoot indicates whether containers must run as non-root user.
 	RunAsNonRoot = true
+	// DroppedCapabilities are the Linux capabilities dropped from runtime
+	// containers. A package runtime is an ordinary network service, so it
+	// doesn't need any of the capabilities a container runtime grants by
+	// default.
+	DroppedCapabilities = corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}
+	// DefaultSeccompProfile is the seccomp profile applied to runtime pods and
+	// containers. RuntimeDefault applies the container runtime's own syscall
+	// filter instead of leaving the container unconfined.
+	DefaultSeccompProfile = corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
 	// AppProtocolTLS is the application protocol for TLS.
 	AppProtocolTLS = "tls"
 )
