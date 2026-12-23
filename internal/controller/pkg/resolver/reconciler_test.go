@@ -1066,6 +1066,52 @@ func TestReconcilerFindDependencyVersionToUpgrade(t *testing.T) {
 				err: errors.Errorf(errFmtDiffConstraintTypes, fmt.Sprintf("[%s v0.0.1]", digest1)),
 			},
 		},
+		"ErrorDigestInstalledVersion": {
+			reason: "We should return an error, not panic, if the installed version is a digest and the parent constraints are semver ranges.",
+			args: args{
+				mgr:    &fake.Manager{Client: test.NewMockClient()},
+				insVer: digest1,
+				dep: &dag.DependencyNode{
+					Dependency: v1beta1.Dependency{
+						Package: "xpkg.crossplane.io/cool-repo/cool-image",
+						ParentConstraints: []string{
+							">=v1.0.0",
+						},
+					},
+				},
+				rec: []ReconcilerOption{
+					WithClient(&fakexpkg.MockClient{
+						MockListVersions: fakexpkg.NewMockListVersionsFn([]string{"v1.0.0", "v2.0.0"}, nil),
+					}),
+				},
+			},
+			want: want{
+				err: errors.Errorf(errFmtInstalledNotSemver, digest1, "xpkg.crossplane.io/cool-repo/cool-image", []string{">=v1.0.0"}),
+			},
+		},
+		"ErrorNonSemverInstalledVersion": {
+			reason: "We should return an error, not panic, if the installed version is a non-semver tag.",
+			args: args{
+				mgr:    &fake.Manager{Client: test.NewMockClient()},
+				insVer: "latest",
+				dep: &dag.DependencyNode{
+					Dependency: v1beta1.Dependency{
+						Package: "xpkg.crossplane.io/cool-repo/cool-image",
+						ParentConstraints: []string{
+							">=v1.0.0",
+						},
+					},
+				},
+				rec: []ReconcilerOption{
+					WithClient(&fakexpkg.MockClient{
+						MockListVersions: fakexpkg.NewMockListVersionsFn([]string{"v1.0.0", "v2.0.0"}, nil),
+					}),
+				},
+			},
+			want: want{
+				err: errors.Errorf(errFmtInstalledNotSemver, "latest", "xpkg.crossplane.io/cool-repo/cool-image", []string{">=v1.0.0"}),
+			},
+		},
 		"SuccessReturnVersion": {
 			reason: "We should be able to find the version to update.",
 			args: args{
