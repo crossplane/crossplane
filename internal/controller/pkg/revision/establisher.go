@@ -55,6 +55,8 @@ const (
 	errFmtGetOwnedObject            = "cannot get owned object: %s/%s"
 	errFmtUpdateOwnedObject         = "cannot update owned object: %s/%s"
 	errFmtGetControllingRevision    = "cannot get %s %q that currently controls this object"
+	errFmtGetMRDForCRD              = "cannot get ManagedResourceDefinition %q for CustomResourceDefinition"
+	errFmtDeleteStaleMRD            = "cannot delete stale ManagedResourceDefinition %q"
 )
 
 const (
@@ -471,6 +473,12 @@ func (e *APIEstablisher) establish(ctx context.Context, allObjs []currentDesired
 	out := make(chan xpv2.TypedReference, len(allObjs))
 	for _, cd := range allObjs {
 		g.Go(func() error {
+			if control {
+				if err := e.deleteStaleMRD(ctx, cd.Desired, parent); err != nil {
+					return err
+				}
+			}
+
 			if cd.Exists {
 				if err := e.update(ctx, cd.Current, cd.Desired, parent, control); err != nil {
 					return err
@@ -630,6 +638,67 @@ func (e *APIEstablisher) demoteOldController(ctx context.Context, obj, parent re
 	obj.SetOwnerReferences(refs)
 
 	return nil
+}
+
+// deleteStaleMRD deletes a ManagedResourceDefinition that a replaced revision
+// of the package established for a CRD that the package now ships as a plain
+// CRD. Older versions of Crossplane converted kinds like ClusterProviderConfigUsage
+// into MRDs, and the converter stopped doing so without removing the MRDs it
+// had already created. Left in place, the stale MRD keeps deriving its own
+// version of the CRD, and the MRD controller and this establisher overwrite each
+// other's changes on every reconcile.
+//
+// The MRD is deleted with orphan propagation, so the CRD and its custom
+// resources are kept. Only an MRD that our package owns, and that a replaced
+// revision of the package controls, is ever deleted.
+func (e *APIEstablisher) deleteStaleMRD(ctx context.Context, desired, parent resource.Object) error {
+	if _, ok := desired.(*extv1.CustomResourceDefinition); !ok {
+		return nil
+	}
+
+	mrd := &metav1.PartialObjectMetadata{}
+	mrd.SetGroupVersionKind(v1alpha1.ManagedResourceDefinitionGroupVersionKind)
+
+	if err := e.client.Get(ctx, types.NamespacedName{Name: desired.GetName()}, mrd); err != nil {
+		return errors.Wrapf(resource.IgnoreNotFound(err), errFmtGetMRDForCRD, desired.GetName())
+	}
+
+	c := metav1.GetControllerOf(mrd)
+	if c == nil {
+		return nil
+	}
+
+	// Only ever delete an MRD controlled by the same kind of revision we are.
+	if schema.FromAPIVersionAndKind(c.APIVersion, c.Kind).GroupKind() != parent.GetObjectKind().GroupVersionKind().GroupKind() {
+		return nil
+	}
+
+	// Once the controlling revision is gone, its owner reference no longer says
+	// which package the MRD belongs to, so check that the MRD is owned by our
+	// package too. Every object a revision establishes carries its package as
+	// an owner.
+	pkgRef, ok := GetPackageOwnerReference(parent)
+	if !ok || !hasOwner(mrd, pkgRef) {
+		return nil
+	}
+
+	ok, err := e.controlledByReplacedRevision(ctx, *c, parent)
+	if err != nil {
+		return err
+	}
+
+	if !ok {
+		return nil
+	}
+
+	// Only delete the MRD we just checked. If another revision adopts it in
+	// the meantime the delete fails and we try again on the next reconcile.
+	uid, rv := mrd.GetUID(), mrd.GetResourceVersion()
+
+	return errors.Wrapf(resource.IgnoreNotFound(e.client.Delete(ctx, mrd,
+		client.PropagationPolicy(metav1.DeletePropagationOrphan),
+		client.Preconditions{UID: &uid, ResourceVersion: &rv},
+	)), errFmtDeleteStaleMRD, mrd.GetName())
 }
 
 // controlledByReplacedRevision returns true if the supplied controller owner
