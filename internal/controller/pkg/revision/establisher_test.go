@@ -1790,12 +1790,22 @@ func TestAPIEstablisherDeleteStaleMRD(t *testing.T) {
 
 	prAPIVersion := v1.ProviderRevisionGroupVersionKind.GroupVersion().String()
 
+	// The package that owns every revision, and every object they establish.
+	pkgOwner := metav1.OwnerReference{
+		APIVersion: v1.ProviderGroupVersionKind.GroupVersion().String(),
+		Kind:       v1.ProviderGroupVersionKind.Kind,
+		Name:       "cool-package",
+		UID:        "uid-pkg",
+		Controller: new(false),
+	}
+
 	// The active revision that establishes the package's objects.
 	newParent := func() *v1.ProviderRevision {
 		pr := &v1.ProviderRevision{
-			Name:   "cool-package-b",
-			UID:    "uid-b",
-			Labels: map[string]string{v1.LabelParentPackage: "cool-package"},
+			Name:            "cool-package-b",
+			UID:             "uid-b",
+			Labels:          map[string]string{v1.LabelParentPackage: "cool-package"},
+			OwnerReferences: []metav1.OwnerReference{pkgOwner},
 		}
 		pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
 
@@ -1912,21 +1922,40 @@ func TestAPIEstablisherDeleteStaleMRD(t *testing.T) {
 		"MRDControlledByActiveRevision": {
 			reason: "An MRD controlled by an active revision should be left alone.",
 			args: args{
-				get:     getFn([]metav1.OwnerReference{outgoing}, revision("uid-a", "cool-package", v1.PackageRevisionActive)),
+				get:     getFn([]metav1.OwnerReference{outgoing, pkgOwner}, revision("uid-a", "cool-package", v1.PackageRevisionActive)),
 				desired: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"}},
 			},
 		},
 		"MRDControlledByRevisionOfAnotherPackage": {
 			reason: "An MRD controlled by a revision of another package isn't ours to delete.",
 			args: args{
-				get:     getFn([]metav1.OwnerReference{outgoing}, revision("uid-a", "uncool-package", v1.PackageRevisionInactive)),
+				get:     getFn([]metav1.OwnerReference{outgoing, pkgOwner}, revision("uid-a", "uncool-package", v1.PackageRevisionInactive)),
+				desired: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"}},
+			},
+		},
+		"MRDOwnedByAnotherPackage": {
+			reason: "Once its controlling revision is gone, an MRD that our package doesn't own isn't ours to delete.",
+			args: args{
+				get: getFn([]metav1.OwnerReference{outgoing, {
+					APIVersion: v1.ProviderGroupVersionKind.GroupVersion().String(),
+					Kind:       v1.ProviderGroupVersionKind.Kind,
+					Name:       "uncool-package",
+					UID:        "uid-other-pkg",
+				}}, notFound),
+				desired: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"}},
+			},
+		},
+		"MRDHasNoPackageOwner": {
+			reason: "An MRD with no package owner can't be tied to our package, so it isn't ours to delete.",
+			args: args{
+				get:     getFn([]metav1.OwnerReference{outgoing}, notFound),
 				desired: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"}},
 			},
 		},
 		"GetRevisionError": {
 			reason: "We should return an error if we can't read the MRD's controller.",
 			args: args{
-				get:     getFn([]metav1.OwnerReference{outgoing}, func(context.Context, client.ObjectKey, client.Object) error { return errBoom }),
+				get:     getFn([]metav1.OwnerReference{outgoing, pkgOwner}, func(context.Context, client.ObjectKey, client.Object) error { return errBoom }),
 				desired: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"}},
 			},
 			want: wantT{err: errors.Wrapf(errBoom, errFmtGetControllingRevision, "ProviderRevision", "cool-package-a")},
@@ -1934,7 +1963,7 @@ func TestAPIEstablisherDeleteStaleMRD(t *testing.T) {
 		"MRDControlledByInactiveRevision": {
 			reason: "An MRD controlled by an inactive revision of our package is stale, and should be deleted.",
 			args: args{
-				get:     getFn([]metav1.OwnerReference{outgoing}, revision("uid-a", "cool-package", v1.PackageRevisionInactive)),
+				get:     getFn([]metav1.OwnerReference{outgoing, pkgOwner}, revision("uid-a", "cool-package", v1.PackageRevisionInactive)),
 				desired: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"}},
 			},
 			want: wantT{deleted: []string{"widgets.example.org"}},
@@ -1942,7 +1971,7 @@ func TestAPIEstablisherDeleteStaleMRD(t *testing.T) {
 		"MRDControlledByMissingRevision": {
 			reason: "An MRD controlled by a revision that no longer exists is stale, and should be deleted.",
 			args: args{
-				get:     getFn([]metav1.OwnerReference{outgoing}, notFound),
+				get:     getFn([]metav1.OwnerReference{outgoing, pkgOwner}, notFound),
 				desired: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"}},
 			},
 			want: wantT{deleted: []string{"widgets.example.org"}},
@@ -1950,7 +1979,7 @@ func TestAPIEstablisherDeleteStaleMRD(t *testing.T) {
 		"MRDAlreadyDeleted": {
 			reason: "An MRD that disappears before we delete it is what we wanted anyway.",
 			args: args{
-				get: getFn([]metav1.OwnerReference{outgoing}, notFound),
+				get: getFn([]metav1.OwnerReference{outgoing, pkgOwner}, notFound),
 				del: func(context.Context, client.Object, ...client.DeleteOption) error {
 					return kerrors.NewNotFound(schema.GroupResource{}, "widgets.example.org")
 				},
@@ -1960,7 +1989,7 @@ func TestAPIEstablisherDeleteStaleMRD(t *testing.T) {
 		"DeleteError": {
 			reason: "We should return an error if we can't delete the stale MRD.",
 			args: args{
-				get: getFn([]metav1.OwnerReference{outgoing}, notFound),
+				get: getFn([]metav1.OwnerReference{outgoing, pkgOwner}, notFound),
 				del: func(context.Context, client.Object, ...client.DeleteOption) error { return errBoom },
 
 				desired: &extv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: "widgets.example.org"}},
@@ -1982,6 +2011,10 @@ func TestAPIEstablisherDeleteStaleMRD(t *testing.T) {
 
 					if o.PropagationPolicy == nil || *o.PropagationPolicy != metav1.DeletePropagationOrphan {
 						t.Errorf("\n%s\ne.deleteStaleMRD(...): want orphan propagation, got %v", tc.reason, o.PropagationPolicy)
+					}
+
+					if o.Preconditions == nil || o.Preconditions.UID == nil || o.Preconditions.ResourceVersion == nil {
+						t.Errorf("\n%s\ne.deleteStaleMRD(...): want UID and resourceVersion preconditions, got %v", tc.reason, o.Preconditions)
 					}
 
 					deleted = append(deleted, obj.GetName())

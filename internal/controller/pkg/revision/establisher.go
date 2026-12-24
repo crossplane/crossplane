@@ -649,8 +649,8 @@ func (e *APIEstablisher) demoteOldController(ctx context.Context, obj, parent re
 // other's changes on every reconcile.
 //
 // The MRD is deleted with orphan propagation, so the CRD and its custom
-// resources are kept. Only an MRD controlled by a replaced revision of our own
-// package is ever deleted.
+// resources are kept. Only an MRD that our package owns, and that a replaced
+// revision of the package controls, is ever deleted.
 func (e *APIEstablisher) deleteStaleMRD(ctx context.Context, desired, parent resource.Object) error {
 	if _, ok := desired.(*extv1.CustomResourceDefinition); !ok {
 		return nil
@@ -673,6 +673,15 @@ func (e *APIEstablisher) deleteStaleMRD(ctx context.Context, desired, parent res
 		return nil
 	}
 
+	// Once the controlling revision is gone, its owner reference no longer says
+	// which package the MRD belongs to, so check that the MRD is owned by our
+	// package too. Every object a revision establishes carries its package as
+	// an owner.
+	pkgRef, ok := GetPackageOwnerReference(parent)
+	if !ok || !hasOwner(mrd, pkgRef) {
+		return nil
+	}
+
 	ok, err := e.controlledByReplacedRevision(ctx, *c, parent)
 	if err != nil {
 		return err
@@ -682,7 +691,14 @@ func (e *APIEstablisher) deleteStaleMRD(ctx context.Context, desired, parent res
 		return nil
 	}
 
-	return errors.Wrapf(resource.IgnoreNotFound(e.client.Delete(ctx, mrd, client.PropagationPolicy(metav1.DeletePropagationOrphan))), errFmtDeleteStaleMRD, mrd.GetName())
+	// Only delete the MRD we just checked. If another revision adopts it in
+	// the meantime the delete fails and we try again on the next reconcile.
+	uid, rv := mrd.GetUID(), mrd.GetResourceVersion()
+
+	return errors.Wrapf(resource.IgnoreNotFound(e.client.Delete(ctx, mrd,
+		client.PropagationPolicy(metav1.DeletePropagationOrphan),
+		client.Preconditions{UID: &uid, ResourceVersion: &rv},
+	)), errFmtDeleteStaleMRD, mrd.GetName())
 }
 
 // controlledByReplacedRevision returns true if the supplied controller owner
