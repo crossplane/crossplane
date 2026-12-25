@@ -262,13 +262,8 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 	defer eb.Shutdown()
 
 	eventFilterFns := []event.FilterFn{}
-	// If the option to restrict event emission to namespaced resources if active,
-	// we create a filter function accordingly
 	if c.RestrictNamespacedEvents {
-		eventFilterFns = append(eventFilterFns, func(obj runtime.Object, _ event.Event) bool {
-			m, err := kmeta.Accessor(obj)
-			return (err == nil && m.GetNamespace() != "" && m.GetNamespace() != "default")
-		})
+		eventFilterFns = append(eventFilterFns, restrictNamespacedEventFilter)
 	}
 
 	o := controller.Options{
@@ -722,4 +717,17 @@ func (c *startCommand) SetupProbes(mgr ctrl.Manager) error {
 	}
 
 	return nil
+}
+
+// restrictNamespacedEventFilter drops events for cluster-scoped resources,
+// resources in the default namespace, and objects without Kubernetes metadata.
+// event.APIRecorder suppresses an event when a FilterFn returns true.
+func restrictNamespacedEventFilter(obj runtime.Object, _ event.Event) bool {
+	m, err := kmeta.Accessor(obj)
+	if err != nil {
+		return true
+	}
+
+	ns := m.GetNamespace()
+	return ns == "" || ns == corev1.NamespaceDefault
 }
