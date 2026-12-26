@@ -22,6 +22,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -179,6 +180,23 @@ func (c *startCommand) Run(s *runtime.Scheme, log logging.Logger) error { //noli
 
 	if c.Registry != "" {
 		return errors.New("the --registry flag is no longer supported since support for a default registry value has been removed. Please ensure that all packages have fully qualified names that explicitly state their registry. This also applies to all of a packages dependencies")
+	}
+
+	// A non-positive or NaN burst or refill rate leaves the XR circuit
+	// breaker's token bucket unable to ever hold a token, so the first
+	// event opens the circuit and it keeps reopening after every
+	// cooldown. A non-positive cooldown closes the circuit immediately,
+	// silently disabling it.
+	if !(c.CircuitBreakerBurst > 0) || math.IsInf(c.CircuitBreakerBurst, 0) {
+		return errors.New("the --circuit-breaker-burst flag must be a positive number")
+	}
+
+	if !(c.CircuitBreakerRefillRate > 0) || math.IsInf(c.CircuitBreakerRefillRate, 0) {
+		return errors.New("the --circuit-breaker-refill-rate flag must be a positive number")
+	}
+
+	if c.CircuitBreakerCooldown <= 0 {
+		return errors.New("the --circuit-breaker-cooldown flag must be a positive duration")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

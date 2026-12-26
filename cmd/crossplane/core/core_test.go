@@ -17,13 +17,17 @@ limitations under the License.
 package core
 
 import (
+	"math"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	kunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/customresourcesgate"
 )
 
@@ -95,5 +99,45 @@ func hasSchema(t *testing.T, obj any) bool {
 	default:
 		t.Fatalf("unexpected type %T", obj)
 		return false
+	}
+}
+
+// A non-positive or NaN burst or refill rate leaves the token bucket unable
+// to ever hold a token, so the first event opens the circuit and it keeps
+// reopening after every cooldown. A non-positive cooldown closes the
+// circuit immediately, silently disabling it. All three should be rejected
+// at startup instead.
+func TestStartCommandRejectsInvalidCircuitBreakerFlags(t *testing.T) {
+	valid := func() *startCommand {
+		return &startCommand{
+			CircuitBreakerBurst:      100,
+			CircuitBreakerRefillRate: 1,
+			CircuitBreakerCooldown:   5 * time.Minute,
+		}
+	}
+
+	cases := map[string]struct {
+		mutate func(*startCommand)
+		flag   string
+	}{
+		"ZeroBurst":        {func(c *startCommand) { c.CircuitBreakerBurst = 0 }, "--circuit-breaker-burst"},
+		"NegativeBurst":    {func(c *startCommand) { c.CircuitBreakerBurst = -1 }, "--circuit-breaker-burst"},
+		"NaNBurst":         {func(c *startCommand) { c.CircuitBreakerBurst = math.NaN() }, "--circuit-breaker-burst"},
+		"ZeroRefillRate":   {func(c *startCommand) { c.CircuitBreakerRefillRate = 0 }, "--circuit-breaker-refill-rate"},
+		"NegativeRefill":   {func(c *startCommand) { c.CircuitBreakerRefillRate = -1 }, "--circuit-breaker-refill-rate"},
+		"NaNRefillRate":    {func(c *startCommand) { c.CircuitBreakerRefillRate = math.NaN() }, "--circuit-breaker-refill-rate"},
+		"ZeroCooldown":     {func(c *startCommand) { c.CircuitBreakerCooldown = 0 }, "--circuit-breaker-cooldown"},
+		"NegativeCooldown": {func(c *startCommand) { c.CircuitBreakerCooldown = -time.Second }, "--circuit-breaker-cooldown"},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := valid()
+			tc.mutate(c)
+			err := c.Run(runtime.NewScheme(), logging.NewNopLogger())
+			if err == nil || !strings.Contains(err.Error(), tc.flag) {
+				t.Errorf("want an error naming %s, got %v", tc.flag, err)
+			}
+		})
 	}
 }
