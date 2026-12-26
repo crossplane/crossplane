@@ -1082,6 +1082,21 @@ func TestImageConfigPullSecrets(t *testing.T) {
 			revision: withRefs(v1.ImageConfigRef{Name: "some-config", Reason: v1.ImageConfigReasonSetPullSecret}),
 			want:     want{},
 		},
+		"MissingRegistry": {
+			reason:   "A SetPullSecret ImageConfig with a nil Registry must not panic.",
+			client:   &test.MockClient{MockGet: test.NewMockGetFn(nil)},
+			revision: withRefs(v1.ImageConfigRef{Name: "some-config", Reason: v1.ImageConfigReasonSetPullSecret}),
+			want:     want{},
+		},
+		"MissingAuthentication": {
+			reason: "A SetPullSecret ImageConfig with a nil Authentication must not panic.",
+			client: &test.MockClient{MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
+				o.(*v1beta1.ImageConfig).Spec.Registry = &v1beta1.RegistryConfig{}
+				return nil
+			})},
+			revision: withRefs(v1.ImageConfigRef{Name: "some-config", Reason: v1.ImageConfigReasonSetPullSecret}),
+			want:     want{},
+		},
 	}
 
 	for name, tc := range cases {
