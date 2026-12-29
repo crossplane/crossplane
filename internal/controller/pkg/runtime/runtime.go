@@ -256,12 +256,21 @@ func imageConfigPullSecrets(ctx context.Context, c client.Client, pr v1.PackageR
 			return nil, errors.Wrap(err, errGetPullConfig)
 		}
 
-		if ic.Spec.Registry.Authentication.PullSecretRef.Name == "" {
+		name := imageConfigPullSecret(ic)
+		if name == "" {
 			return nil, nil
 		}
 
-		return []string{ic.Spec.Registry.Authentication.PullSecretRef.Name}, nil
+		return []string{name}, nil
 	}
 
 	return nil, nil
+}
+
+func imageConfigPullSecret(ic *v1beta1.ImageConfig) string {
+	if ic.Spec.Registry == nil || ic.Spec.Registry.Authentication == nil {
+		return ""
+	}
+
+	return ic.Spec.Registry.Authentication.PullSecretRef.Name
 }
