@@ -163,4 +163,14 @@ func TestActiveInformers(t *testing.T) {
 	if diff := cmp.Diff(want, got, cmpopts.SortSlices(func(a, b schema.GroupVersionKind) bool { return a.String() > b.String() })); diff != "" {
 		t.Errorf("\nitc.ActiveInformers(...): -want, +got:\n%s", diff)
 	}
+
+	if !itc.AreInformersActive(nil) {
+		t.Error("expected an empty request to match")
+	}
+	if !itc.AreInformersActive([]schema.GroupVersionKind{getgvk, get.GroupVersionKind(), getgvk}) {
+		t.Error("expected a subset of active informers with repeated kinds to match")
+	}
+	if itc.AreInformersActive([]schema.GroupVersionKind{getgvk, remove.GroupVersionKind()}) {
+		t.Error("expected a request including a removed informer to fail")
+	}
 }
