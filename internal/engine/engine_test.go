@@ -644,6 +644,82 @@ func TestStartWatches(t *testing.T) {
 				},
 			},
 		},
+		"DuplicateWatchesWithInactiveInformer": {
+			reason: "StartWatches should only start one watch for duplicate watches when their informer isn't active yet.",
+			params: params{
+				mgr: &MockManager{
+					MockElected: func() <-chan struct{} {
+						e := make(chan struct{})
+						close(e)
+						return e
+					},
+					MockGetScheme: runtime.NewScheme,
+				},
+				infs: func() TrackingInformers {
+					var active []schema.GroupVersionKind
+					return &MockTrackingInformers{
+						MockActiveInformers: func() []schema.GroupVersionKind {
+							return active
+						},
+						MockGetInformer: func(_ context.Context, obj client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
+							active = append(active, obj.GetObjectKind().GroupVersionKind())
+							return nil, nil
+						},
+					}
+				}(),
+			},
+			argsStart: argsStart{
+				name: "cool-controller",
+				opts: []ControllerOption{
+					WithNewControllerFn(func(_ string, _ kcontroller.Options) (kcontroller.Controller, error) {
+						started := false
+						return &MockController{
+							MockStart: func(ctx context.Context) error {
+								<-ctx.Done()
+								return nil
+							},
+							MockWatch: func(_ source.Source) error {
+								if started {
+									return errors.New("watch started twice")
+								}
+								started = true
+								return nil
+							},
+						}, nil
+					}),
+				},
+			},
+			args: args{
+				name: "cool-controller",
+				ws: []Watch{
+					func() Watch {
+						u := &unstructured.Unstructured{}
+						u.SetAPIVersion("test.crossplane.io/v1")
+						u.SetKind("Resource")
+						return WatchFor(u, WatchTypeDependency, nil)
+					}(),
+					func() Watch {
+						u := &unstructured.Unstructured{}
+						u.SetAPIVersion("test.crossplane.io/v1")
+						u.SetKind("Resource")
+						return WatchFor(u, WatchTypeDependency, nil)
+					}(),
+				},
+			},
+			want: want{
+				err: nil,
+				watches: []WatchID{
+					{
+						Type: WatchTypeDependency,
+						GVK: schema.GroupVersionKind{
+							Group:   "test.crossplane.io",
+							Version: "v1",
+							Kind:    "Resource",
+						},
+					},
+				},
+			},
+		},
 	}
 
 	for name, tc := range cases {

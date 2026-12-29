@@ -532,6 +532,9 @@ func (e *ControllerEngine) StartWatches(ctx context.Context, name string, ws ...
 		activeInformer[gvk] = true
 	}
 
+	// Track the watches we start, in case ws contains duplicates.
+	started := make(map[WatchID]bool, len(ws))
+
 	// Start new sources.
 	for i, w := range ws {
 		wid := WatchID{Type: w.wt, GVK: gvks[i]}
@@ -540,7 +543,7 @@ func (e *ControllerEngine) StartWatches(ctx context.Context, name string, ws ...
 		// running. We don't need to create a new watch. We don't debug log this
 		// one - we'll have logged it above unless the watch was added between
 		// releasing the read lock and taking the write lock.
-		if _, watchExists := c.sources[wid]; watchExists && activeInformer[wid.GVK] {
+		if _, watchExists := c.sources[wid]; watchExists && (activeInformer[wid.GVK] || started[wid]) {
 			continue
 		}
 
@@ -564,6 +567,7 @@ func (e *ControllerEngine) StartWatches(ctx context.Context, name string, ws ...
 
 		// Record that we're now running this source.
 		c.sources[wid] = src
+		started[wid] = true
 
 		e.log.Debug("Started watching GVK", "controller", name, "watch-type", wid.Type, "watched-gvk", wid.GVK)
 		e.metrics.WatchStarted(name, wid.Type)
