@@ -191,6 +191,29 @@ is the platform team's responsibility, for example by controlling who can create
 to the resources they compose, or by simply not writing `Compositions` that
 grant application developers more access than intended.
 
+The built-in `crossplane-admin` and `crossplane-edit` `ClusterRoles` are
+intended for trusted members of the platform team, so Crossplane does not treat
+either role as a security boundary. Both grant full access to all `Secrets` in
+the cluster, so that their holders can set up provider credentials and work with
+connection secrets. They also grant full access to all Crossplane types,
+including installing packages (`Providers`, `Functions`, and `Configurations`)
+and configuring how they run (`DeploymentRuntimeConfig`). Because of that level
+of access, trusted members of the platform team are equivalent to cluster
+administrators, and a holder of either role gaining further access is outside
+the threat model. These roles should not be granted to anyone else.
+
+Platform teams that want to grant less access should create their own RBAC
+bindings to narrower roles instead of using `crossplane-admin` or
+`crossplane-edit`. For example, application developers can be given access to
+specific composite resource types within a namespace, while people who only need
+to view Crossplane resources can be given read-only access with
+`crossplane-view`. Installing packages and configuring how they run, authoring
+`CompositeResourceDefinitions` and `Compositions`, and setting up provider
+credentials all shape the platform itself, so this work should stay with trusted
+platform team members. Installing a package means trusting the code it runs in
+the control plane, so platform teams should only install packages from sources
+they trust.
+
 Crossplane does not intend to exhaustively restrict the controller workloads
 that are run as extensions in the control plane. Users have the ability to
 configure the `Deployment` that manages the extension's pod (and therefore
