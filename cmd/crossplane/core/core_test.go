@@ -20,10 +20,14 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	corev1 "k8s.io/api/core/v1"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/event"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/customresourcesgate"
 )
 
@@ -95,5 +99,77 @@ func hasSchema(t *testing.T, obj any) bool {
 	default:
 		t.Fatalf("unexpected type %T", obj)
 		return false
+	}
+}
+
+func TestRestrictNamespacedEventFilter(t *testing.T) {
+	cases := map[string]struct {
+		reason       string
+		obj          runtime.Object
+		wantFiltered bool
+		wantEmitted  bool
+	}{
+		"ClusterScopedResource": {
+			reason: "Events for cluster-scoped resources should be filtered out to avoid emitting into the default namespace.",
+			obj: &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "node-1",
+				},
+			},
+			wantFiltered: true,
+			wantEmitted:  false,
+		},
+		"DefaultNamespaceResource": {
+			reason: "Events for resources in the default namespace should be filtered out.",
+			obj: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "cm-default",
+					Namespace: corev1.NamespaceDefault,
+				},
+			},
+			wantFiltered: true,
+			wantEmitted:  false,
+		},
+		"NamespacedResource": {
+			reason: "Events for resources in a non-default namespace should be emitted.",
+			obj: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "cm-app",
+					Namespace: "crossplane-system",
+				},
+			},
+			wantFiltered: false,
+			wantEmitted:  true,
+		},
+		"NonMetaObject": {
+			reason:       "Events for objects without Kubernetes object metadata should be filtered out.",
+			obj:          &runtime.Unknown{},
+			wantFiltered: true,
+			wantEmitted:  false,
+		},
+		"NilObject": {
+			reason:       "Events for nil objects should be filtered out.",
+			obj:          nil,
+			wantFiltered: true,
+			wantEmitted:  false,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ev := event.Normal("TestReason", "test message")
+			gotFiltered := restrictNamespacedEventFilter(tc.obj, ev)
+			if diff := cmp.Diff(tc.wantFiltered, gotFiltered); diff != "" {
+				t.Errorf("\n%s\nrestrictNamespacedEventFilter(...): -want, +got:\n%s", tc.reason, diff)
+			}
+
+			fakeRecorder := record.NewFakeRecorder(1)
+			recorder := event.NewAPIRecorder(fakeRecorder, restrictNamespacedEventFilter)
+			recorder.Event(tc.obj, ev)
+			gotEmitted := len(fakeRecorder.Events) > 0
+			if diff := cmp.Diff(tc.wantEmitted, gotEmitted); diff != "" {
+				t.Errorf("\n%s\nAPIRecorder.Event(...): -want emitted, +got emitted:\n%s", tc.reason, diff)
+			}
+		})
 	}
 }
