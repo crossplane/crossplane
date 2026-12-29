@@ -1,0 +1,11 @@
+apiVersion: example.org/v1alpha1
+kind: EnforcedTest
+metadata:
+  namespace: default
+  name: enforced-composition-manual-revision
+spec:
+  coolField: "I'm cool!"
+  # The test pins compositionRevisionRef.name to a revision it looks up.
+  compositionUpdatePolicy: Manual
+  compositionRevisionRef:
+    name: set-by-test

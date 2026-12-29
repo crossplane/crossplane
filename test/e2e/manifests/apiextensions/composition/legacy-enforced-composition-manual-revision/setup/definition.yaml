@@ -1,0 +1,35 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: CompositeResourceDefinition
+metadata:
+  name: xenforcedtests.example.org
+spec:
+  group: example.org
+  names:
+    kind: XEnforcedTest
+    plural: xenforcedtests
+  claimNames:
+    kind: EnforcedTest
+    plural: enforcedtests
+  # Every XR of this type must use the enforced Composition.
+  enforcedCompositionRef:
+    name: legacy-enforced-composition
+  versions:
+  - name: v1alpha1
+    served: true
+    referenceable: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            properties:
+              coolField:
+                type: string
+            required:
+            - coolField
+          status:
+            type: object
+            properties:
+              composedBy:
+                type: string

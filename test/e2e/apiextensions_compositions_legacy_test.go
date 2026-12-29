@@ -17,13 +17,25 @@ limitations under the License.
 package e2e
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/e2e-framework/klient/decoder"
+	"sigs.k8s.io/e2e-framework/klient/k8s"
+	"sigs.k8s.io/e2e-framework/klient/k8s/resources"
+	"sigs.k8s.io/e2e-framework/klient/wait"
+	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
 	"sigs.k8s.io/e2e-framework/third_party/helm"
+
+	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/fieldpath"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/unstructured/composite"
 
 	apiextensionsv1 "github.com/crossplane/crossplane/apis/v2/apiextensions/v1"
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
@@ -238,4 +250,121 @@ func TestLegacyBindToExistingXR(t *testing.T) {
 			)).
 			Feature(),
 	)
+}
+
+func TestLegacyEnforcedCompositionManualRevision(t *testing.T) {
+	manifests := "test/e2e/manifests/apiextensions/composition/legacy-enforced-composition-manual-revision"
+
+	synced := xpv2.Condition{Type: xpv2.TypeSynced, Status: v1.ConditionTrue, Reason: xpv2.ReasonReconcileSuccess}
+	notSynced := xpv2.Condition{Type: xpv2.TypeSynced, Status: v1.ConditionFalse, Reason: xpv2.ReasonReconcileError}
+
+	environment.Test(t,
+		features.NewWithDescription(t.Name(), "Tests that a claim using the Manual update policy can't use a revision of a Composition other than its XRD's enforced Composition.").
+			WithLabel(LabelArea, LabelAreaAPIExtensionsLegacy).
+			WithLabel(LabelSize, LabelSizeSmall).
+			WithLabel(config.LabelTestSuite, config.TestSuiteDefault).
+			WithSetup("CreatePrerequisites", funcs.AllOf(
+				funcs.ApplyResources(FieldManager, manifests, "setup/*.yaml"),
+				funcs.ResourcesCreatedWithin(30*time.Second, manifests, "setup/*.yaml"),
+				funcs.ResourcesHaveConditionWithin(1*time.Minute, manifests, "setup/definition.yaml", apiextensionsv1.WatchingComposite()),
+				funcs.ResourcesHaveConditionWithin(2*time.Minute, manifests, "setup/functions.yaml", pkgv1.Healthy(), pkgv1.Active()),
+			)).
+			Assess("CreateClaimPinnedToOtherCompositionRevision",
+				applyClaimPinnedToRevisionOf(manifests, "claim.yaml", "legacy-other-composition"),
+			).
+			Assess("VerifyOtherCompositionRevisionRejected", funcs.AllOf(
+				funcs.CompositeResourceMustMatchWithin(1*time.Minute, manifests, "claim.yaml", xrHasCondition(notSynced, "is not controlled by Composition")),
+				funcs.CompositeResourceHasFieldValueWithin(1*time.Minute, manifests, "claim.yaml", "spec.compositionRef.name", "legacy-enforced-composition"),
+				// The XR may run the enforced Composition before the pinned
+				// revision reaches it, but it must never run the other one.
+				funcs.CompositeResourceMustMatchWithin(1*time.Minute, manifests, "claim.yaml", xrNotComposedBy("other")),
+			)).
+			Assess("UpdateClaimPinnedToEnforcedCompositionRevision",
+				applyClaimPinnedToRevisionOf(manifests, "claim.yaml", "legacy-enforced-composition"),
+			).
+			Assess("VerifyEnforcedCompositionRevisionUsed", funcs.AllOf(
+				funcs.CompositeResourceMustMatchWithin(1*time.Minute, manifests, "claim.yaml", xrHasCondition(synced, "")),
+				funcs.CompositeResourceHasFieldValueWithin(1*time.Minute, manifests, "claim.yaml", "status.composedBy", "enforced"),
+			)).
+			WithTeardown("DeleteClaim", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "claim.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(2*time.Minute, manifests, "claim.yaml"),
+			)).
+			WithTeardown("DeletePrerequisites", funcs.AllOf(
+				funcs.DeleteResourcesWithPropagationPolicy(manifests, "setup/*.yaml", metav1.DeletePropagationForeground),
+				funcs.ResourcesDeletedWithin(3*time.Minute, manifests, "setup/*.yaml"),
+			)).
+			Feature(),
+	)
+}
+
+// applyClaimPinnedToRevisionOf applies the supplied claim with its
+// compositionRevisionRef set to a revision of the supplied Composition, and
+// waits for the reference to propagate to the claim's XR.
+func applyClaimPinnedToRevisionOf(dir, claimFile, comp string) features.Func {
+	return func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+		t.Helper()
+
+		var rev string
+
+		err := wait.For(func(ctx context.Context) (bool, error) {
+			l := &apiextensionsv1.CompositionRevisionList{}
+			if err := c.Client().Resources().List(ctx, l, resources.WithLabelSelector(apiextensionsv1.LabelCompositionName+"="+comp)); err != nil {
+				t.Logf("cannot list CompositionRevisions: %v", err)
+				return false, nil
+			}
+
+			if len(l.Items) == 0 {
+				return false, nil
+			}
+
+			rev = l.Items[0].GetName()
+
+			return true, nil
+		}, wait.WithTimeout(30*time.Second), wait.WithInterval(funcs.DefaultPollInterval))
+		if err != nil {
+			t.Errorf("Composition %q has no revisions: %v", comp, err)
+			return ctx
+		}
+
+		t.Logf("Pinning claim %s to CompositionRevision %q of Composition %q", claimFile, rev, comp)
+
+		pin := decoder.MutateOption(func(o k8s.Object) error {
+			u, ok := o.(*unstructured.Unstructured)
+			if !ok {
+				return errors.Errorf("claim %s decoded as %T, not unstructured", claimFile, o)
+			}
+
+			return fieldpath.Pave(u.Object).SetValue("spec.compositionRevisionRef.name", rev)
+		})
+
+		ctx = funcs.ApplyResources(FieldManager, dir, claimFile, pin)(ctx, t, c)
+
+		// Wait for the claim's revision reference to reach its XR, so later
+		// assertions are about the pinned revision.
+		return funcs.CompositeResourceHasFieldValueWithin(1*time.Minute, dir, claimFile, "spec.compositionRevisionRef.name", rev)(ctx, t, c)
+	}
+}
+
+// xrHasCondition returns a function that matches an XR with the supplied
+// condition, whose message contains the supplied string.
+func xrHasCondition(want xpv2.Condition, msg string) func(xr *composite.Unstructured) bool {
+	return func(xr *composite.Unstructured) bool {
+		for _, c := range xr.GetConditions() {
+			if string(c.Type) == string(want.Type) {
+				return c.Status == want.Status && string(c.Reason) == string(want.Reason) && strings.Contains(c.Message, msg)
+			}
+		}
+
+		return false
+	}
+}
+
+// xrNotComposedBy returns a function that matches an XR whose status.composedBy
+// isn't the supplied value.
+func xrNotComposedBy(name string) func(xr *composite.Unstructured) bool {
+	return func(xr *composite.Unstructured) bool {
+		got, _ := fieldpath.Pave(xr.Object).GetString("status.composedBy")
+		return got != name
+	}
 }
