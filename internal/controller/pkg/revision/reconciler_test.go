@@ -128,6 +128,19 @@ spec:
     version: ">v0.13.0"
 `)
 
+var providerParentLabelYAML = []byte(`
+apiVersion: meta.pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: test
+  labels:
+    pkg.crossplane.io/package: other-provider
+    pkg.crossplane.io/provider-family: family-test
+spec:
+  crossplane:
+    version: ">v0.13.0"
+`)
+
 func parsePackage(yaml []byte) *parser.Package {
 	p, err := xpkgyaml.New()
 	if err != nil {
@@ -149,6 +162,13 @@ func mockPackage() *xpkg.Package {
 		ResolvedVersion: "v1.0.0",
 		ResolvedSource:  "xpkg.crossplane.io/test",
 	}
+}
+
+func mockPackageWithParentLabel() *xpkg.Package {
+	p := mockPackage()
+	p.Package = parsePackage(providerParentLabelYAML)
+
+	return p
 }
 
 func mockEmptyPackage() *xpkg.Package {
@@ -698,6 +718,51 @@ func TestReconcile(t *testing.T) {
 					WithEstablisher(NewMockEstablisher()),
 					WithClient(&xpkgfake.MockClient{
 						MockGet: xpkgfake.NewMockGetFn(mockPackage(), nil),
+					}),
+					WithLinter(&MockLinter{MockLint: NewMockLintFn(nil)}),
+					WithVersioner(&verfake.MockVersioner{MockInConstraints: verfake.NewMockInConstraintsFn(true, nil)}),
+				},
+			},
+			want: want{
+				r: reconcile.Result{},
+			},
+		},
+		"SuccessfulActiveRevisionParentPackageLabelKept": {
+			reason: "A package's own metadata labels should not overwrite the parent package label the package manager writes on its revisions.",
+			args: args{
+				mgr: &fake.Manager{},
+				rec: []ReconcilerOption{
+					WithNewPackageRevisionFn(func() v1.PackageRevision { return &v1.ProviderRevision{} }),
+					WithClientApplicator(resource.ClientApplicator{
+						Client: &test.MockClient{
+							MockGet: test.NewMockGetFn(nil, func(o client.Object) error {
+								pr := o.(*v1.ProviderRevision)
+								pr.SetGroupVersionKind(v1.ProviderRevisionGroupVersionKind)
+								pr.SetDesiredState(v1.PackageRevisionActive)
+								pr.SetLabels(map[string]string{v1.LabelParentPackage: "test-provider"})
+								return nil
+							}),
+							MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+							MockUpdate: test.NewMockUpdateFn(nil, func(o client.Object) error {
+								want := map[string]string{
+									v1.LabelParentPackage:  "test-provider",
+									v1.LabelProviderFamily: "family-test",
+								}
+
+								if diff := cmp.Diff(want, o.GetLabels()); diff != "" {
+									t.Errorf("-want, +got:\n%s", diff)
+								}
+								return nil
+							}),
+							MockDelete: test.NewMockDeleteFn(nil),
+						},
+					}),
+					WithFinalizer(resource.FinalizerFns{AddFinalizerFn: func(_ context.Context, _ resource.Object) error {
+						return nil
+					}}),
+					WithEstablisher(NewMockEstablisher()),
+					WithClient(&xpkgfake.MockClient{
+						MockGet: xpkgfake.NewMockGetFn(mockPackageWithParentLabel(), nil),
 					}),
 					WithLinter(&MockLinter{MockLint: NewMockLintFn(nil)}),
 					WithVersioner(&verfake.MockVersioner{MockInConstraints: verfake.NewMockInConstraintsFn(true, nil)}),
