@@ -57,7 +57,13 @@ rules:
   - serviceaccounts
   - services
   verbs:
-  - "*"
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
 - apiGroups:
   - apiextensions.crossplane.io
   - ops.crossplane.io
