@@ -55,6 +55,8 @@ const (
 	errCompositionNotCompatible        = "referenced composition is not compatible with this composite resource"
 	errGetXRD                          = "cannot get composite resource definition"
 	errFetchCompositionRevision        = "cannot fetch composition revision"
+
+	errFmtRevisionNotOfComposition = "CompositionRevision %q is not a revision of Composition %q"
 )
 
 // Event reasons.
@@ -160,9 +162,25 @@ func (f *APIRevisionFetcher) Fetch(ctx context.Context, cr resource.Composite) (
 	// Just fetch and return the selected revision.
 	if current != nil && pol != nil && *pol == xpv2.UpdateManual {
 		rev := &v1.CompositionRevision{}
-		err := f.client.Get(ctx, types.NamespacedName{Name: current.Name}, rev)
+		if err := f.client.Get(ctx, types.NamespacedName{Name: current.Name}, rev); err != nil {
+			return rev, errors.Wrap(err, errGetCompositionRevision)
+		}
 
-		return rev, errors.Wrap(err, errGetCompositionRevision)
+		// The revision reference is part of the XR's API, so whoever writes
+		// the XR chooses it. Our caller resolves the XR's composition
+		// reference first, honouring the XRD's enforcedCompositionRef, so
+		// only use a revision of that Composition. The automatic path below
+		// selects revisions by the same label.
+		var comp string
+		if ref := cr.GetCompositionReference(); ref != nil {
+			comp = ref.Name
+		}
+
+		if comp == "" || rev.GetLabels()[v1.LabelCompositionName] != comp {
+			return nil, errors.Errorf(errFmtRevisionNotOfComposition, current.Name, comp)
+		}
+
+		return rev, nil
 	}
 
 	// We either haven't yet selected a revision, or our update policy is
