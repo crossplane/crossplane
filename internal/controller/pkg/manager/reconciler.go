@@ -459,7 +459,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// Check to see if there are revisions eligible for garbage collection.
 	if p.GetRevisionHistoryLimit() != nil &&
-		*p.GetRevisionHistoryLimit() != 0 &&
+		*p.GetRevisionHistoryLimit() > 0 &&
 		len(revisions) > (int(*p.GetRevisionHistoryLimit())+1) {
 		gcRev := revisions[oldestRevisionIndex]
 		// Find the oldest revision and delete it.

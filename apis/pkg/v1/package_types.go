@@ -46,6 +46,7 @@ type PackageSpec struct {
 	// Defaults to 1. Can be disabled by explicitly setting to 0.
 	// +optional
 	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=0
 	RevisionHistoryLimit *int64 `json:"revisionHistoryLimit,omitempty"`
 
 	// PackagePullSecrets are named secrets in the same namespace that can be used
