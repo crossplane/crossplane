@@ -19,6 +19,7 @@ package initializer
 import (
 	"context"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
 	"time"
@@ -206,7 +207,7 @@ func (e *TLSCertificateGenerator) ensureClientCertificate(ctx context.Context, k
 
 	cert := &x509.Certificate{
 		SerialNumber:          big.NewInt(2022),
-		Subject:               pkixName,
+		Subject:               leafSubject(dnsNames[0]),
 		DNSNames:              dnsNames,
 		NotBefore:             time.Now(),
 		NotAfter:              time.Now().AddDate(10, 0, 0),
@@ -272,7 +273,7 @@ func (e *TLSCertificateGenerator) ensureServerCertificate(ctx context.Context, k
 
 	cert := &x509.Certificate{
 		SerialNumber:          big.NewInt(2022),
-		Subject:               pkixName,
+		Subject:               leafSubject(dnsNames[0]),
 		DNSNames:              dnsNames,
 		NotBefore:             time.Now(),
 		NotAfter:              time.Now().AddDate(10, 0, 0),
@@ -373,6 +374,15 @@ func parseCertificateSigner(key, cert []byte) (*CertificateSigner, error) {
 		certificate:    sCert,
 		certificatePEM: cert,
 	}, nil
+}
+
+// leafSubject returns the subject for a certificate signed by the CA. It must
+// differ from the CA's subject, otherwise OpenSSL treats the certificate as
+// self-signed and rejects it.
+func leafSubject(commonName string) pkix.Name {
+	n := pkixName
+	n.CommonName = commonName
+	return n
 }
 
 // DNSNamesForService returns a list of DNS names for a given service name and namespace.
