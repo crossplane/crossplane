@@ -533,6 +533,7 @@ func (e *ControllerEngine) StartWatches(ctx context.Context, name string, ws ...
 	}
 
 	// Start new sources.
+	started := make(map[WatchID]bool, len(ws))
 	for i, w := range ws {
 		wid := WatchID{Type: w.wt, GVK: gvks[i]}
 
@@ -540,7 +541,11 @@ func (e *ControllerEngine) StartWatches(ctx context.Context, name string, ws ...
 		// running. We don't need to create a new watch. We don't debug log this
 		// one - we'll have logged it above unless the watch was added between
 		// releasing the read lock and taking the write lock.
-		if _, watchExists := c.sources[wid]; watchExists && activeInformer[wid.GVK] {
+		//
+		// A WatchID already started in this call is skipped too, even if a
+		// later WatchID for the same GVK restarted the informer. The started
+		// one's source was built on that informer.
+		if _, watchExists := c.sources[wid]; started[wid] || (watchExists && activeInformer[wid.GVK]) {
 			continue
 		}
 
@@ -562,8 +567,12 @@ func (e *ControllerEngine) StartWatches(ctx context.Context, name string, ws ...
 			return errors.Wrapf(err, "cannot start %q watch for %q", wid.Type, wid.GVK)
 		}
 
-		// Record that we're now running this source.
+		// Record that we're now running this source, and that this call has
+		// started it: a later WatchID for the same GVK must not reuse the
+		// snapshot's inactive state to restart an informer this call already
+		// replaced, while a repeat of this WatchID must not leak this source.
 		c.sources[wid] = src
+		started[wid] = true
 
 		e.log.Debug("Started watching GVK", "controller", name, "watch-type", wid.Type, "watched-gvk", wid.GVK)
 		e.metrics.WatchStarted(name, wid.Type)

@@ -691,6 +691,132 @@ func TestStartWatches(t *testing.T) {
 	}
 }
 
+func TestStartWatchesSameGVKInOneCall(t *testing.T) {
+	// An XR that composes several resources of the same kind can pass the same
+	// WatchID twice in one StartWatches call. If the GVK's informer isn't active
+	// yet, the first watch activates it; a repeat of the same WatchID mustn't
+	// register a duplicate watch, which would leak the first source and deliver
+	// every event twice. Distinct watch types for the same GVK are not
+	// duplicates and must both be registered.
+	type args struct {
+		ws []Watch
+	}
+
+	type want struct {
+		err     error
+		watched int
+		watches int
+	}
+
+	newResource := func() *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("test.crossplane.io/v1")
+		u.SetKind("Resource")
+		return u
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"DuplicateWatchID": {
+			reason: "StartWatches should register a duplicate WatchID only once.",
+			args: args{
+				ws: []Watch{
+					WatchFor(newResource(), WatchTypeDependency, nil),
+					WatchFor(newResource(), WatchTypeDependency, nil),
+				},
+			},
+			want: want{
+				watched: 1,
+				watches: 1,
+			},
+		},
+		"DistinctWatchTypesSameGVK": {
+			reason: "StartWatches should register distinct watch types for the same GVK.",
+			args: args{
+				ws: []Watch{
+					WatchFor(newResource(), WatchTypeDependency, nil),
+					WatchFor(newResource(), WatchTypeCompositeResource, nil),
+				},
+			},
+			want: want{
+				watched: 2,
+				watches: 2,
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := New(
+				&MockManager{
+					MockElected: func() <-chan struct{} {
+						e := make(chan struct{})
+						close(e)
+						return e
+					},
+					MockGetScheme: runtime.NewScheme,
+				},
+				&MockTrackingInformers{
+					MockActiveInformers: func() []schema.GroupVersionKind {
+						return nil
+					},
+					MockGetInformer: func(_ context.Context, _ client.Object, _ ...cache.InformerGetOption) (cache.Informer, error) {
+						return nil, nil
+					},
+				},
+				nil,
+				nil,
+			)
+
+			watched := 0
+			err := e.Start("cool-controller", WithNewControllerFn(func(_ string, _ kcontroller.Options) (kcontroller.Controller, error) {
+				return &MockController{
+					MockStart: func(ctx context.Context) error {
+						<-ctx.Done()
+						return nil
+					},
+					MockWatch: func(_ source.Source) error {
+						watched++
+						return nil
+					},
+				}, nil
+			}))
+			if diff := cmp.Diff(nil, err, cmpopts.EquateErrors()); diff != "" {
+				t.Fatalf("\n%s\ne.Start(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+
+			err = e.StartWatches(context.Background(), "cool-controller", tc.args.ws...)
+			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\ne.StartWatches(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+
+			if diff := cmp.Diff(tc.want.watched, watched); diff != "" {
+				t.Errorf("\n%s\ne.StartWatches(...): -want watches, +got watches:\n%s", tc.reason, diff)
+			}
+
+			watches, err := e.GetWatches("cool-controller")
+			if diff := cmp.Diff(nil, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\ne.GetWatches(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+
+			if diff := cmp.Diff(tc.want.watches, len(watches)); diff != "" {
+				t.Errorf("\n%s\ne.GetWatches(...): -want watches, +got watches:\n%s", tc.reason, diff)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			err = e.Stop(ctx, "cool-controller")
+			if diff := cmp.Diff(nil, err, cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\ne.Stop(...): -want error, +got error:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
 func TestStopWatches(t *testing.T) {
 	type params struct {
 		mgr  manager.Manager
