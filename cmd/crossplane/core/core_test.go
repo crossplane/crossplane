@@ -17,6 +17,7 @@ limitations under the License.
 package core
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -24,6 +25,7 @@ import (
 	kunstructured "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/customresourcesgate"
 )
 
@@ -95,5 +97,18 @@ func hasSchema(t *testing.T, obj any) bool {
 	default:
 		t.Fatalf("unexpected type %T", obj)
 		return false
+	}
+}
+
+// A limit of zero makes errgroup.SetLimit block every goroutine the package
+// establisher tries to start, and a negative limit means no limit at all.
+// Both should be rejected at startup instead of silently misbehaving.
+func TestStartCommandRejectsNonPositiveMaxConcurrentPackageEstablishers(t *testing.T) {
+	for _, limit := range []int{0, -1} {
+		c := &startCommand{MaxConcurrentPackageEstablishers: limit}
+		err := c.Run(runtime.NewScheme(), logging.NewNopLogger())
+		if err == nil || !strings.Contains(err.Error(), "--max-concurrent-package-establishers") {
+			t.Errorf("limit %d: want an error naming --max-concurrent-package-establishers, got %v", limit, err)
+		}
 	}
 }
