@@ -516,9 +516,10 @@ func deploymentProvider(provider string, rev string, image string, overrides ...
 				Spec: corev1.PodSpec{
 					ServiceAccountName: rev,
 					SecurityContext: &corev1.PodSecurityContext{
-						RunAsNonRoot: &RunAsNonRoot,
-						RunAsUser:    &RunAsUser,
-						RunAsGroup:   &RunAsGroup,
+						RunAsNonRoot:   &RunAsNonRoot,
+						RunAsUser:      &RunAsUser,
+						RunAsGroup:     &RunAsGroup,
+						SeccompProfile: &DefaultSeccompProfile,
 					},
 					Containers: []corev1.Container{
 						{
@@ -595,6 +596,8 @@ func deploymentProvider(provider string, rev string, image string, overrides ...
 								AllowPrivilegeEscalation: &AllowPrivilegeEscalation,
 								Privileged:               &Privileged,
 								RunAsNonRoot:             &RunAsNonRoot,
+								Capabilities:             &DroppedCapabilities,
+								SeccompProfile:           &DefaultSeccompProfile,
 							},
 						},
 					},
@@ -686,9 +689,10 @@ func deploymentFunction(function string, rev string, image string, overrides ...
 				Spec: corev1.PodSpec{
 					ServiceAccountName: rev,
 					SecurityContext: &corev1.PodSecurityContext{
-						RunAsNonRoot: &RunAsNonRoot,
-						RunAsUser:    &RunAsUser,
-						RunAsGroup:   &RunAsGroup,
+						RunAsNonRoot:   &RunAsNonRoot,
+						RunAsUser:      &RunAsUser,
+						RunAsGroup:     &RunAsGroup,
+						SeccompProfile: &DefaultSeccompProfile,
 					},
 					Containers: []corev1.Container{
 						{
@@ -744,6 +748,8 @@ func deploymentFunction(function string, rev string, image string, overrides ...
 								AllowPrivilegeEscalation: &AllowPrivilegeEscalation,
 								Privileged:               &Privileged,
 								RunAsNonRoot:             &RunAsNonRoot,
+								Capabilities:             &DroppedCapabilities,
+								SeccompProfile:           &DefaultSeccompProfile,
 							},
 						},
 					},

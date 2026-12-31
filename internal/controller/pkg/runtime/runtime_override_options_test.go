@@ -336,3 +336,194 @@ func TestDeploymentRuntimeWithAdditionalPorts(t *testing.T) {
 		})
 	}
 }
+
+func TestDeploymentWithOptionalPodSecurityContext(t *testing.T) {
+	type args struct {
+		deployment *appsv1.Deployment
+		sc         *corev1.PodSecurityContext
+	}
+
+	type want struct {
+		deployment *appsv1.Deployment
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"SetWhenUnset": {
+			reason: "Should set the pod security context when the deployment doesn't have one",
+			args: args{
+				deployment: &appsv1.Deployment{},
+				sc: &corev1.PodSecurityContext{
+					RunAsNonRoot:   &RunAsNonRoot,
+					SeccompProfile: &DefaultSeccompProfile,
+				},
+			},
+			want: want{
+				deployment: &appsv1.Deployment{
+					Spec: appsv1.DeploymentSpec{
+						Template: corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								SecurityContext: &corev1.PodSecurityContext{
+									RunAsNonRoot:   &RunAsNonRoot,
+									SeccompProfile: &DefaultSeccompProfile,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		"DontOverrideExisting": {
+			reason: "Should keep a pod security context the runtime config already specified",
+			args: args{
+				deployment: &appsv1.Deployment{
+					Spec: appsv1.DeploymentSpec{
+						Template: corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								SecurityContext: &corev1.PodSecurityContext{
+									SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
+								},
+							},
+						},
+					},
+				},
+				sc: &corev1.PodSecurityContext{
+					RunAsNonRoot:   &RunAsNonRoot,
+					SeccompProfile: &DefaultSeccompProfile,
+				},
+			},
+			want: want{
+				deployment: &appsv1.Deployment{
+					Spec: appsv1.DeploymentSpec{
+						Template: corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								SecurityContext: &corev1.PodSecurityContext{
+									SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			DeploymentWithOptionalPodSecurityContext(tc.args.sc)(tc.args.deployment)
+
+			if diff := cmp.Diff(tc.want.deployment, tc.args.deployment); diff != "" {
+				t.Errorf("\n%s\nDeploymentWithOptionalPodSecurityContext(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestDeploymentRuntimeWithOptionalSecurityContext(t *testing.T) {
+	type args struct {
+		deployment *appsv1.Deployment
+		sc         *corev1.SecurityContext
+	}
+
+	type want struct {
+		deployment *appsv1.Deployment
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"SetWhenUnset": {
+			reason: "Should set the runtime container security context when the container doesn't have one",
+			args: args{
+				deployment: &appsv1.Deployment{
+					Spec: appsv1.DeploymentSpec{
+						Template: corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{{Name: ContainerName}},
+							},
+						},
+					},
+				},
+				sc: &corev1.SecurityContext{
+					Capabilities:   &DroppedCapabilities,
+					SeccompProfile: &DefaultSeccompProfile,
+				},
+			},
+			want: want{
+				deployment: &appsv1.Deployment{
+					Spec: appsv1.DeploymentSpec{
+						Template: corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name: ContainerName,
+										SecurityContext: &corev1.SecurityContext{
+											Capabilities:   &DroppedCapabilities,
+											SeccompProfile: &DefaultSeccompProfile,
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		"DontOverrideExisting": {
+			reason: "Should keep a container security context the runtime config already specified",
+			args: args{
+				deployment: &appsv1.Deployment{
+					Spec: appsv1.DeploymentSpec{
+						Template: corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name: ContainerName,
+										SecurityContext: &corev1.SecurityContext{
+											Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_BIND_SERVICE"}},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+				sc: &corev1.SecurityContext{
+					Capabilities:   &DroppedCapabilities,
+					SeccompProfile: &DefaultSeccompProfile,
+				},
+			},
+			want: want{
+				deployment: &appsv1.Deployment{
+					Spec: appsv1.DeploymentSpec{
+						Template: corev1.PodTemplateSpec{
+							Spec: corev1.PodSpec{
+								Containers: []corev1.Container{
+									{
+										Name: ContainerName,
+										SecurityContext: &corev1.SecurityContext{
+											Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_BIND_SERVICE"}},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			DeploymentRuntimeWithOptionalSecurityContext(tc.args.sc)(tc.args.deployment)
+
+			if diff := cmp.Diff(tc.want.deployment, tc.args.deployment); diff != "" {
+				t.Errorf("\n%s\nDeploymentRuntimeWithOptionalSecurityContext(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
