@@ -572,6 +572,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		composite.WithRequiredSchemasFetcher(xfn.NewOpenAPIRequiredSchemasFetcher(r.options.OpenAPIClient)),
 		composite.WithResourceTracker(tracker),
 		composite.WithFunctionControlledDeletion(deletion),
+		composite.WithRequestTags(r.options.Features.Enabled(features.EnableAlphaFunctionResponseCache)),
 	)
 
 	cb := circuit.NewTokenBucketBreaker(controllerName,
