@@ -171,7 +171,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// Mark the schedule as active once we know it's valid
-	status.MarkConditions(v1alpha1.ScheduleActive())
+	// Also mark reconcile success to clear any stale Synced error from a previously invalid spec.
+	status.MarkConditions(v1alpha1.ScheduleActive(), xpv2.ReconcileSuccess())
 
 	// If the next scheduled operation is in the future, requeue for then.
 	now := time.Now()
