@@ -18,8 +18,11 @@ package revision
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -60,6 +63,15 @@ const (
 const (
 	// ServicePort is the port number used by package services for webhook communication.
 	ServicePort = 9443
+
+	// FieldOwnerAPIEstablisher is the field manager for objects the active revision controls.
+	FieldOwnerAPIEstablisher = "pkg.crossplane.io/establisher"
+
+	// fieldOwnerAPIEstablisherOwnership must differ from the controlling manager, or SSA prunes its fields.
+	fieldOwnerAPIEstablisherOwnership = "pkg.crossplane.io/establisher-ownership"
+
+	// annotationKeyEstablisherHash holds a hash of the last applied intent, compared instead of the stored object.
+	annotationKeyEstablisherHash = "pkg.crossplane.io/establisher-hash"
 )
 
 // An Establisher establishes control or ownership of a set of resources in the
@@ -107,13 +119,12 @@ func NewAPIEstablisher(client client.Client, namespace string, newPackageRevisio
 	}
 }
 
-// currentDesired caches resources while checking for control or ownership so
-// that they do not have to be fetched from the API server again when control or
-// ownership is established.
-type currentDesired struct {
-	Current resource.Object
-	Desired resource.Object
-	Exists  bool
+// desiredApply caches the apply intent computed during validation.
+type desiredApply struct {
+	Desired    resource.Object
+	Reference  resource.Object
+	Apply      *unstructured.Unstructured
+	FieldOwner string
 }
 
 // Establish checks that control or ownership of resources can be established by
@@ -197,7 +208,6 @@ func (e *APIEstablisher) ReleaseObjects(ctx context.Context, parent v1.PackageRe
 				}
 			}
 
-			// Only release existing control here.
 			if changed {
 				u.SetOwnerReferences(ors)
 
@@ -255,7 +265,7 @@ func (e *APIEstablisher) addAnnotations(objs []runtime.Object, parent v1.Package
 	return nil
 }
 
-func (e *APIEstablisher) validate(ctx context.Context, objs []runtime.Object, parent v1.PackageRevision, control bool) (allObjs []currentDesired, err error) { //nolint:gocognit // TODO(negz): Refactor this to break up complexity.
+func (e *APIEstablisher) validate(ctx context.Context, objs []runtime.Object, parent v1.PackageRevision, control bool) (allObjs []desiredApply, err error) { //nolint:gocognit // TODO(negz): Refactor this to break up complexity.
 	var webhookTLSCert []byte
 	if parentWithRuntime, ok := parent.(v1.PackageRevisionWithRuntime); ok && control {
 		webhookTLSCert, err = e.getWebhookTLSCert(ctx, parentWithRuntime)
@@ -267,7 +277,7 @@ func (e *APIEstablisher) validate(ctx context.Context, objs []runtime.Object, pa
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(e.MaxConcurrentPackageEstablishers)
 
-	out := make(chan currentDesired, len(objs))
+	out := make(chan desiredApply, len(objs))
 	for _, res := range objs {
 		g.Go(func() error {
 			// Assert desired object to resource.Object so that we can access its
@@ -297,31 +307,61 @@ func (e *APIEstablisher) validate(ctx context.Context, objs []runtime.Object, pa
 				return err
 			}
 
-			// If resource does not already exist, we must attempt to dry run create
-			// it.
+			// Only a controlling revision may create objects, so inactive revisions cannot race it.
 			if kerrors.IsNotFound(err) {
-				// We will not create a resource if we are not going to control it,
-				// so we don't need to check with dry run.
 				if control {
-					if err := e.create(ctx, desired, parent, client.DryRunAll); err != nil {
+					apply, _, err := e.prepareApply(ctx, nil, desired, parent, true)
+					if err != nil {
 						return err
 					}
+					if err := e.patch(ctx, apply.DeepCopy(), FieldOwnerAPIEstablisher, client.DryRunAll); err != nil {
+						return err
+					}
+
+					select {
+					case out <- desiredApply{Desired: desired, Reference: apply, Apply: apply, FieldOwner: FieldOwnerAPIEstablisher}:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
 				}
-				// Add to objects as not existing.
+
 				select {
-				case out <- currentDesired{Desired: desired, Current: nil, Exists: false}:
+				case out <- desiredApply{Desired: desired, Reference: desired}:
 					return nil
 				case <-ctx.Done():
 					return ctx.Err()
 				}
 			}
 
-			if err := e.update(ctx, current, desired, parent, control, client.DryRunAll); err != nil {
+			currentResource, ok := current.(resource.Object)
+			if !ok {
+				return errors.New(errAssertResourceObj)
+			}
+
+			apply, needed, err := e.prepareApply(ctx, currentResource, desired, parent, control)
+			if err != nil {
 				return err
 			}
-			// Add to objects as existing.
+			if needed {
+				owner := FieldOwnerAPIEstablisher
+				if !control {
+					owner = fieldOwnerAPIEstablisherOwnership
+				}
+				if err := e.patch(ctx, apply.DeepCopy(), owner, client.DryRunAll); err != nil {
+					return err
+				}
+
+				select {
+				case out <- desiredApply{Desired: desired, Reference: apply, Apply: apply, FieldOwner: owner}:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+
 			select {
-			case out <- currentDesired{Desired: desired, Current: current, Exists: true}:
+			case out <- desiredApply{Desired: desired, Reference: currentResource}:
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()
@@ -464,32 +504,33 @@ func (e *APIEstablisher) getWebhookTLSCert(ctx context.Context, parentWithRuntim
 	return webhookTLSCert, nil
 }
 
-func (e *APIEstablisher) establish(ctx context.Context, allObjs []currentDesired, parent client.Object, control bool) ([]xpv2.TypedReference, error) {
+func (e *APIEstablisher) establish(ctx context.Context, allObjs []desiredApply, parent v1.PackageRevision, control bool) ([]xpv2.TypedReference, error) {
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(e.MaxConcurrentPackageEstablishers)
 
 	out := make(chan xpv2.TypedReference, len(allObjs))
-	for _, cd := range allObjs {
+	for _, da := range allObjs {
 		g.Go(func() error {
-			if cd.Exists {
-				if err := e.update(ctx, cd.Current, cd.Desired, parent, control); err != nil {
-					return err
-				}
-			} else if control {
-				// Inactive revisions must not race to create missing resources.
-				if err := e.create(ctx, cd.Desired, parent); err != nil {
+			if da.Apply != nil {
+				if err := e.patch(ctx, da.Apply, da.FieldOwner); err != nil {
 					return err
 				}
 			}
 
 			if control {
-				if err := e.establishMRDCRDOwnership(ctx, cd.Desired, parent); err != nil {
+				obj := da.Desired
+				if mrd, ok := da.Desired.(*v1alpha1.ManagedResourceDefinition); ok && mrd.GetUID() == "" && da.Reference.GetUID() != "" {
+					mrdCopy := mrd.DeepCopy()
+					mrdCopy.SetUID(da.Reference.GetUID())
+					obj = mrdCopy
+				}
+				if err := e.establishMRDCRDOwnership(ctx, obj, parent); err != nil {
 					return err
 				}
 			}
 
 			select {
-			case out <- *meta.TypedReferenceTo(cd.Desired, cd.Desired.GetObjectKind().GroupVersionKind()):
+			case out <- *meta.TypedReferenceTo(da.Reference, da.Desired.GetObjectKind().GroupVersionKind()):
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()
@@ -511,93 +552,159 @@ func (e *APIEstablisher) establish(ctx context.Context, allObjs []currentDesired
 	return resourceRefs, nil
 }
 
-func (e *APIEstablisher) create(ctx context.Context, obj resource.Object, parent resource.Object, opts ...client.CreateOption) error {
-	// Typed creates can clear TypeMeta. Preserve it for the status references
-	// used to release control when a revision is deactivated.
-	gvk := obj.GetObjectKind().GroupVersionKind()
-	defer obj.GetObjectKind().SetGroupVersionKind(gvk)
-
-	refs := []metav1.OwnerReference{
-		meta.AsController(meta.TypedReferenceTo(parent, parent.GetObjectKind().GroupVersionKind())),
+// prepareApply returns the SSA intent for a package object and whether applying it is needed.
+// Non-controlling applies carry only owner references, so inactive revisions cannot modify package data.
+func (e *APIEstablisher) prepareApply(ctx context.Context, current, desired, parent resource.Object, control bool) (*unstructured.Unstructured, bool, error) {
+	apply, err := applyObject(desired, control)
+	if err != nil {
+		return nil, false, err
 	}
-	// We add the parent as `owner` of the resources so that the resource doesn't
-	// get deleted when the new revision doesn't include it in order not to lose
-	// user data, such as custom resources of an old CRD.
+
+	// Non-Active MRD state belongs to the activation policy controller.
+	leaveState := control && leavesState(desired)
+	if leaveState {
+		unstructured.RemoveNestedField(apply.Object, "spec", "state")
+	}
+
+	if current == nil {
+		if !control {
+			return apply, false, nil
+		}
+
+		refs := []metav1.OwnerReference{
+			meta.AsController(meta.TypedReferenceTo(parent, parent.GetObjectKind().GroupVersionKind())),
+		}
+		if pkgRef, ok := GetPackageOwnerReference(parent); ok {
+			pkgRef.Controller = new(false)
+			refs = append(refs, pkgRef)
+		}
+		apply.SetOwnerReferences(refs)
+
+		if err := setApplyHash(apply); err != nil {
+			return nil, false, err
+		}
+		return apply, true, nil
+	}
+
+	apply.SetOwnerReferences(slices.Clone(current.GetOwnerReferences()))
 	if pkgRef, ok := GetPackageOwnerReference(parent); ok {
 		pkgRef.Controller = new(false)
-		refs = append(refs, pkgRef)
+		meta.AddOwnerReference(apply, pkgRef)
 	}
-	// Overwrite any owner references on the desired object.
-	obj.SetOwnerReferences(refs)
 
-	return e.client.Create(ctx, obj, opts...)
+	if control {
+		ctrlRef := meta.AsController(meta.TypedReferenceTo(parent, parent.GetObjectKind().GroupVersionKind()))
+
+		if err := e.demoteOldController(ctx, apply, parent, ctrlRef); err != nil {
+			return nil, false, err
+		}
+
+		if err := meta.AddControllerReference(apply, ctrlRef); err != nil {
+			return nil, false, err
+		}
+
+		if err := setApplyHash(apply); err != nil {
+			return nil, false, err
+		}
+	} else {
+		meta.AddOwnerReference(apply, meta.AsOwner(meta.TypedReferenceTo(parent, parent.GetObjectKind().GroupVersionKind())))
+	}
+
+	needed, err := applyNeeded(current, apply, control)
+	if err != nil {
+		return nil, false, err
+	}
+	if needed && leaveState {
+		keepActiveState(apply, current)
+	}
+
+	// Conflict on a stale read rather than force-overwriting a newer revision's hand-off.
+	if control {
+		apply.SetResourceVersion(current.GetResourceVersion())
+	}
+
+	return apply, needed, nil
 }
 
-func (e *APIEstablisher) update(ctx context.Context, current, desired resource.Object, parent resource.Object, control bool, opts ...client.UpdateOption) error {
-	// We add the parent as `owner` of the resources so that the resource doesn't
-	// get deleted when the new revision doesn't include it in order not to lose
-	// user data, such as custom resources of an old CRD.
-	if pkgRef, ok := GetPackageOwnerReference(parent); ok {
-		pkgRef.Controller = new(false)
-		meta.AddOwnerReference(current, pkgRef)
-	}
+func leavesState(desired resource.Object) bool {
+	mrd, ok := desired.(*v1alpha1.ManagedResourceDefinition)
+	return ok && !mrd.Spec.State.IsActive()
+}
 
+// Omitting spec.state would deactivate an active MRD, which the MRD rejects.
+func keepActiveState(apply *unstructured.Unstructured, current resource.Object) {
+	if mrd, ok := current.(*v1alpha1.ManagedResourceDefinition); ok && mrd.Spec.State.IsActive() {
+		_ = unstructured.SetNestedField(apply.Object, string(v1alpha1.ManagedResourceDefinitionActive), "spec", "state")
+	}
+}
+
+func applyNeeded(current resource.Object, apply *unstructured.Unstructured, control bool) (bool, error) {
+	if !reflect.DeepEqual(current.GetOwnerReferences(), apply.GetOwnerReferences()) {
+		return true, nil
+	}
 	if !control {
-		meta.AddOwnerReference(current, meta.AsOwner(meta.TypedReferenceTo(parent, parent.GetObjectKind().GroupVersionKind())))
-		return e.client.Update(ctx, current, opts...)
+		return false, nil
 	}
 
-	// If desire is to control object, we attempt to update the object by
-	// setting the desired owner references equal to that of the current, adding
-	// a controller reference to the parent, and setting the desired resource
-	// version to that of the current.
-	desired.SetOwnerReferences(current.GetOwnerReferences())
-
-	ctrlRef := meta.AsController(meta.TypedReferenceTo(parent, parent.GetObjectKind().GroupVersionKind()))
-
-	// A revision we're replacing may still be the object's controller, because
-	// it hasn't relinquished control yet or because it was replaced or deleted
-	// before it could. Demote it to be just an owner, so the hand-off doesn't depend on
-	// the order in which the two revisions reconcile.
-	if err := e.demoteOldController(ctx, desired, parent, ctrlRef); err != nil {
-		return err
+	cu, err := runtime.DefaultUnstructuredConverter.ToUnstructured(current)
+	if err != nil {
+		return false, errors.Wrapf(err, "cannot inspect current %s %q for package installation", apply.GetKind(), apply.GetName())
 	}
+	unstructured.RemoveNestedField(cu, "metadata", "ownerReferences")
+	want := apply.DeepCopy()
+	unstructured.RemoveNestedField(want.Object, "metadata", "ownerReferences")
+	// The resourceVersion is a concurrency precondition, not package intent.
+	unstructured.RemoveNestedField(want.Object, "metadata", "resourceVersion")
+	// Typed Gets may leave TypeMeta unset; Get already matched identity.
+	delete(cu, "apiVersion")
+	delete(cu, "kind")
+	delete(want.Object, "apiVersion")
+	delete(want.Object, "kind")
 
-	if err := meta.AddControllerReference(desired, ctrlRef); err != nil {
-		return err
+	// jsonSubset compares arrays by position, so finalizers are checked as a set first.
+	if !hasFinalizers(want.Object, cu) {
+		return true, nil
 	}
+	unstructured.RemoveNestedField(want.Object, "metadata", "finalizers")
+	unstructured.RemoveNestedField(cu, "metadata", "finalizers")
 
-	desired.SetResourceVersion(current.GetResourceVersion())
-
-	// We need to attempt a merge here for known types.
-	if err := e.merge(ctx, current, desired); err != nil {
-		return err
-	}
-
-	// This should be a server side apply?
-	return e.client.Update(ctx, desired, opts...)
+	return !jsonSubset(want.Object, cu), nil
 }
 
-// demoteOldController demotes obj's controller owner reference to a plain owner
-// reference, so that want's owner can become the controller instead. It only
-// does so when the current controller is a revision this parent may take over
-// from: another revision of the same package, or a revision that no longer
-// exists.
-//
-// We only get here for a revision whose desired state is active, and a package
-// has at most one active revision, so taking control from a sibling revision is
-// safe. It's what lets a package upgrade complete even if the outgoing revision
-// never relinquishes control, e.g. because it was deleted, replaced, or paused.
+// hasFinalizers reports whether every finalizer in want is present in current, in any order.
+func hasFinalizers(want, current map[string]any) bool {
+	wf, ok, err := unstructured.NestedStringSlice(want, "metadata", "finalizers")
+	if err != nil || !ok {
+		return true
+	}
+
+	cf, _, err := unstructured.NestedStringSlice(current, "metadata", "finalizers")
+	if err != nil {
+		return false
+	}
+
+	have := make(map[string]struct{}, len(cf))
+	for _, f := range cf {
+		have[f] = struct{}{}
+	}
+
+	for _, f := range wf {
+		if _, ok := have[f]; !ok {
+			return false
+		}
+	}
+
+	return true
+}
+
+// demoteOldController demotes a stale controller reference on obj to a plain owner reference.
 func (e *APIEstablisher) demoteOldController(ctx context.Context, obj, parent resource.Object, want metav1.OwnerReference) error {
 	c := metav1.GetControllerOf(obj)
 	if c == nil || c.UID == want.UID {
 		return nil
 	}
 
-	// Only ever take control from the same kind of revision we are. We compare
-	// group and kind rather than the whole API version, so that we still
-	// recognise a controller reference written through another version of our
-	// own type, which the API server may well still serve.
+	// Compare group and kind, not version, so controller references from older API versions match.
 	got := schema.FromAPIVersionAndKind(c.APIVersion, c.Kind).GroupKind()
 	ours := schema.FromAPIVersionAndKind(want.APIVersion, want.Kind).GroupKind()
 
@@ -611,14 +718,11 @@ func (e *APIEstablisher) demoteOldController(ctx context.Context, obj, parent re
 	}
 
 	if !ok {
-		// Leave the current controller in place. AddControllerReference then
-		// fails with the same error it always has, which is what we want for
-		// an object that belongs to something else.
+		// Leave a foreign controller in place so AddControllerReference fails.
 		return nil
 	}
 
-	// Keep the old revision as a plain owner rather than dropping it, so we
-	// don't change when the object gets garbage collected.
+	// Keep the old revision as an owner so garbage collection is unchanged.
 	refs := slices.Clone(obj.GetOwnerReferences())
 	for i := range refs {
 		if refs[i].UID == c.UID {
@@ -632,27 +736,17 @@ func (e *APIEstablisher) demoteOldController(ctx context.Context, obj, parent re
 	return nil
 }
 
-// controlledByReplacedRevision returns true if the supplied controller owner
-// reference belongs to a revision of the same package as parent, or to a
-// revision that no longer exists. Either way it will never relinquish control
-// of the objects it established.
+// controlledByReplacedRevision reports whether c is a revision of parent's package that is gone or inactive.
 func (e *APIEstablisher) controlledByReplacedRevision(ctx context.Context, c metav1.OwnerReference, parent resource.Object) (bool, error) {
 	pkg := parent.GetLabels()[v1.LabelParentPackage]
 	if pkg == "" {
-		// We can't tell what package we belong to, so we can't tell whether the
-		// controller is a revision of it.
 		return false, nil
 	}
 
-	// The controller is a revision of our own kind, so this is the type we need
-	// to read it into.
 	rev := e.newPackageRevision()
 
 	err := e.client.Get(ctx, types.NamespacedName{Name: c.Name}, rev)
 	if kerrors.IsNotFound(err) {
-		// The revision that took control is gone. The API server garbage
-		// collects the dangling owner reference eventually, but we don't want to
-		// wait for it.
 		return true, nil
 	}
 
@@ -660,37 +754,131 @@ func (e *APIEstablisher) controlledByReplacedRevision(ctx context.Context, c met
 		return false, errors.Wrapf(err, errFmtGetControllingRevision, c.Kind, c.Name)
 	}
 
-	// A revision with the same name but a different UID replaced the one that
-	// took control, so the original is gone too.
+	// A same-named revision with another UID means the controller was replaced.
 	if rev.GetUID() != c.UID {
 		return true, nil
 	}
 
-	// Only take control from a revision of our own package.
 	if rev.GetLabels()[v1.LabelParentPackage] != pkg {
 		return false, nil
 	}
 
-	// Only take control from a revision that is on its way out. An active
-	// revision should keep control of its objects, and taking it from one would
-	// let a stale reconcile of a revision that was just deactivated take control
-	// back from the revision that replaced it, and flap between the two.
+	// Taking control from an active revision would let a stale reconcile flap ownership back.
 	return rev.GetDesiredState() == v1.PackageRevisionInactive, nil
 }
 
-func (e *APIEstablisher) merge(_ context.Context, c, d resource.Object) error {
-	if current, ok := c.(*v1alpha1.ManagedResourceDefinition); ok {
-		desired, ok := d.(*v1alpha1.ManagedResourceDefinition)
-		if !ok {
-			return errors.Errorf("expected desired object to be *v1alpha1.ManagedResourceDefinition, got %T", d)
+func applyObject(desired resource.Object, control bool) (*unstructured.Unstructured, error) {
+	u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(desired)
+	if err != nil {
+		return nil, errors.Wrapf(err, "cannot prepare %s %q for package installation", desired.GetObjectKind().GroupVersionKind().Kind, desired.GetName())
+	}
+
+	if !control {
+		metadata := map[string]any{
+			"name": desired.GetName(),
 		}
-		// Managed Resource Definitions' spec.state is controlled outside the APIEstablisher.
-		if !desired.Spec.State.IsActive() {
-			desired.Spec.State = current.Spec.State
+		if desired.GetNamespace() != "" {
+			metadata["namespace"] = desired.GetNamespace()
+		}
+		u = map[string]any{
+			"apiVersion": desired.GetObjectKind().GroupVersionKind().GroupVersion().String(),
+			"kind":       desired.GetObjectKind().GroupVersionKind().Kind,
+			"metadata":   metadata,
 		}
 	}
 
+	for _, field := range []string{
+		"creationTimestamp", "deletionGracePeriodSeconds", "deletionTimestamp",
+		"generation", "managedFields", "resourceVersion", "selfLink", "uid",
+	} {
+		unstructured.RemoveNestedField(u, "metadata", field)
+	}
+	unstructured.RemoveNestedField(u, "status")
+
+	return &unstructured.Unstructured{Object: u}, nil
+}
+
+func setApplyHash(apply *unstructured.Unstructured) error {
+	intent := apply.DeepCopy()
+	unstructured.RemoveNestedField(intent.Object, "metadata", "ownerReferences")
+	annotations := intent.GetAnnotations()
+	delete(annotations, annotationKeyEstablisherHash)
+	if len(annotations) == 0 {
+		unstructured.RemoveNestedField(intent.Object, "metadata", "annotations")
+	} else {
+		intent.SetAnnotations(annotations)
+	}
+
+	b, err := json.Marshal(intent.Object)
+	if err != nil {
+		return errors.Wrapf(err, "cannot compute intent hash for %s %q", apply.GetKind(), apply.GetName())
+	}
+
+	annotations = apply.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[annotationKeyEstablisherHash] = fmt.Sprintf("%x", sha256.Sum256(b))
+	apply.SetAnnotations(annotations)
+
 	return nil
+}
+
+// jsonSubset ignores extra fields in current, which may be API defaults or other managers' fields.
+func jsonSubset(desired, current any) bool {
+	switch d := desired.(type) {
+	case map[string]any:
+		c, ok := current.(map[string]any)
+		if !ok {
+			return false
+		}
+		for k, dv := range d {
+			cv, ok := c[k]
+			if !ok {
+				if isJSONEmpty(dv) {
+					continue
+				}
+				return false
+			}
+			if !jsonSubset(dv, cv) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		c, ok := current.([]any)
+		if !ok || len(d) != len(c) {
+			return false
+		}
+		for i := range d {
+			if !jsonSubset(d[i], c[i]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return reflect.DeepEqual(desired, current)
+	}
+}
+
+func isJSONEmpty(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case map[string]any:
+		return len(x) == 0
+	case []any:
+		return len(x) == 0
+	}
+	return false
+}
+
+func (e *APIEstablisher) patch(ctx context.Context, obj client.Object, owner string, opts ...client.PatchOption) error {
+	opts = append(opts, client.ForceOwnership, client.FieldOwner(owner))
+
+	// ForceOwnership transfers only intent fields from objects last written by Update.
+	//nolint:staticcheck // Client.Apply requires typed apply configurations.
+	return e.client.Patch(ctx, obj, client.Apply, opts...)
 }
 
 // GetPackageOwnerReference returns the owner reference that points to the owner
