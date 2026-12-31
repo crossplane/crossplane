@@ -44,6 +44,7 @@ type CronOperationSpec struct {
 	// StartingDeadlineSeconds is the deadline in seconds for starting the
 	// operation if it misses its scheduled time for any reason.
 	// +optional
+	// +kubebuilder:validation:Minimum=0
 	StartingDeadlineSeconds *int64 `json:"startingDeadlineSeconds,omitempty"`
 
 	// ConcurrencyPolicy specifies how to treat concurrent executions of an
@@ -56,11 +57,13 @@ type CronOperationSpec struct {
 	// SuccessfulHistoryLimit is the number of successful Operations to retain.
 	// +optional
 	// +kubebuilder:default=3
+	// +kubebuilder:validation:Minimum=0
 	SuccessfulHistoryLimit *int32 `json:"successfulHistoryLimit,omitempty"`
 
 	// FailedHistoryLimit is the number of failed Operations to retain.
 	// +optional
 	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=0
 	FailedHistoryLimit *int32 `json:"failedHistoryLimit,omitempty"`
 
 	// OperationTemplate is the template for the Operation to be created.
