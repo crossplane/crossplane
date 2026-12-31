@@ -102,6 +102,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 	}
 
+	// A negative starting deadline can never be met, so the schedule
+	// would silently never run. Validation rejects it now, but guard
+	// against CronOperations stored before that validation existed.
+	if deadline := co.Spec.StartingDeadlineSeconds; deadline != nil && *deadline < 0 {
+		err := errors.Errorf("startingDeadlineSeconds must not be negative: %d", *deadline)
+		r.record.Event(co, event.Warning(reasonInvalidSchedule, err))
+		status.MarkConditions(v1alpha1.ScheduleInvalid(err.Error()), xpv2.ReconcileError(err))
+		return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
+	}
+
 	ol := &v1alpha1.OperationList{}
 	if err := r.client.List(ctx, ol, client.MatchingLabels{v1alpha1.LabelCronOperationName: co.GetName()}); err != nil {
 		log.Debug("Cannot list Operations", "error", err)
