@@ -155,6 +155,26 @@ func TestReconcile(t *testing.T) {
 				err: cmpopts.AnyError,
 			},
 		},
+		"NegativeStartingDeadline": {
+			reason: "A negative starting deadline should mark the schedule invalid instead of silently never running.",
+			params: params{
+				client: &test.MockClient{
+					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+						co := &v1alpha1.CronOperation{
+							Name: "test-cron",
+							Spec: v1alpha1.CronOperationSpec{
+								Schedule:                "* * * * *",
+								StartingDeadlineSeconds: new(int64(-10)),
+							},
+						}
+						co.DeepCopyInto(obj.(*v1alpha1.CronOperation))
+						return nil
+					}),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				},
+			},
+			want: want{r: reconcile.Result{}},
+		},
 		"InvalidSchedule": {
 			reason: "We should return an error if the cron schedule is invalid",
 			params: params{
