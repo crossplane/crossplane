@@ -102,6 +102,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 	}
 
+	
 	ol := &v1alpha1.OperationList{}
 	if err := r.client.List(ctx, ol, client.MatchingLabels{v1alpha1.LabelCronOperationName: co.GetName()}); err != nil {
 		log.Debug("Cannot list Operations", "error", err)
@@ -161,13 +162,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	// Mark the schedule as active once we know it's valid
-	status.MarkConditions(v1alpha1.ScheduleActive())
+	// Also mark reconcile success to clear any stale Synced error from a previously invalid spec.
+	if deadline := co.Spec.StartingDeadlineSeconds; deadline != nil && *deadline < 0 { status.MarkConditions(v1alpha1.ScheduleInvalid("starting deadline must not be negative"), xpv2.ReconcileError(errors.New("starting deadline must not be negative"))); r.record.Event(co, event.Warning(reasonInvalidSchedule, errors.New("starting deadline must not be negative"))); return reconcile.Result{}, r.client.Status().Update(ctx, co) }; status.MarkConditions(v1alpha1.ScheduleActive())
 
 	// If the next scheduled operation is in the future, requeue for then.
 	now := time.Now()
 	if next.After(now) {
 		r.log.Debug("Next scheduled Operation is in the future - doing nothing", "scheduled-time", next)
-		return reconcile.Result{RequeueAfter: next.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
+		status.MarkConditions(v1alpha1.ScheduleActive(), xpv2.ReconcileSuccess()); return reconcile.Result{RequeueAfter: next.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 	}
 
 	// Figure out the next scheduled operation that's in the future. We know
@@ -180,7 +182,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		grace := time.Duration(*deadline) * time.Second
 		if next.Add(grace).Before(now) {
 			r.log.Debug("Missed deadline for scheduled Operation - doing nothing", "scheduled-time", next, "deadline", next.Add(grace))
-			return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
+			status.MarkConditions(v1alpha1.ScheduleActive(), xpv2.ReconcileSuccess()); return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 		}
 	}
 
@@ -192,7 +194,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			r.log.Debug("Concurrency policy allows creating scheduled Operation while other Operations are running", "policy", p, "running", len(running))
 		case v1alpha1.ConcurrencyPolicyForbid:
 			r.log.Debug("Concurrency policy forbids creating scheduled Operation while other Operations are running", "policy", p, "running", len(running))
-			return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
+			status.MarkConditions(v1alpha1.ScheduleActive(), xpv2.ReconcileSuccess()); return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 		case v1alpha1.ConcurrencyPolicyReplace:
 			r.log.Debug("Concurrency policy requires deleting other running Operations", "policy", p, "running", len(running))
 			for _, op := range ol.Items {
@@ -227,7 +229,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// the Reconcile.
 
 	status.MarkConditions(xpv2.ReconcileSuccess())
-	return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
+	status.MarkConditions(v1alpha1.ScheduleActive(), xpv2.ReconcileSuccess()); return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 }
 
 // NewOperation creates a new operation given the CronOperation's template.
