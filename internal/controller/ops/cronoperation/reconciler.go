@@ -169,7 +169,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	now := time.Now()
 	if next.After(now) {
 		r.log.Debug("Next scheduled Operation is in the future - doing nothing", "scheduled-time", next)
-		status.MarkConditions(xpv2.ReconcileSuccess()); return reconcile.Result{RequeueAfter: next.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
+		status.MarkConditions(v1alpha1.ScheduleActive(), xpv2.ReconcileSuccess()); return reconcile.Result{RequeueAfter: next.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 	}
 
 	// Figure out the next scheduled operation that's in the future. We know
@@ -182,7 +182,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		grace := time.Duration(*deadline) * time.Second
 		if next.Add(grace).Before(now) {
 			r.log.Debug("Missed deadline for scheduled Operation - doing nothing", "scheduled-time", next, "deadline", next.Add(grace))
-			status.MarkConditions(xpv2.ReconcileSuccess()); return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
+			status.MarkConditions(v1alpha1.ScheduleActive(), xpv2.ReconcileSuccess()); return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 		}
 	}
 
@@ -194,7 +194,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			r.log.Debug("Concurrency policy allows creating scheduled Operation while other Operations are running", "policy", p, "running", len(running))
 		case v1alpha1.ConcurrencyPolicyForbid:
 			r.log.Debug("Concurrency policy forbids creating scheduled Operation while other Operations are running", "policy", p, "running", len(running))
-			status.MarkConditions(xpv2.ReconcileSuccess()); return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
+			status.MarkConditions(v1alpha1.ScheduleActive(), xpv2.ReconcileSuccess()); return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 		case v1alpha1.ConcurrencyPolicyReplace:
 			r.log.Debug("Concurrency policy requires deleting other running Operations", "policy", p, "running", len(running))
 			for _, op := range ol.Items {
@@ -229,7 +229,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	// the Reconcile.
 
 	status.MarkConditions(xpv2.ReconcileSuccess())
-	status.MarkConditions(xpv2.ReconcileSuccess()); return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
+	status.MarkConditions(v1alpha1.ScheduleActive(), xpv2.ReconcileSuccess()); return reconcile.Result{RequeueAfter: future.Sub(now)}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 }
 
 // NewOperation creates a new operation given the CronOperation's template.
