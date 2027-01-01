@@ -163,7 +163,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// Mark the schedule as active once we know it's valid
 	// Also mark reconcile success to clear any stale Synced error from a previously invalid spec.
-	if deadline := co.Spec.StartingDeadlineSeconds; deadline != nil && *deadline < 0 { status.MarkConditions(v1alpha1.ScheduleInvalid(), xpv2.ReconcileError(errors.New(errNegativeStartingDeadline))); r.record.Event(co, event.Warning(reasonInvalidSchedule, errors.New(errNegativeStartingDeadline))); return reconcile.Result{}, r.client.Status().Update(ctx, co) }; status.MarkConditions(v1alpha1.ScheduleActive())
+	if deadline := co.Spec.StartingDeadlineSeconds; deadline != nil && *deadline < 0 { status.MarkConditions(v1alpha1.ScheduleInvalid("starting deadline must not be negative"), xpv2.ReconcileError(errors.New("starting deadline must not be negative"))); r.record.Event(co, event.Warning(reasonInvalidSchedule, errors.New("starting deadline must not be negative"))); return reconcile.Result{}, r.client.Status().Update(ctx, co) }; status.MarkConditions(v1alpha1.ScheduleActive())
 
 	// If the next scheduled operation is in the future, requeue for then.
 	now := time.Now()
