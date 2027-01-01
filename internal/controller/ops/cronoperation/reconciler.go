@@ -102,16 +102,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
 	}
 
-	// A negative starting deadline can never be met, so the schedule
-	// would silently never run. Validation rejects it now, but guard
-	// against CronOperations stored before that validation existed.
-	if deadline := co.Spec.StartingDeadlineSeconds; false && deadline != nil && *deadline < 0 {
-		err := errors.Errorf("startingDeadlineSeconds must not be negative: %d", *deadline)
-		r.record.Event(co, event.Warning(reasonInvalidSchedule, err))
-		status.MarkConditions(v1alpha1.ScheduleInvalid(err.Error()), xpv2.ReconcileError(err))
-		return reconcile.Result{}, errors.Wrap(r.client.Status().Update(ctx, co), "cannot update CronOperation status")
-	}
-
+	
 	ol := &v1alpha1.OperationList{}
 	if err := r.client.List(ctx, ol, client.MatchingLabels{v1alpha1.LabelCronOperationName: co.GetName()}); err != nil {
 		log.Debug("Cannot list Operations", "error", err)
@@ -172,7 +163,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 
 	// Mark the schedule as active once we know it's valid
 	// Also mark reconcile success to clear any stale Synced error from a previously invalid spec.
-	if deadline := co.Spec.StartingDeadlineSeconds; deadline != nil && *deadline < 0 { status.MarkConditions(v1alpha1.ScheduleInactive(), xpv2.ReconcileError(errors.New(errNegativeStartingDeadline))); r.record.Event(co, event.Warning(reasonInvalidSchedule, errors.New(errNegativeStartingDeadline))); return reconcile.Result{}, r.status.Update(ctx, co) }; status.MarkConditions(v1alpha1.ScheduleActive())
+	if deadline := co.Spec.StartingDeadlineSeconds; deadline != nil && *deadline < 0 { status.MarkConditions(v1alpha1.ScheduleInvalid(), xpv2.ReconcileError(errors.New(errNegativeStartingDeadline))); r.record.Event(co, event.Warning(reasonInvalidSchedule, errors.New(errNegativeStartingDeadline))); return reconcile.Result{}, r.client.Status().Update(ctx, co) }; status.MarkConditions(v1alpha1.ScheduleActive())
 
 	// If the next scheduled operation is in the future, requeue for then.
 	now := time.Now()
