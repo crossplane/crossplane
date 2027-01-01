@@ -155,6 +155,87 @@ func TestReconcile(t *testing.T) {
 				err: cmpopts.AnyError,
 			},
 		},
+		"NegativeStartingDeadline": {
+			reason: "A negative starting deadline should mark the schedule invalid instead of silently never running.",
+			params: params{
+				client: &test.MockClient{
+					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+						co := &v1alpha1.CronOperation{
+							Name: "test-cron",
+							Spec: v1alpha1.CronOperationSpec{
+								Schedule:                "* * * * *",
+								StartingDeadlineSeconds: new(int64(-10)),
+							},
+						}
+						co.DeepCopyInto(obj.(*v1alpha1.CronOperation))
+						return nil
+					}),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil),
+				},
+			},
+			want: want{r: reconcile.Result{}},
+		},
+		"CorrectedNegativeStartingDeadlineClearsSyncedError": {
+			reason: "Correcting a negative starting deadline should clear the stale Synced error once the schedule is active again.",
+			params: params{
+				client: &test.MockClient{
+					MockGet: test.NewMockGetFn(nil, func(obj client.Object) error {
+						co := &v1alpha1.CronOperation{
+							Name:   "test-cron",
+							Spec:   v1alpha1.CronOperationSpec{
+								Schedule:                "* * * * *",
+								StartingDeadlineSeconds: new(int64(60)),
+							},
+							Status: v1alpha1.CronOperationStatus{
+								ConditionedStatus: xpv2.ConditionedStatus{
+									Conditions: []xpv2.Condition{
+										{
+											Type:    xpv2.TypeSynced,
+											Status:  "False",
+											Reason:  xpv2.ReasonReconcileError,
+											Message: "startingDeadlineSeconds must not be negative: -10",
+										},
+									},
+								},
+							},
+						}
+						co.DeepCopyInto(obj.(*v1alpha1.CronOperation))
+						return nil
+					}),
+					MockList: test.NewMockListFn(nil),
+					MockStatusUpdate: test.NewMockSubResourceUpdateFn(nil, func(obj client.Object) error {
+						co := obj.(*v1alpha1.CronOperation)
+						synced, scheduling := false, false
+						for _, c := range co.Status.Conditions {
+							switch c.Type {
+							case xpv2.TypeSynced:
+								synced = true
+								if c.Status != "True" || c.Reason != xpv2.ReasonReconcileSuccess || c.Message != "" {
+									t.Errorf("Expected Synced condition to be True/ReconcileSuccess with no message, got %s/%s: %q", c.Status, c.Reason, c.Message)
+								}
+							case v1alpha1.TypeScheduling:
+								scheduling = true
+								if c.Status != "True" || c.Reason != v1alpha1.ReasonScheduleActive {
+									t.Errorf("Expected Scheduling condition to be True/ScheduleActive, got %s/%s: %q", c.Status, c.Reason, c.Message)
+								}
+							}
+						}
+						if !synced || !scheduling {
+							t.Errorf("Expected Synced and Scheduling conditions, got %+v", co.Status.Conditions)
+						}
+						return nil
+					}),
+				},
+				opts: []ReconcilerOption{
+					WithScheduler(SchedulerFn(func(_, _ string, _ time.Time) (time.Time, error) {
+						return future, nil
+					})),
+				},
+			},
+			want: want{
+				r: reconcile.Result{RequeueAfter: time.Until(future)},
+			},
+		},
 		"InvalidSchedule": {
 			reason: "We should return an error if the cron schedule is invalid",
 			params: params{

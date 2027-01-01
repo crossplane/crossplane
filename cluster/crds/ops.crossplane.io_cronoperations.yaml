@@ -77,6 +77,7 @@ spec:
                 description: FailedHistoryLimit is the number of failed Operations
                   to retain.
                 format: int32
+                minimum: 0
                 type: integer
               operationTemplate:
                 description: OperationTemplate is the template for the Operation to
@@ -301,12 +302,14 @@ spec:
                   StartingDeadlineSeconds is the deadline in seconds for starting the
                   operation if it misses its scheduled time for any reason.
                 format: int64
+                minimum: 0
                 type: integer
               successfulHistoryLimit:
                 default: 3
                 description: SuccessfulHistoryLimit is the number of successful Operations
                   to retain.
                 format: int32
+                minimum: 0
                 type: integer
               timeZone:
                 description: |-
