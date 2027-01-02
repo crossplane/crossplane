@@ -157,7 +157,7 @@ func (m *PackageDependencyManager) Resolve(ctx context.Context, meta pkgmetav1.P
 	// This is a corner case when source is updated but image SHA is not (i.e. relocate same image
 	// to another registry)
 	for _, lp := range lock.Packages {
-		if self.Name == lp.Name && self.Type == lp.Type && self.Source != lp.Identifier() {
+		if self.Name == lp.Name && matchesPackageType(m.packageType, lp) && self.Source != lp.Identifier() {
 			m.log.Debug("Package with same name and type but different source exists in lock. Removing it.",
 				"name", lp.Name,
 				"type", ptr.Deref(lp.Type, "Unknown"),
@@ -173,13 +173,18 @@ func (m *PackageDependencyManager) Resolve(ctx context.Context, meta pkgmetav1.P
 				return found, installed, invalid, err
 			}
 
+			implied, err = d.Init(dag.PackagesToNodes(lock.Packages...))
+			if err != nil {
+				return found, installed, invalid, errors.Wrap(err, errInitDAG)
+			}
+
 			break
 		}
 	}
 
 	prExists := false
 	for i, lp := range lock.Packages {
-		if lp.Name == pr.GetName() {
+		if lp.Name == pr.GetName() && matchesPackageType(m.packageType, lp) {
 			prExists = true
 
 			if lp.Version != self.Version {
@@ -324,7 +329,7 @@ func (m *PackageDependencyManager) RemoveSelf(ctx context.Context, pr v1.Package
 
 	// Find self and remove. If we don't exist, its a no-op.
 	for i, lp := range lock.Packages {
-		if lp.Name == pr.GetName() {
+		if lp.Name == pr.GetName() && matchesPackageType(m.packageType, lp) {
 			m.log.Debug("Removing package revision from lock", "name", lp.Name)
 
 			lock.Packages = append(lock.Packages[:i], lock.Packages[i+1:]...)
@@ -352,6 +357,16 @@ func anyVersionSatisfies(versions []string, c *semver.Constraints) bool {
 	}
 
 	return false
+}
+
+func matchesPackageType(pkgType schema.GroupVersionKind, lp v1beta1.LockPackage) bool {
+	if lp.APIVersion != nil && lp.Kind != nil {
+		return *lp.APIVersion == pkgType.GroupVersion().String() && *lp.Kind == pkgType.Kind
+	}
+	if lp.Type != nil {
+		return pkgType.GroupVersion().String() == v1.SchemeGroupVersion.String() && pkgType.Kind == string(*lp.Type)
+	}
+	return lp.APIVersion == nil && lp.Kind == nil
 }
 
 // NDependenciesAndSomeMore returns the first n dependencies in detail, and a
